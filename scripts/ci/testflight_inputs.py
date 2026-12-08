@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 APP = "app.luis.GameJournal"
 PROJECT = "GameJournal.xcodeproj"
 SCHEME = "GameJournal"
+PROJECT_ROOT_PREFIX = re.compile(r"^\$[({](?:SRCROOT|PROJECT_DIR|SOURCE_ROOT)[)}]/")
 EXPORT_OPTIONS = {
     "method": "app-store-connect",
     "destination": "upload",
@@ -88,7 +89,7 @@ def archive_project(root, configuration, targets):
     paths = set()
 
     def add_path(path):
-        path = re.sub(r"^\$[({](SRCROOT|PROJECT_DIR|SOURCE_ROOT)[)}]/", "", path)
+        path = PROJECT_ROOT_PREFIX.sub("", path)
         if path and "$" not in path and not PurePosixPath(path).is_absolute():
             paths.add(str(PurePosixPath(path)))
 
@@ -163,11 +164,9 @@ def fingerprint(root, tracked, toolchain, team):
             entry = match[1] if match else line.strip() if name.endswith(".xcfilelist") else ""
             if not entry:
                 continue
-            if entry.startswith("$(SRCROOT)/"):
-                candidate = root / entry.removeprefix("$(SRCROOT)/")
-            else:
-                candidate = path.parent / entry
-            candidate = candidate.resolve()
+            entry, project_relative = PROJECT_ROOT_PREFIX.subn("", entry)
+            directory = root if project_relative else path.parent
+            candidate = (directory / entry).resolve()
             if candidate.is_relative_to(root):
                 key = str(candidate.relative_to(root))
                 if key in inventory and key not in files:

@@ -36,7 +36,7 @@ class FingerprintTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.tracked = set()
-        for name in (PROJECT_PATH, SCHEME_PATH):
+        for name in (PROJECT_PATH, SCHEME_PATH, "GameJournal/Info.plist"):
             self.put(name, (REPO / name).read_text())
         self.put("GameJournal/Models.swift", "struct Game {}")
         self.put("GameJournal/Assets.xcassets/AppIcon.appiconset/AppIcon.png", "synthetic asset")
@@ -73,6 +73,7 @@ class FingerprintTests(unittest.TestCase):
             ("GameJournal/Models.swift", "struct UpdatedGame {}"),
             ("GameJournal/Assets.xcassets/AppIcon.appiconset/AppIcon.png", "new asset"),
             ("GameJournal/TabletopLaunchScreen.storyboard", "new resource"),
+            ("GameJournal/Info.plist", plistlib.dumps({"ITSAppUsesNonExemptEncryption": True}).decode()),
             (f"{PROJECT}/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", '{"pins": []}'),
             (PROJECT_PATH, (self.root / PROJECT_PATH).read_text().replace('SWIFT_OPTIMIZATION_LEVEL = "-O"',
                                                                         'SWIFT_OPTIMIZATION_LEVEL = "-Osize"')),
@@ -102,10 +103,32 @@ class FingerprintTests(unittest.TestCase):
         self.put("Config/Base.xcconfig", "SWIFT_VERSION = 6.0")
         self.assertNotEqual(before, self.digest())
 
+    def test_archive_file_list_fingerprints_inputs_relative_to_the_project_root(self):
+        phase = "F00000000000000000000001"
+        project = (self.root / PROJECT_PATH).read_text().replace(
+            "C00000000000000000000007); buildRules", f"C00000000000000000000007,{phase}); buildRules"
+        ).replace(
+            "objects = {",
+            f'objects = {{ {phase} = {{isa = PBXShellScriptBuildPhase; '
+            'inputFileListPaths = ("$(SRCROOT)/Config/ArchiveInputs.xcfilelist"); };',
+        )
+        self.put(PROJECT_PATH, project)
+        for prefix in ("$(PROJECT_DIR)", "${SOURCE_ROOT}", "$(SRCROOT)"):
+            with self.subTest(prefix=prefix):
+                self.put("Config/ArchiveInputs.xcfilelist", f"{prefix}/scripts/ci/archive-input.txt\n")
+                self.put("scripts/ci/archive-input.txt", "original archive input")
+                before = self.digest()
+                self.put("scripts/ci/unreferenced.txt", "CI-only edit")
+                self.assertEqual(before, self.digest())
+                self.put("scripts/ci/archive-input.txt", "updated archive input")
+                self.assertNotEqual(before, self.digest())
+
 
 def build(number, state="VALID", day=YESTERDAY):
-    return {"id": f"build-{number}", "attributes": {"version": str(number), "processingState": state,
-                                                     "uploadedDate": f"{day}T17:25:00Z"}}
+    return {"id": f"build-{number}", "attributes": {
+        "version": str(number), "processingState": state, "uploadedDate": f"{day}T17:25:00Z",
+        "usesNonExemptEncryption": False,
+    }}
 
 
 def current(digest, sha="a"):
@@ -114,7 +137,22 @@ def current(digest, sha="a"):
 
 
 def notes(digest):
-    return {"attributes": {"whatsNew": f"{testflight.PROVENANCE}{digest * 64}"}}
+    return {"attributes": {"locale": "en-US", "whatsNew": f"{testflight.PROVENANCE}{digest * 64}"}}
+
+
+def fixture_store(responses):
+    store = testflight.AppStore.__new__(testflight.AppStore)
+    store.app = "app"
+    store.list = Mock(side_effect=lambda path, params=None: responses[path])
+    store.write = Mock()
+    return store
+
+
+def write_archive_info(scratch, intent, **declaration):
+    app = scratch / "GameJournal.xcarchive/Products/Applications/GameJournal.app/Info.plist"
+    app.parent.mkdir(parents=True)
+    app.write_bytes(plistlib.dumps({"CFBundleIdentifier": APP, "CFBundleVersion": intent["build"],
+                                   "CFBundleShortVersionString": intent["version"], **declaration}))
 
 
 class UploadPlanTests(unittest.TestCase):
@@ -169,6 +207,9 @@ class UploadPlanTests(unittest.TestCase):
 
 
 class DeliveryTests(unittest.TestCase):
+    archive_env = {"APPLE_TEAM_ID": "TEAM", "TESTFLIGHT_PROFILE_UUID": "PROFILE",
+                   "ASC_KEY_ID": "KEY", "ASC_ISSUER_ID": "ISSUER"}
+
     def test_intent_is_read_only_from_a_trusted_main_run(self):
         source = {"head_branch": "main", "head_repository_id": 42, "repository_id": 42}
         artifacts = {"total_count": 2, "artifacts": [
@@ -189,13 +230,9 @@ class DeliveryTests(unittest.TestCase):
         intent = dict(current("a"), build="5")
         with scratch_directory() as directory:
             scratch = Path(directory)
-            app = scratch / "GameJournal.xcarchive/Products/Applications/GameJournal.app/Info.plist"
-            app.parent.mkdir(parents=True)
-            app.write_bytes(plistlib.dumps({"CFBundleIdentifier": APP, "CFBundleVersion": "5",
-                                           "CFBundleShortVersionString": "0.1.0"}))
-            env = {"APPLE_TEAM_ID": "TEAM", "TESTFLIGHT_PROFILE_UUID": "PROFILE",
-                   "ASC_KEY_ID": "KEY", "ASC_ISSUER_ID": "ISSUER"}
-            with patch.object(testflight.os, "environ", env), patch.object(testflight, "command", return_value=intent["sha"]), \
+            write_archive_info(scratch, intent, ITSAppUsesNonExemptEncryption=False)
+            with patch.object(testflight.os, "environ", self.archive_env), \
+                 patch.object(testflight, "command", return_value=intent["sha"]), \
                  patch.object(testflight.subprocess, "run") as run:
                 testflight.archive_and_upload(intent, scratch / "synthetic-key.p8", scratch)
             options = plistlib.loads((scratch / "ExportOptions.plist").read_bytes())
@@ -205,6 +242,21 @@ class DeliveryTests(unittest.TestCase):
             archive, upload = [call.args[0] for call in run.call_args_list]
             self.assertIn("CURRENT_PROJECT_VERSION=5", archive)
             self.assertIn("-exportArchive", upload)
+
+    def test_archive_requires_boolean_false_for_export_compliance(self):
+        intent = dict(current("a"), build="5")
+        for declaration in ({}, {"ITSAppUsesNonExemptEncryption": True}, {"ITSAppUsesNonExemptEncryption": "NO"}):
+            with self.subTest(declaration=declaration), scratch_directory() as directory:
+                scratch = Path(directory)
+                write_archive_info(scratch, intent, **declaration)
+                with patch.object(testflight.os, "environ", self.archive_env), \
+                     patch.object(testflight, "command", return_value=intent["sha"]), \
+                     patch.object(testflight.subprocess, "run") as run:
+                    with self.assertRaisesRegex(ValueError, "ITSAppUsesNonExemptEncryption as Boolean false"):
+                        testflight.archive_and_upload(intent, scratch / "synthetic-key.p8", scratch)
+                run.assert_called_once()
+                self.assertIn("archive", run.call_args.args[0])
+                self.assertFalse((scratch / "ExportOptions.plist").exists())
 
     def test_checkpoint_is_written_after_internal_group_assignment(self):
         store = testflight.AppStore.__new__(testflight.AppStore)
@@ -217,6 +269,70 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(assign, ("betaGroups/internal/relationships/builds", [{"id": "build-5", "type": "builds"}]))
         self.assertEqual(checkpoint[0], "betaBuildLocalizations")
         self.assertIn(intent["fingerprint"], checkpoint[1]["attributes"]["whatsNew"])
+
+    def test_reused_build_is_assigned_to_current_group_and_rerun_skips_duplicate_assignment(self):
+        last = build(4)
+        assigned_builds = []
+        store = fixture_store({
+            "builds": [last], "builds/build-4/betaBuildLocalizations": [notes("a")],
+            "apps/app/betaGroups": [{"id": group, "attributes": {"isInternalGroup": True}}
+                                    for group in ("original", "replacement")],
+            "betaGroups/replacement/builds": assigned_builds,
+        })
+        self.assertEqual(testflight.choose_upload(store, {}, current("a"), "replacement", True, TODAY),
+                         ("unchanged", None, last))
+        assigned_builds.append(last)
+        self.assertEqual(testflight.choose_upload(store, {}, current("a", sha="b"), "replacement", True, TODAY),
+                         ("unchanged", None, last))
+        store.write.assert_called_once_with("betaGroups/replacement/relationships/builds", [{"type": "builds", "id": "build-4"}])
+
+    def test_reuse_rejects_missing_and_external_groups(self):
+        store = fixture_store({
+            "builds": [build(4)], "builds/build-4/betaBuildLocalizations": [notes("a")],
+            "apps/app/betaGroups": [{"id": "external", "attributes": {"isInternalGroup": False}}],
+        })
+        for group in ("missing", "external"):
+            with self.subTest(group=group), self.assertRaisesRegex(ValueError, "Choose an internal beta group"):
+                testflight.choose_upload(store, {}, current("a"), group, True, TODAY)
+        store.write.assert_not_called()
+
+    def test_reuse_honors_automatic_group_access(self):
+        last = build(4)
+        store = fixture_store({
+            "builds": [last], "builds/build-4/betaBuildLocalizations": [notes("a")],
+            "apps/app/betaGroups": [{"id": "internal", "attributes": {"isInternalGroup": True, "hasAccessToAllBuilds": True}}],
+        })
+        self.assertEqual(testflight.choose_upload(store, {}, current("a"), "internal", True, TODAY),
+                         ("unchanged", None, last))
+        store.write.assert_not_called()
+
+    def test_reuse_surfaces_group_assignment_failure(self):
+        store = fixture_store({
+            "builds": [build(4)], "builds/build-4/betaBuildLocalizations": [notes("a")],
+            "apps/app/betaGroups": [{"id": "internal", "attributes": {"isInternalGroup": True}}],
+            "betaGroups/internal/builds": [],
+        })
+        store.write.side_effect = RuntimeError("Assignment failed")
+        with self.assertRaisesRegex(RuntimeError, "Assignment failed"):
+            testflight.choose_upload(store, {}, current("a"), "internal", True, TODAY)
+
+    def test_unconfirmed_export_compliance_blocks_distribution_and_reuse(self):
+        intent = dict(current("a"), build="5")
+        for declaration in ({}, {"usesNonExemptEncryption": None}, {"usesNonExemptEncryption": True}):
+            with self.subTest(declaration=declaration):
+                processed = build(5)
+                del processed["attributes"]["usesNonExemptEncryption"]
+                processed["attributes"].update(declaration)
+                store = fixture_store({
+                    "builds": [processed], "builds/build-5/betaBuildLocalizations": [notes("a")],
+                    "apps/app/betaGroups": [{"id": "internal", "attributes": {"isInternalGroup": True}}],
+                })
+                store.matches_version = Mock(return_value=True)
+                with self.assertRaisesRegex(ValueError, "Check Export Compliance"):
+                    testflight.publish(store, intent, "internal")
+                with self.assertRaisesRegex(ValueError, "Check Export Compliance"):
+                    testflight.choose_upload(store, {}, current("a"), "internal", True, TODAY)
+                store.write.assert_not_called()
 
     def test_signature_preserves_leading_zeroes_and_removes_sign_padding(self):
         r = b"\0\x80" + b"\x01" * 31

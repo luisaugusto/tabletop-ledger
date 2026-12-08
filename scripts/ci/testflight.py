@@ -114,13 +114,18 @@ class AppStore:
             raise ValueError(f"Choose an internal beta group for {APP}.")
         return group
 
-    def distribute(self, build, intent, group_id):
+    def assign_internal_group(self, build, group_id):
         group = self.internal_group(group_id)
+        if build["attributes"].get("usesNonExemptEncryption") is not False:
+            raise ValueError(f"App Store Connect has not confirmed the expected export compliance declaration for "
+                             f"{APP} build {build['attributes']['version']}. Check Export Compliance for this build and rerun.")
         if not group["attributes"].get("hasAccessToAllBuilds") and not any(
             linked["id"] == build["id"] for linked in self.list(f"betaGroups/{group_id}/builds")
         ):
             self.write(f"betaGroups/{group_id}/relationships/builds", [{"type": "builds", "id": build["id"]}])
 
+    def distribute(self, build, intent, group_id):
+        self.assign_internal_group(build, group_id)
         notes = self.notes(build)
         # Keep any existing tester instructions in this localization.
         whats_new = f"Source commit {intent['sha']}\n{PROVENANCE}{intent['fingerprint']}"
@@ -215,16 +220,18 @@ def choose_upload(store, intents, current, group, scheduled, today):
         state = attributes["processingState"]
         if state not in ("VALID", "PROCESSING"):
             continue
-        notes = store.notes(build) if state == "VALID" else None
-        if not checkpoint(notes):
+        digest = checkpoint(store.notes(build)) if state == "VALID" else None
+        if digest == current["fingerprint"]:
+            store.assign_internal_group(build, group)
+            return "unchanged", None, build
+        if digest is None:
             intent = intents.get(attributes["version"])
             if intent and store.matches_version(build, intent["version"]):
                 build = publish(store, intent, group)
-                notes = store.notes(build)
+                if intent["fingerprint"] == current["fingerprint"]:
+                    return "unchanged", None, build
             elif state == "PROCESSING":
                 continue
-        if checkpoint(notes) == current["fingerprint"]:
-            return "unchanged", None, build
         break
 
     if scheduled and any(build_day(build) == today for build in builds):
@@ -276,7 +283,8 @@ def plan(store, path, group):
     decision, intent, build = choose_upload(store, intents, current, group, os.environ["GITHUB_EVENT_NAME"] == "schedule",
                                             datetime.now(timezone.utc).date().isoformat())
     if decision == "unchanged":
-        report(f"Skipped archive and upload. Production build {build['attributes']['version']} has identical shipping inputs.", build)
+        report(f"Skipped archive and upload. Production build {build['attributes']['version']} has identical shipping inputs. "
+               "The configured internal TestFlight group has access.", build)
     elif decision == "daily-limit":
         report("Skipped archive and upload. Today's UTC production upload slot has been used or reserved.")
     else:
@@ -308,6 +316,8 @@ def archive_and_upload(intent, key, scratch):
         APP, intent["version"], intent["build"]
     ):
         raise ValueError("The archive's bundle, version, or build number does not match the production plan.")
+    if app.get("ITSAppUsesNonExemptEncryption") is not False:
+        raise ValueError("The production archive must contain ITSAppUsesNonExemptEncryption as Boolean false.")
     options = scratch / "ExportOptions.plist"
     options.write_bytes(plistlib.dumps(dict(EXPORT_OPTIONS, teamID=team, provisioningProfiles={APP: profile})))
     subprocess.run([

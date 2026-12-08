@@ -36,7 +36,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -47,7 +47,7 @@ jobs:
   upload:
     name: Sign and upload internal TestFlight build
     needs: verify
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 40
     permissions:
       contents: read
@@ -62,7 +62,7 @@ jobs:
       app_id: ${{ steps.publish.outputs.app_id }}
       testflight_build_id: ${{ steps.publish.outputs.testflight_build_id }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -70,7 +70,7 @@ jobs:
         run: python3 -B scripts/ci/iphone_preview.py verify
         env:
           GH_TOKEN: ${{ github.token }}
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.head_sha }}
           path: preview-source
@@ -78,7 +78,12 @@ jobs:
       - name: Show the signing toolchain
         run: |
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iOS SDK: $sdk_version"
+          if [[ ! "$sdk_version" =~ ^[0-9]+([.][0-9]+)*$ ]] || (( ${sdk_version%%.*} < 27 )); then
+            echo "::error::iPhone preview uploads need the iOS 27 SDK or later."
+            exit 1
+          fi
       - name: Archive the approved commit for iPhone
         run: bash scripts/ci/iphone-preview-sign.sh archive preview-source
         env:
@@ -112,7 +117,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false

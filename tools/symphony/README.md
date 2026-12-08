@@ -161,3 +161,14 @@ issue, then return the card to **Ready**. With no owner reply it returns to
 the design worker considers the new feedback and either posts a revised review
 or hands it to coding. Reconciliation recognizes both active statuses, but
 neither **In Design** nor **In Progress** is an automatic fresh claim.
+
+
+### Human Input Required comments
+
+Human handoffs include why the worker stopped and what to put in an issue
+reply. The runner uses a fixed public template selected by the `Kind:` line in
+`SYMPHONY_INPUT.md`; it never copies the local question, logs, or credentials.
+If a request is about PR feedback, paste the findings, their file and line, and
+the requested changes onto the **issue** before moving it back to **Ready**.
+A PR link by itself does not import the review. Unknown categories and native
+approval requests still direct the maintainer to the local details.

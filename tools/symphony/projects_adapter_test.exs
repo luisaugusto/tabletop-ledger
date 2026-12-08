@@ -160,6 +160,31 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     assert Adapter.public_note("In Review", :ok, nil) =~ "local commit"
   end
 
+  test "a PR feedback handoff tells the owner exactly what to copy without leaking local text" do
+    note = "Question: paste review feedback\nKind: pr-review-feedback\nSECRET local payload"
+    category = Adapter.public_marker_category("Human Input Required", note)
+    assert category == "pr-review-feedback"
+    public = Adapter.public_note("Human Input Required", :ok, category)
+    assert public =~ "Why it stopped"
+    assert public =~ "What I need from you"
+    assert public =~ "each unresolved finding"
+    assert public =~ "file and line"
+    assert public =~ "Ready"
+    refute public =~ "SECRET local payload"
+    refute public =~ "local input note"
+  end
+
+  test "uses safe fallbacks for unknown, ambiguous, or out-of-state categories" do
+    for note <- ["Kind: unrecognized", "Kind: pr-review-feedback\nKind: signing-setup",
+                 "Kind: pr-review-feedback PRIVATE-DETAIL", <<255>>] do
+      assert Adapter.public_marker_category("Human Input Required", note) == nil
+    end
+    assert Adapter.public_marker_category("Blocked", "Kind: pr-review-feedback") == nil
+    assert Adapter.public_marker_category("Blocked", "Kind: build") == "build"
+    assert Adapter.public_note("Human Input Required", :ok, "signing-setup") =~ "Do not post certificates"
+    assert Adapter.public_note("Human Input Required", :ok, "release-version") =~ "marketing version"
+  end
+
   test "accepts repository paths without a directory allowlist" do
     for path <- [".gitignore", "WORKFLOW.md", ".github/actions/check/action.yml",
                  "docs/Future work.md", "scripts/symphony tool", "Resources/ルール.png"] do

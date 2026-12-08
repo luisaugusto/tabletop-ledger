@@ -1,0 +1,126 @@
+name: iPhone preview
+run-name: 'iPhone preview for PR #${{ inputs.pr_number }} at ${{ inputs.head_sha }}'
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open same-repository PR number
+        required: true
+        type: string
+      head_sha:
+        description: Full 40-character SHA of the reviewed PR head
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One upload at a time for the dedicated TestFlight app and PR comments.
+concurrency:
+  group: internal-iphone-preview
+  cancel-in-progress: false
+
+env:
+  PREVIEW_PR_NUMBER: ${{ inputs.pr_number }}
+  PREVIEW_HEAD_SHA: ${{ inputs.head_sha }}
+  PREVIEW_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+jobs:
+  verify:
+    name: Verify the requested PR head
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - run: python3 -B scripts/ci/iphone_preview.py verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  upload:
+    name: Sign and upload internal TestFlight build
+    needs: verify
+    runs-on: macos-26
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pull-requests: read
+    environment:
+      name: iphone-preview
+      url: ${{ format('{0}/{1}/pull/{2}/commits/{3}', github.server_url, github.repository, inputs.pr_number, inputs.head_sha) }}
+    outputs:
+      version: ${{ steps.publish.outputs.version }}
+      build: ${{ steps.publish.outputs.build }}
+      run_url: ${{ steps.publish.outputs.run_url }}
+      app_id: ${{ steps.publish.outputs.app_id }}
+      testflight_build_id: ${{ steps.publish.outputs.testflight_build_id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Recheck the PR after environment approval
+        run: python3 -B scripts/ci/iphone_preview.py verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.head_sha }}
+          path: preview-source
+          persist-credentials: false
+      - name: Show the signing toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Archive the approved commit for iPhone
+        run: bash scripts/ci/iphone-preview-sign.sh archive preview-source
+        env:
+          PREVIEW_TEAM_ID: ${{ vars.PREVIEW_TEAM_ID }}
+          PREVIEW_CERTIFICATE_BASE64: ${{ secrets.PREVIEW_CERTIFICATE_BASE64 }}
+          PREVIEW_CERTIFICATE_PASSWORD: ${{ secrets.PREVIEW_CERTIFICATE_PASSWORD }}
+          PREVIEW_PROFILE_BASE64: ${{ secrets.PREVIEW_PROFILE_BASE64 }}
+      - name: Recheck the PR before upload
+        run: python3 -B scripts/ci/iphone_preview.py verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload to the internal TestFlight app
+        id: publish
+        run: bash scripts/ci/iphone-preview-sign.sh upload
+        env:
+          PREVIEW_TEAM_ID: ${{ vars.PREVIEW_TEAM_ID }}
+          PREVIEW_APP_ID: ${{ vars.PREVIEW_APP_ID }}
+          PREVIEW_ASC_KEY_BASE64: ${{ secrets.PREVIEW_ASC_KEY_BASE64 }}
+          PREVIEW_ASC_KEY_ID: ${{ secrets.PREVIEW_ASC_KEY_ID }}
+          PREVIEW_ASC_ISSUER_ID: ${{ secrets.PREVIEW_ASC_ISSUER_ID }}
+      - name: Remove temporary signing material
+        if: always()
+        run: bash scripts/ci/iphone-preview-sign.sh cleanup
+
+  comment:
+    name: Update the PR preview comment
+    needs: upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - run: python3 -B scripts/ci/iphone_preview.py comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_VERSION: ${{ needs.upload.outputs.version }}
+          PREVIEW_BUILD: ${{ needs.upload.outputs.build }}
+          PREVIEW_RUN_URL: ${{ needs.upload.outputs.run_url }}
+          PREVIEW_APP_ID: ${{ needs.upload.outputs.app_id }}
+          PREVIEW_TESTFLIGHT_BUILD_ID: ${{ needs.upload.outputs.testflight_build_id }}

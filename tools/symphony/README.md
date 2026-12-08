@@ -17,7 +17,7 @@ It is a local pilot, not a new claim of full SPEC conformance.
   before making this persistent.
 - In [Project 1](https://github.com/users/luisaugusto/projects/1), ensure the
   single-select field named **Status** contains **Ready**, **In Progress**,
-  **In Review**, and **Blocked**. **Backlog** and **Done** are useful for your manual
+  **In Review**, **Human Input Required**, and **Blocked**. **Backlog** and **Done** are useful for your manual
   steps. Do not use a project workflow that automatically moves new issues to
   Ready: that status is the human approval gate.
 - Run `tools/symphony/run --test` to build the pinned source and exercise the
@@ -38,7 +38,12 @@ It is a local pilot, not a new claim of full SPEC conformance.
    to leave a local commit and a review note after checks. The host checks
    for a committed app diff and a review note before moving the card to
    **In Review**. If the turn fails or there is no qualifying handoff, it
-   moves to **Blocked**. This is not independent proof that a simulator
+   moves to **Blocked**. A Codex request for operator input or approval, or
+   a specific question or approval request in the worker’s local
+   `SYMPHONY_INPUT.md`, moves it to **Human Input Required** instead. Review
+   that note (or the runner’s status log for a native request), add your
+   decision to the issue description, then move it back to **Ready**.
+   These are local notes, not issue comments. This is not independent proof that a simulator
    test actually ran: review the evidence before merging.
 4. Check the local worktree at
    `~/Library/Application Support/TabletopSymphony/workspaces/GH-<number>`.

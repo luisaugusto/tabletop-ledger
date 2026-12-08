@@ -39,6 +39,9 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @running "In Progress"
   @review "In Review"
   @blocked "Blocked"
+  @human "Human Input Required"
+  @input_marker "SYMPHONY_INPUT.md"
+  @review_marker "SYMPHONY_REVIEW.md"
   @endpoint "https://api.github.com/graphql"
 
   @impl true
@@ -67,14 +70,49 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   def claim(%Issue{id: id}), do: change(id, @ready, @running)
 
   def finish(%Issue{id: id}, workspace, result) do
-    next = if result == :ok and deliverable?(workspace), do: @review, else: @blocked
-    change(id, @running, next)
+    status = handoff_status(workspace, result)
+    change(id, @running, status)
+  end
+
+  # Start with fresh handoff evidence on every attempt. Removing a symlink
+  # removes the link itself, not its target.
+  def clear_handoff(workspace) do
+    Enum.reduce_while([@input_marker, @review_marker], :ok, fn name, _ ->
+      case File.rm(Path.join(workspace, name)) do
+        :ok -> {:cont, :ok}
+        {:error, :enoent} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, {:stale_handoff_cleanup_failed, reason}}}
+      end
+    end)
+  end
+
+  @doc false
+  def handoff_status(_workspace, {:error, {reason, _payload}})
+      when reason in [:turn_input_required, :approval_required], do: @human
+  def handoff_status(workspace, :ok) do
+    cond do
+      human_request?(workspace) -> @human
+      deliverable?(workspace) -> @review
+      true -> @blocked
+    end
+  end
+  def handoff_status(_workspace, _failure), do: @blocked
+
+  defp human_request?(workspace) do
+    file = Path.join(workspace, @input_marker)
+    with {:ok, %{type: :regular, size: size}} when size in 14..8192 <- File.lstat(file),
+         {:ok, body} <- File.read(file),
+         true <- String.valid?(body) do
+      Regex.match?(~r/\A(?:Question|Approval):[^\S\n]+\S.{9,}/s, String.trim(body))
+    else
+      _ -> false
+    end
   end
 
   def check do
     with {:ok, project, issues} <- snapshot(),
          {:ok, field} <- status_field(project),
-         [] <- [@ready, @running, @review, @blocked] -- Enum.map(field["options"], & &1["name"]) do
+         [] <- [@ready, @running, @review, @blocked, @human] -- Enum.map(field["options"], & &1["name"]) do
       {:ok, Enum.filter(issues, &(&1.state == @ready))}
     else
       missing when is_list(missing) -> {:error, {:missing_status_options, missing}}
@@ -161,7 +199,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
 
   @doc false
   def deliverable?(workspace) do
-    marker = Path.join(workspace, "SYMPHONY_REVIEW.md")
+    marker = Path.join(workspace, @review_marker)
     base = Path.join(workspace, ".git/symphony-base")
     with {:ok, stat} <- File.lstat(marker),
          true <- stat.type == :regular and stat.size in 1..8192,

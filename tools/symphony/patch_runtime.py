@@ -33,7 +33,9 @@ edit(lib / "agent_runner.ex", '  defp codex_message_handler(recipient, issue) do
     with :ok <- adapter.claim(issue) do
       result =
         try do
-          run_codex_turns(workspace, issue, recipient, opts, worker_host)
+          with :ok <- adapter.clear_handoff(workspace) do
+            run_codex_turns(workspace, issue, recipient, opts, worker_host)
+          end
         rescue
           _ -> {:error, :worker_exception}
         end

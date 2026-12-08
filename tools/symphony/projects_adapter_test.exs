@@ -51,4 +51,32 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     File.rm!(Path.join(path, "SYMPHONY_REVIEW.md"))
     refute Adapter.deliverable?(path)
   end
+  test "distinguishes native input and approval requests from tool failures" do
+    assert Adapter.handoff_status("/unused", {:error, {:turn_input_required, %{}}}) == "Human Input Required"
+    assert Adapter.handoff_status("/unused", {:error, {:approval_required, %{}}}) == "Human Input Required"
+    assert Adapter.handoff_status("/unused", {:error, {:turn_failed, %{}}}) == "Blocked"
+    assert Adapter.handoff_status("/unused", {:error, :worker_exception}) == "Blocked"
+  end
+
+  test "uses a fresh, explicit question and rejects stale and unsafe marker files" do
+    path = Path.join(System.tmp_dir!(), "symphony-question-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(path)
+    on_exit(fn -> File.rm_rf!(path) end)
+    marker = Path.join(path, "SYMPHONY_INPUT.md")
+    assert Adapter.handoff_status(path, :ok) == "Blocked"
+    File.write!(marker, "The build failed.")
+    assert Adapter.handoff_status(path, :ok) == "Blocked"
+    File.write!(marker, "Question: Should this screen use the current font or the inventory font?")
+    assert Adapter.handoff_status(path, :ok) == "Human Input Required"
+    assert Adapter.handoff_status(path, {:error, :timeout}) == "Blocked"
+    assert :ok = Adapter.clear_handoff(path)
+    assert Adapter.handoff_status(path, :ok) == "Blocked"
+    source = Path.join(path, "answer.txt")
+    File.write!(source, "Approval: May I change the app icon?")
+    File.ln_s!(source, marker)
+    assert Adapter.handoff_status(path, :ok) == "Blocked"
+    assert :ok = Adapter.clear_handoff(path)
+    assert File.exists?(source)
+  end
+
 end

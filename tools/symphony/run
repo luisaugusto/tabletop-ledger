@@ -41,7 +41,8 @@ if [[ "$mode" == --*-full-access ]]; then
   TABLETOP_EXPECTED_SANDBOX=danger-full-access
   TABLETOP_WORKFLOW="$(mktemp "$store/.full-access.XXXXXX")"
   trap 'rm -f -- "$TABLETOP_WORKFLOW"' EXIT
-  python3 - "$root/WORKFLOW.md" "$TABLETOP_WORKFLOW" <<'PYWORKFLOW'
+  python3 - "$root/WORKFLOW.md" "$TABLETOP_WORKFLOW" "$root/tools/symphony/local-simulator-test" <<'PYWORKFLOW'
+import shlex
 import sys
 from pathlib import Path
 
@@ -60,7 +61,16 @@ if source.count(original) != 1:
 source = source.replace(original, replacement)
 source = source.replace(
     "Keep Codex workspace-write and network-off settings in force.",
-    "This run is explicitly unsandboxed for simulator verification. Do not use external services; use only a fresh, disposable simulator device set, never a personal simulator.",
+    "This run is explicitly unsandboxed for simulator verification. Do not use external services or personal simulator devices.",
+)
+helper = shlex.quote(sys.argv[3])
+source += (
+    "\nLocal simulator testing in this full-access run: from the ticket checkout, "
+    f"use the trusted helper {helper} for native XCTest and coverage when the ticket needs them. "
+    "It targets the preselected dedicated test iPhone when idle. If that phone is busy, the helper creates and removes its own temporary iPhone in the same default set. "
+    "If the helper cannot find the configured phone or test, report the blocker; do not manage simulator devices yourself. "
+    "Use the report path printed by the helper to verify the ticket's exact coverage requirement. "
+    "Keep local result folders named .symphony-local-ios-* out of Git. These are native local tests, not GitHub Actions.\n"
 )
 Path(sys.argv[2]).write_text(source)
 PYWORKFLOW

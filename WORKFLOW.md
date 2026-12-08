@@ -18,7 +18,7 @@ hooks:
     git config --local core.hooksPath /dev/null
     git rev-parse HEAD > .git/symphony-base
     git switch -c "symphony/$(basename "$PWD")"
-    printf '\nSYMPHONY_REVIEW.md\nSYMPHONY_INPUT.md\nSYMPHONY_BLOCKED.md\n.derived-data/\n' >> .git/info/exclude
+    printf '\nSYMPHONY_REVIEW.md\nSYMPHONY_INPUT.md\nSYMPHONY_BLOCKED.md\n.derived-data/\n.symphony-local-ios-*/\n' >> .git/info/exclude
   timeout_ms: 90000
 agent:
   max_concurrent_agents: 1

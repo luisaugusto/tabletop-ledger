@@ -123,6 +123,20 @@ without launching any worker. Stop the existing runner before running
 in the foreground, then queue only the trusted ticket you want to try.
 This opt-in removes the macOS command sandbox and approval prompts; worker
 commands can access any files, services, and credentials accessible to the
-signed-in Mac user. Do not use it for unattended runs. Use a disposable
-simulator device set, not existing devices. Stop it after the experiment;
+signed-in Mac user. Do not use it for unattended runs. If configured, use only
+the simulator helper described below. Stop it after the experiment;
 `./tools/symphony/run --run` restores normal sandboxed operation.
+
+
+### Dedicated simulator on this Mac
+
+Save the UUID of the dedicated **Tabletop Ledger Test iPhone** in
+`~/Library/Application Support/TabletopSymphony/local-simulator-id`. The
+full-access workflow uses `tools/symphony/local-simulator-test`; normal
+sandboxed runs still cannot reach CoreSimulator. The helper takes an exclusive
+lock and checks the exact device is available and shut down before it starts.
+If it is booted or locked, the helper creates a fresh temporary iPhone in the
+same default set and deletes only that device afterward. If the configured
+iPhone is missing, unavailable, or renamed, the helper stops. Keep the named
+device reserved for this workflow while its tests run. Use `--check` from a ticket checkout for a read-only destination
+preflight. Hosted CI is unchanged.

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Use the dedicated simulator, or make a fresh one if it is busy."""
+import argparse
+import fcntl
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import uuid
+
+HOME = Path.home() / "Library/Application Support/TabletopSymphony"
+DEVICE_NAME = "Tabletop Ledger Test iPhone"
+
+
+def target_device(devices, identifier):
+    matches = [(runtime, d) for runtime, group in devices["devices"].items()
+               for d in group if d["udid"].upper() == identifier]
+    if len(matches) != 1:
+        return None
+    runtime, device = matches[0]
+    if not device.get("isAvailable") or device.get("name") != DEVICE_NAME:
+        return None
+    if not runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-"):
+        return None
+    if not device.get("deviceTypeIdentifier", "").startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-"):
+        return None
+    return runtime, device
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="verify destination without running tests")
+    opts = parser.parse_args()
+    workspace = Path.cwd().resolve()
+    if (workspace.parent != (HOME / "workspaces").resolve()
+            or not re.fullmatch(r"GH-[1-9][0-9]*", workspace.name)):
+        parser.exit(2, "Run from a Tabletop Symphony ticket checkout.\n")
+    try:
+        identifier = str(uuid.UUID((HOME / "local-simulator-id").read_text().strip())).upper()
+    except (OSError, ValueError):
+        parser.exit(2, "No dedicated simulator configured. No device was used.\n")
+
+    with (HOME / "local-simulator.lock").open("a") as lock:
+        locked = True
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            locked = False
+
+        simctl = ["/usr/bin/xcrun", "simctl"]
+        status = json.loads(subprocess.check_output(simctl + ["list", "devices", "-j"]))
+        target = target_device(status, identifier)
+        if target is None:
+            parser.exit(3, "Dedicated simulator missing, unavailable, or renamed. No device was used.\n")
+        runtime, device = target
+        temporary = not locked or device.get("state") != "Shutdown"
+        if opts.check and temporary:
+            print("Dedicated simulator busy; a test run would create a temporary iPhone in the default set.")
+            return
+
+        if temporary:
+            name = f"Tabletop Symphony Temporary {uuid.uuid4()}"
+            raw_device = subprocess.check_output(
+                simctl + ["create", name, device["deviceTypeIdentifier"], runtime], text=True
+            ).strip()
+            created = str(uuid.UUID(raw_device)).upper()
+            if created == identifier:
+                raise RuntimeError("Simulator unexpectedly returned the dedicated device ID; refusing to use it.")
+            identifier = created
+            print(f"Using fresh temporary iPhone {identifier}", flush=True)
+
+        try:
+            xcode = ["/usr/bin/xcodebuild", "-project", "GameJournal.xcodeproj", "-scheme", "GameJournal",
+                     "-destination", f"platform=iOS Simulator,id={identifier}"]
+            if opts.check:
+                settings = subprocess.check_output(xcode + ["-showBuildSettings"], text=True)
+                if f"TARGET_DEVICE_IDENTIFIER = {identifier}" not in settings:
+                    parser.exit(3, "Xcode did not resolve the dedicated simulator.\n")
+                print(f"Idle and visible to Xcode: {DEVICE_NAME} ({identifier})")
+                return
+
+            out = Path(tempfile.mkdtemp(prefix=".symphony-local-ios-", dir=workspace))
+            result = out / "TestResults.xcresult"
+            subprocess.run(xcode + [
+                "-configuration", "Debug", "-derivedDataPath", str(out / "DerivedData"),
+                "-clonedSourcePackagesDirPath", str(out / "SourcePackages"),
+                "-disableAutomaticPackageResolution", "-parallel-testing-enabled", "NO",
+                "-enableCodeCoverage", "YES", "-resultBundlePath", str(result),
+                "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-", "test",
+            ], check=True)
+            with (out / "coverage.json").open("w") as coverage:
+                subprocess.run(["/usr/bin/xcrun", "xccov", "view", "--report", "--json", str(result)],
+                               stdout=coverage, check=True)
+            print(f"Actual app coverage report: {out / 'coverage.json'}")
+        finally:
+            if not opts.check:
+                subprocess.run(simctl + ["shutdown", identifier],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if temporary:
+                result = subprocess.run(simctl + ["delete", identifier], check=False)
+                if result.returncode:
+                    print(f"Could not remove temporary simulator {identifier}; it may need cleanup.")
+
+
+if __name__ == "__main__":
+    main()

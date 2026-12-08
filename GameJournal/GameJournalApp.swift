@@ -94,6 +94,7 @@ struct SessionCard: View {
 }
 struct SessionDetail: View {
     @Environment(JournalStore.self) private var store
+    @State private var replayDraft: GameSession?
     let sessionID: UUID
     private var session: GameSession? { store.data.sessions.first { $0.id == sessionID } }
     var body: some View {
@@ -145,7 +146,12 @@ struct SessionDetail: View {
                     }.padding(22)
                 }
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button("Play Again") {
+                            replayDraft = session.playAgainDraft()
+                        }
+                        .accessibilityHint("Opens a new session with the same game and players")
+
                         NavigationLink("Edit") { SessionEditor(session: session, players: store.data.players) }
                     }
                 }
@@ -154,6 +160,9 @@ struct SessionDetail: View {
             }
         }.background(Theme.cream).navigationTitle("Session").navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
+            .sheet(item: $replayDraft) { draft in
+                NavigationStack { SessionEditor(session: draft, players: store.data.players) }
+            }
     }
 }
 struct PlayersView: View {

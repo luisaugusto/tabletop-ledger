@@ -1,7 +1,19 @@
 import SwiftUI
 
 @main struct GameJournalApp: App {
-    @State private var store = JournalStore()
+    @State private var store = makeStore()
+
+    @MainActor private static func makeStore() -> JournalStore {
+        #if DEBUG
+        if let testJournal = ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_JOURNAL"] {
+            // UI tests reuse this ID across launches to verify persistence in isolation.
+            let id = UUID(uuidString: testJournal) ?? UUID()
+            return JournalStore(url: .temporaryDirectory.appending(path: "test-journal-\(id).json"))
+        }
+        #endif
+        return JournalStore()
+    }
+
     var body: some Scene {
         WindowGroup {
             LaunchExperience {

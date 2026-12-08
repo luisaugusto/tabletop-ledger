@@ -21,3 +21,26 @@ let disk = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url
 assert(disk.sessions[0].photo == withPhoto.photo)
 try FileManager.default.removeItem(at: url)
 print("PASS: photo byte persistence, atomic disk read/write, multiple winners, loss, no-result exclusion, empty denominator, JSON round-trip")
+
+let older = Date(timeIntervalSince1970: 1)
+let tied = Date(timeIntervalSince1970: 2)
+let newest = Date(timeIntervalSince1970: 3)
+let history = [
+    GameSession(game: "north star", date: older),
+    GameSession(game: "Hillstar Station", date: tied),
+    GameSession(game: "Starfall Ferry", date: tied),
+    GameSession(game: "Starlight Woods", date: older),
+    GameSession(game: "\t\n ", date: newest),
+    GameSession(game: "  North Star \n", date: newest),
+    GameSession(game: "Cloud Orchard", date: newest),
+    GameSession(game: "hillstar station", date: tied)
+]
+assert(GameSession.recentTitles(in: history, matching: " \n") ==
+       ["  North Star \n", "Cloud Orchard", "Hillstar Station"])
+assert(GameSession.recentTitles(in: history, matching: " StAr\t") ==
+       ["  North Star \n", "Hillstar Station", "Starfall Ferry"])
+assert(GameSession.recentTitles(in: history, matching: "NORTH STAR") == ["  North Star \n"])
+assert(GameSession.recentTitles(in: history, matching: "hillstar") == ["Hillstar Station"])
+assert(GameSession.recentTitles(in: history, matching: "unplayed game").isEmpty)
+assert(GameSession.recentTitles(in: [], matching: "").isEmpty)
+print("PASS: recent title substring and empty-query matching, original spelling, stable date order, deduplication, limit, empty and unmatched history")

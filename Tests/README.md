@@ -65,9 +65,12 @@ The shared scheme instruments the **GameJournal application target**. The iOS
 XCTest suite runs production persistence/statistics code and renders the actual
 SwiftUI history, player list, session details, editor, profiles, launch, and
 artwork with synthetic fixtures. Image comparisons check that changing records
-changes the rendered screens. These are hosted rendering tests, not UI automation
-of taps, keyboard, camera, or Photos. Existing `Tests/main.swift` and
-`Tests/StoreTests.swift` also run as separate Foundation regression executables.
+changes the rendered screens. The UI test suite also drives the session editor
+using a temporary journal identified by a test-specific launch environment
+value. It types and saves titles, taps suggestions in both editor entry points,
+checks keyboard dismissal, and relaunches to verify the saved sessions. Existing
+`Tests/main.swift` and `Tests/StoreTests.swift` also run as separate Foundation
+regression executables.
 
 `xccov view --report --json` exports the result bundle. The gate inventories
 **every `GameJournal/**/*.swift` file**, including newly added files. Every one

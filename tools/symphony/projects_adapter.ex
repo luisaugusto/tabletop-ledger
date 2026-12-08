@@ -37,7 +37,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   """
   @ready "Ready"
   @running "In Progress"
-  @review "Review"
+  @review "In Review"
   @blocked "Blocked"
   @endpoint "https://api.github.com/graphql"
 

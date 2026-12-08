@@ -17,7 +17,7 @@ It is a local pilot, not a new claim of full SPEC conformance.
   before making this persistent.
 - In [Project 1](https://github.com/users/luisaugusto/projects/1), ensure the
   single-select field named **Status** contains **Ready**, **In Progress**,
-  **Review**, and **Blocked**. **Backlog** and **Done** are useful for your manual
+  **In Review**, and **Blocked**. **Backlog** and **Done** are useful for your manual
   steps. Do not use a project workflow that automatically moves new issues to
   Ready: that status is the human approval gate.
 - Run `tools/symphony/run --test` to build the pinned source and exercise the
@@ -37,7 +37,7 @@ It is a local pilot, not a new claim of full SPEC conformance.
    existing ChatGPT Codex sign-in. It has no tracker tool and is instructed
    to leave a local commit and a review note after checks. The host checks
    for a committed app diff and a review note before moving the card to
-   **Review**. If the turn fails or there is no qualifying handoff, it
+   **In Review**. If the turn fails or there is no qualifying handoff, it
    moves to **Blocked**. This is not independent proof that a simulator
    test actually ran: review the evidence before merging.
 4. Check the local worktree at

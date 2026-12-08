@@ -25,11 +25,9 @@ explicit. It creates a **new disposable iPhone 16 Pro simulator** on a compatibl
 available runtime, runs the shared GameJournal scheme, and deletes only that
 simulator on exit. It never selects a pre-existing device. Simulator storage is managed by
 CoreSimulator; compiler products, reports, and result bundles go in `build/ci/`
-inside this checkout. The hosted app starts with an empty sandbox. Each test
-store uses a separate explicit URL containing synthetic records; camera and
-photo-library access are not requested. Do not run this script in a managed
-worker sharing a personal simulator set; use the trusted Symphony helper below,
-a supervised disposable test environment, or hosted CI.
+inside this checkout. The test launches use temporary journals with synthetic
+records. On a managed worker sharing a personal simulator set, use the trusted
+Symphony helper below, a supervised disposable test environment, or hosted CI.
 
 ### Symphony local verification
 
@@ -65,9 +63,11 @@ The shared scheme instruments the **GameJournal application target**. The iOS
 XCTest suite runs production persistence/statistics code and renders the actual
 SwiftUI history, player list, session details, editor, profiles, launch, and
 artwork with synthetic fixtures. Image comparisons check that changing records
-changes the rendered screens. These are hosted rendering tests, not UI automation
-of taps, keyboard, camera, or Photos. Existing `Tests/main.swift` and
-`Tests/StoreTests.swift` also run as separate Foundation regression executables.
+changes the rendered screens. The UI tests tap Profile’s Played with stat,
+check its accessibility label and count, and verify that the existing Players
+tab opens with either the player list or its empty state. Existing
+`Tests/main.swift` and `Tests/StoreTests.swift` also run as separate Foundation
+regression executables.
 
 `xccov view --report --json` exports the result bundle. The gate inventories
 **every `GameJournal/**/*.swift` file**, including newly added files. Every one

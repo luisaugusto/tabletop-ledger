@@ -1,13 +1,25 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-# xcodebuild discovers devices in the default CoreSimulator set. Use this script
-# only on a disposable host/account with a fresh default set (such as Actions),
-# never in a worker sharing the user's personal simulator set.
-if [[ $# -ne 1 || "$1" != '--disposable-host' ]]; then
-  echo 'Usage: ios-tests.sh --disposable-host (requires a fresh default simulator device set)' >&2
+# xcodebuild discovers devices in the default CoreSimulator set. Both CI
+# modes create a fresh simulator and never boot, erase, or reuse existing ones.
+if [[ $# -ne 1 ]]; then
+  echo 'Usage: ios-tests.sh {--disposable-host|--self-hosted-ci}' >&2
   exit 2
 fi
+case "$1" in
+  --disposable-host) ;;
+  --self-hosted-ci)
+    if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != self-hosted ]]; then
+      echo 'The self-hosted mode is for a GitHub Actions runner only.' >&2
+      exit 2
+    fi
+    ;;
+  *)
+    echo 'Usage: ios-tests.sh {--disposable-host|--self-hosted-ci}' >&2
+    exit 2
+    ;;
+esac
 mkdir -p build/ci
 # Never reuse a result bundle or coverage report from a previous run.
 rm -f build/ci/coverage.json build/ci/coverage.md

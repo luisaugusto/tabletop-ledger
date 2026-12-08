@@ -465,21 +465,78 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   end
   defp add_handoff_comment(_, _), do: {:error, :missing_issue_node_id}
 
-  # Only a whitelisted category crosses from a worker-owned file into a
-  # public issue. Never echo logs, paths, worker text, or native payloads.
+  # Select a fixed public template, never copy worker-owned prose or payloads.
+  @human_categories ~w(scope behavior approval other pr-review-feedback release-version export-compliance signing-setup device-verification)
+  @blocked_categories ~w(tests build coverage tooling permissions)
+
   defp marker_category(workspace, status) when status in [@human, @blocked] do
     name = if status == @human, do: @input_marker, else: @blocked_marker
-    path = Path.join(workspace, name)
-    with {:ok, %{type: :regular, size: size}} when size in 1..8192 <- File.lstat(path),
-         {:ok, body} <- File.read(path),
-         true <- String.valid?(body),
-         [_, category] <- Regex.run(~r/^Kind:[ \t]*(scope|behavior|approval|other|tests|build|coverage|tooling|permissions)[ \t]*$/m, body) do
-      category
+    with {:ok, body} <- regular_file(Path.join(workspace, name), 8192) do
+      public_marker_category(status, body)
     else
       _ -> nil
     end
   end
   defp marker_category(_, _), do: nil
+
+  @doc false
+  def public_marker_category(status, body) when is_binary(body) do
+    allowed = if status == @human, do: @human_categories, else: @blocked_categories
+    if String.valid?(body) do
+      case Regex.scan(~r/^Kind:[ \t]*([^\r\n]*)/m, body, capture: :all_but_first) do
+        [[kind]] ->
+          kind = String.trim(kind)
+          if kind in allowed, do: kind
+        _ -> nil
+      end
+    end
+  end
+  def public_marker_category(_, _), do: nil
+
+  @human_actions %{
+    "pr-review-feedback" => {
+      "The worker received a request to address PR feedback, but its task context does not include the review text.",
+      "Paste or summarize each unresolved finding from the linked PR in a reply here. Include the file and line for inline feedback, what should change, and which findings to address or skip."
+    },
+    "release-version" => {
+      "The worker cannot choose the next public app version on its own.",
+      "Reply with the intended marketing version for the next build, not just a build number."
+    },
+    "export-compliance" => {
+      "The worker cannot infer the correct App Store export-compliance declaration.",
+      "Confirm how Apple export compliance should be handled for this app, or say to leave that step for manual review. Do not post confidential compliance documents."
+    },
+    "signing-setup" => {
+      "The worker cannot finish signing or distribution with the currently verified setup.",
+      "Confirm the intended signing environment and whether it is configured, or ask for setup help. Do not post certificates, API keys, tokens, or passwords."
+    },
+    "device-verification" => {
+      "The remaining check needs a physical device or a human verification step.",
+      "Reply with what you tested, the build or commit, and whether it passed. If you cannot test it yet, say what is missing."
+    },
+    "behavior" => {
+      "A product behavior needs a decision.",
+      "State the expected behavior and give an example or edge case if it matters."
+    },
+    "scope" => {
+      "The worker needs a scope decision.",
+      "State what is in or out of scope for this ticket."
+    },
+    "approval" => {
+      "The worker needs an explicit approval to proceed. This comment does not grant it.",
+      "Review the specific operation in the local input note and reply with your decision. Keep approvals and secrets out of public comments."
+    }
+  }
+
+  defp human_detail(category) do
+    {reason, action} =
+      Map.get(@human_actions, category, {
+        "The worker needs a decision that does not have a safe public template.",
+        "Read the local input note for the exact question and reply with non-sensitive guidance."
+      })
+
+    "**Why it stopped:** " <> reason <> "\n\n**What I need from you:** " <> action
+  end
 
   @doc false
   def public_note(status, result, category) do
@@ -488,10 +545,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
         {@review, _, _} -> "A local commit and linked pull request are ready. Please review the diff and check results before merging."
         {@blocked, :pull_request_failed, _} -> "A verified local commit exists, but GitHub publication could not be confirmed. Check the runner for the blocked push or PR step."
         {@human, {:error, {:approval_required, _}}, _} -> "Codex requested an approval. Check the runner for the approval details and reply with how you want to proceed. No approval is granted by the runner."
-        {@human, _, "behavior"} -> "A product behavior needs a decision. See the local input note and reply here with the expected behavior."
-        {@human, _, "scope"} -> "The worker needs a scope decision. See the local input note and reply here with what is in or out of scope."
-        {@human, _, "approval"} -> "The worker needs an explicit approval to proceed. See the local input note and reply here with your decision."
-        {@human, _, _} -> "The worker needs a decision from you. Check its local input note or the runner for the details and reply here."
+        {@human, _, category} -> human_detail(category)
         {@blocked, _, "tests"} -> "The worker reported a test failure or could not complete the test run. Check the local notes or runner log for the exact check."
         {@blocked, _, "build"} -> "The worker reported that the build could not be completed. Check the local notes or runner log for the exact error."
         {@blocked, _, "coverage"} -> "The worker reported that the required coverage could not be verified. Check the local notes or runner log for the result."

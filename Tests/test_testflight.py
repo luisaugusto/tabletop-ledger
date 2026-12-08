@@ -24,6 +24,7 @@ TODAY = date(2026, 12, 8).isoformat()
 YESTERDAY = date(2026, 12, 7).isoformat()
 SCHEME_PATH = f"{PROJECT}/xcshareddata/xcschemes/{SCHEME}.xcscheme"
 PROJECT_PATH = f"{PROJECT}/project.pbxproj"
+FIXTURE_OBJECT_ID = "FFFFFFFFFFFFFFFFFFFF0001"
 
 
 def scratch_directory():
@@ -38,7 +39,7 @@ class FingerprintTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.tracked = set()
-        for name in (PROJECT_PATH, SCHEME_PATH, "GameJournal/Info.plist"):
+        for name in (PROJECT_PATH, SCHEME_PATH, "GameJournal/Info.plist", "GameJournal/GameJournal.entitlements"):
             self.put(name, (REPO / name).read_text())
         self.put("GameJournal/Models.swift", "struct Game {}")
         self.put("GameJournal/Assets.xcassets/AppIcon.appiconset/AppIcon.png", "synthetic asset")
@@ -76,6 +77,7 @@ class FingerprintTests(unittest.TestCase):
             ("GameJournal/Assets.xcassets/AppIcon.appiconset/AppIcon.png", "new asset"),
             ("GameJournal/TabletopLaunchScreen.storyboard", "new resource"),
             ("GameJournal/Info.plist", plistlib.dumps({"ITSAppUsesNonExemptEncryption": True}).decode()),
+            ("GameJournal/GameJournal.entitlements", plistlib.dumps({"com.apple.developer.icloud-services": []}).decode()),
             (f"{PROJECT}/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", '{"pins": []}'),
             (PROJECT_PATH, (self.root / PROJECT_PATH).read_text().replace('SWIFT_OPTIMIZATION_LEVEL = "-O"',
                                                                         'SWIFT_OPTIMIZATION_LEVEL = "-Osize"')),
@@ -92,10 +94,12 @@ class FingerprintTests(unittest.TestCase):
         self.assertNotEqual(moved, self.digest("Upgraded Xcode fixture"))
 
     def test_archive_configuration_follows_nested_config_includes(self):
-        project = (self.root / PROJECT_PATH).read_text().replace(
+        project = (self.root / PROJECT_PATH).read_text()
+        self.assertNotIn(FIXTURE_OBJECT_ID, project)
+        project = project.replace(
             "B00000000000000000000091 = {isa = XCBuildConfiguration;",
-            "B00000000000000000000091 = {isa = XCBuildConfiguration; baseConfigurationReference = F00000000000000000000001;",
-        ).replace("objects = {", "objects = { F00000000000000000000001 = {isa = PBXFileReference; "
+            f"B00000000000000000000091 = {{isa = XCBuildConfiguration; baseConfigurationReference = {FIXTURE_OBJECT_ID};",
+        ).replace("objects = {", f"objects = {{ {FIXTURE_OBJECT_ID} = {{isa = PBXFileReference; "
                   'path = Config/Release.xcconfig; sourceTree = SOURCE_ROOT; };')
         self.put(PROJECT_PATH, project)
         self.put("Config/Release.xcconfig", '#include "Common.xcconfig"')
@@ -106,12 +110,13 @@ class FingerprintTests(unittest.TestCase):
         self.assertNotEqual(before, self.digest())
 
     def test_archive_file_list_fingerprints_inputs_relative_to_the_project_root(self):
-        phase = "F00000000000000000000001"
-        project = (self.root / PROJECT_PATH).read_text().replace(
-            "C00000000000000000000007); buildRules", f"C00000000000000000000007,{phase}); buildRules"
+        project = (self.root / PROJECT_PATH).read_text()
+        self.assertNotIn(FIXTURE_OBJECT_ID, project)
+        project = project.replace(
+            "C00000000000000000000007); buildRules", f"C00000000000000000000007,{FIXTURE_OBJECT_ID}); buildRules"
         ).replace(
             "objects = {",
-            f'objects = {{ {phase} = {{isa = PBXShellScriptBuildPhase; '
+            f'objects = {{ {FIXTURE_OBJECT_ID} = {{isa = PBXShellScriptBuildPhase; '
             'inputFileListPaths = ("$(SRCROOT)/Config/ArchiveInputs.xcfilelist"); };',
         )
         self.put(PROJECT_PATH, project)

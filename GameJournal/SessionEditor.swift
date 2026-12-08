@@ -26,7 +26,8 @@ struct SessionEditor: View {
                             if UIImagePickerController.isSourceTypeAvailable(.camera) { Button { requestCamera() } label: { Label("Take photo", systemImage: "camera") } }
                         }.font(.subheadline.bold())
                         if importing { ProgressView("Preparing photo…") }
-                        Text("Photos stay on this device with your journal.").font(.caption).foregroundStyle(.secondary)
+                        Text("Attached photos are saved with your journal and included in iCloud Sync when it’s on.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     section("Players & scores") {
                         Text("Scores are optional. Tap a trophy to mark each winner.").font(.caption).foregroundStyle(.secondary)

@@ -18,7 +18,7 @@ struct StoreTests {
     }
 
     @MainActor
-    static func main() throws {
+    static func main() async throws {
         guard CommandLine.arguments.count == 2 else {
             throw Failure(description: "Supply a scratch directory inside this checkout")
         }
@@ -98,5 +98,16 @@ struct StoreTests {
         try check(!FileManager.default.fileExists(atPath: missingParentURL.path), "Failed write creates no journal")
 
         print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, rename, reopen, corrupt-file protection, failed-write rollback")
+        let cases: [(String, (URL) async throws -> Void)] = [
+            ("migration and idempotent retry", SyncStorageScenarios.migrationAndRetry),
+            ("deterministic conflicts and deletions", SyncStorageScenarios.conflictsAndDeletions),
+            ("sign-out, account switching, disconnection and in-flight cancellation", SyncStorageScenarios.accountIsolation)
+        ]
+        for (name, test) in cases {
+            let directory = root.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try await test(directory)
+            print("PASS: sync \(name)")
+        }
     }
 }

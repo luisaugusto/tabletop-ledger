@@ -34,10 +34,11 @@ a supervised disposable test environment, or hosted CI.
 ### Symphony local verification
 
 In a Symphony ticket checkout on the configured Mac, run the Foundation and
-Python checks above, then invoke the trusted host helper from the checkout:
+Python checks above, then invoke the trusted host helper supplied with the ticket
+from the checkout.
 
 ```sh
-'/Users/luisaugusto/Documents/iOS Development/Tabletop Ledger Factory/tools/symphony/local-simulator-test'
+'/Users/luisaugusto/Development/tabletop-ledger-main/tools/symphony/local-simulator-test'
 ```
 
 The helper uses the configured dedicated test iPhone in the default simulator
@@ -64,17 +65,19 @@ failure to report missing coverage; it cannot turn a failed test job green.
 The shared scheme instruments the **GameJournal application target**. The iOS
 XCTest suite runs production persistence/statistics code and renders the actual
 SwiftUI history, player list, session details, editor, profiles, launch, and
-artwork with synthetic fixtures. Image comparisons check that changing records
-changes the rendered screens. These are hosted rendering tests, not UI automation
-of taps, keyboard, camera, or Photos. Existing `Tests/main.swift` and
-`Tests/StoreTests.swift` also run as separate Foundation regression executables.
+artwork with synthetic fixtures. It also renders the iCloud Sync page at the
+largest Dynamic Type size and tests CloudKit asset encoding and storage
+reconciliation. `SyncInteractionTests` taps through the actual Me settings flow
+and both confirmation alerts in the simulator using an isolated test store and
+in-memory cloud transport. `Tests/main.swift` and `Tests/StoreTests.swift` also
+run as separate Foundation regression executables. The [two-device checklist](../docs/icloud-sync.md#two-device-checks)
+covers live CloudKit and provisioning verification.
 
 `xccov view --report --json` exports the result bundle. The gate inventories
 **every `GameJournal/**/*.swift` file**, including newly added files. Every one
 must have a unique valid coverage entry with positive executable line counts.
 An unbuilt or missing production file, empty report, malformed counts, duplicate
-entry, or inconsistent fraction fails the job. There is no file allowlist or
-per-file threshold exception. All six current production Swift files count.
+entry, or inconsistent fraction fails the job. All production Swift files count.
 
 Only executable application lines are in the denominator. `Tests/`, generated
 build/toolchain sources, and third-party files outside the application source

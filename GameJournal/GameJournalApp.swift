@@ -1,17 +1,82 @@
+import CloudKit
 import SwiftUI
 
 @main struct GameJournalApp: App {
-    @State private var store = JournalStore()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var store: JournalStore
+    @State private var sync: JournalSync
+
+    init() {
+        #if DEBUG && targetEnvironment(simulator)
+        let environment = ProcessInfo.processInfo.environment
+        if let run = environment["LEDGER_UI_TEST_RUN"].flatMap(UUID.init(uuidString:)) {
+            let url = URL.temporaryDirectory.appendingPathComponent("ledger-ui-\(run.uuidString).json")
+            let store = JournalStore(url: url)
+            _store = State(initialValue: store)
+            _sync = State(initialValue: JournalSync(store: store, cloud: SimulatorJournalCloud()))
+            return
+        }
+        #endif
+        let store = JournalStore()
+        #if targetEnvironment(simulator)
+        let containerID: String? = nil
+        #else
+        let containerID = Bundle.main.object(forInfoDictionaryKey: "JournalCloudContainer") as? String
+        #endif
+        _store = State(initialValue: store)
+        _sync = State(initialValue: JournalSync(store: store, cloud: CloudKitJournal(containerID: containerID)))
+    }
+
     var body: some Scene {
         WindowGroup {
             LaunchExperience {
-            TabView {
-                HistoryView().tabItem { Label("History", systemImage: "calendar") }
-                PlayersView().tabItem { Label("Players", systemImage: "person.2") }
-                ProfileView().tabItem { Label("Me", systemImage: "person.crop.circle") }
+                JournalTabs(sync: sync)
             }
-            }.environment(store).tint(Theme.forest).preferredColorScheme(.light)
-                .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
+            .environment(store).tint(Theme.forest).preferredColorScheme(.light)
+            .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    await sync.refresh()
+                    do { try await Task.sleep(for: .seconds(30)) }
+                    catch { return }
+                }
+            }
+            .task(id: store.localRevision) {
+                if store.syncEnabled { await sync.refresh() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                Task { await sync.accountChanged() }
+            }
+        }
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor private final class SimulatorJournalCloud: JournalCloud {
+    private var records: [JournalRecordKey: JournalChange] = [:]
+
+    func currentAccount() async throws -> String? { "synthetic-simulator-account" }
+    func versions(account: String) async throws -> [JournalRecordKey: JournalVersion] { records.mapValues(\.version) }
+    func read(_ key: JournalRecordKey, account: String) async throws -> JournalChange {
+        guard let record = records[key] else { throw JournalCloudError.conflict }
+        return record
+    }
+    func write(_ change: JournalChange, replacing: JournalVersion?, account: String) async throws {
+        guard records[change.key]?.version == replacing else { throw JournalCloudError.conflict }
+        records[change.key] = change
+    }
+}
+#endif
+
+struct JournalTabs: View {
+    let sync: JournalSync
+
+    var body: some View {
+        TabView {
+            HistoryView().tabItem { Label("History", systemImage: "calendar") }
+            PlayersView().tabItem { Label("Players", systemImage: "person.2") }
+            ProfileView(sync: sync).tabItem { Label("Me", systemImage: "person.crop.circle") }
         }
     }
 }
@@ -94,6 +159,9 @@ struct SessionCard: View {
 }
 struct SessionDetail: View {
     @Environment(JournalStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingDeletion = false
+    @State private var deletionError: String?
     let sessionID: UUID
     private var session: GameSession? { store.data.sessions.first { $0.id == sessionID } }
     var body: some View {
@@ -148,12 +216,31 @@ struct SessionDetail: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink("Edit") { SessionEditor(session: session, players: store.data.players) }
                     }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button("Delete session", role: .destructive) { confirmingDeletion = true }
+                        } label: {
+                            Label("More options", systemImage: "ellipsis.circle")
+                        }
+                    }
                 }
             } else {
                 ContentUnavailableView("Session unavailable", systemImage: "calendar.badge.exclamationmark")
             }
         }.background(Theme.cream).navigationTitle("Session").navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
+            .alert("Delete this session?", isPresented: $confirmingDeletion) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) {
+                    do { try store.deleteSession(sessionID); dismiss() }
+                    catch { deletionError = error.localizedDescription }
+                }
+            } message: {
+                Text("This removes the session and its attached photo from your journal.")
+            }
+            .alert("Couldn’t delete session", isPresented: Binding(get: { deletionError != nil }, set: { if !$0 { deletionError = nil } })) {
+                Button("OK") { deletionError = nil }
+            } message: { Text(deletionError ?? "") }
     }
 }
 struct PlayersView: View {
@@ -171,13 +258,17 @@ struct PlayersView: View {
 }
 struct PlayerDetail: View {
     @Environment(JournalStore.self) var store
+    @Environment(\.dismiss) private var dismiss
     var player: Player
-    @State private var editing: GameSession?
+    var sync: JournalSync? = nil
+    @State private var confirmingDeletion = false
+    @State private var deletionError: String?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 StatsCard(player: player)
                 Text("Win rates include sessions with a recorded winner. Ties and team wins count as wins for each selected winner.").font(.caption).foregroundStyle(.secondary)
+                if let sync { SyncSettingsLink(sync: sync) }
                 if !player.isMe {
                     let shared = store.data.sessions.filter { s in s.entries.contains { $0.playerID == player.id } && s.entries.contains { $0.playerID == store.me.id } }
                     let myWins = shared.filter { s in s.entries.contains { $0.playerID == store.me.id && $0.isWinner } && !s.entries.contains { $0.playerID == player.id && $0.isWinner } }.count
@@ -191,18 +282,39 @@ struct PlayerDetail: View {
                 ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { s in NavigationLink { SessionDetail(sessionID: s.id) } label: { SessionCard(session: s) }.buttonStyle(.plain) }
             }.padding(20)
         }.background(Theme.cream).navigationTitle(player.name)
+            .toolbar {
+                if !player.isMe {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Delete player", systemImage: "trash", role: .destructive) { confirmingDeletion = true }
+                    }
+                }
+            }
+            .alert("Delete this player?", isPresented: $confirmingDeletion) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) {
+                    do { try store.deletePlayer(player.id); dismiss() }
+                    catch { deletionError = error.localizedDescription }
+                }
+            } message: {
+                Text("Their sessions and scores stay in your journal. They’ll appear as Unknown player in those sessions.")
+            }
+            .alert("Couldn’t delete player", isPresented: Binding(get: { deletionError != nil }, set: { if !$0 { deletionError = nil } })) {
+                Button("OK") { deletionError = nil }
+            } message: { Text(deletionError ?? "") }
     }
 }
 struct ProfileView: View {
     @Environment(JournalStore.self) var store
+    var sync: JournalSync? = nil
     @State private var name = ""
     @State private var renaming = false
     @State private var error: String?
     var body: some View {
         NavigationStack {
-            PlayerDetail(player: store.me).toolbar { Button("Edit name") { name = store.me.name; renaming = true } }
+            PlayerDetail(player: store.me, sync: sync).toolbar { Button("Edit name") { name = store.me.name; renaming = true } }
                 .alert("Your name", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Save") { let clean = name.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty { do { try store.renameMe(clean) } catch { self.error = error.localizedDescription } } } }
                 .alert("Couldn’t save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         }
+        .task { await sync?.refresh(checkAccount: true) }
     }
 }

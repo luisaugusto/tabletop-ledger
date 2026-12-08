@@ -23,6 +23,7 @@ struct GameSession: Identifiable, Codable, Hashable {
 struct JournalData: Codable {
     var players: [Player] = [Player(name: "Me", isMe: true)]
     var sessions: [GameSession] = []
+    var sync: JournalSyncMetadata?
 }
 struct PlayerStats {
     var played: Int

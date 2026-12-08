@@ -174,4 +174,36 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     assert Adapter.deliverable?(path)
   end
 
+
+  test "publishes only the ticket branch to main with a native closing link" do
+    issue = %Issue{identifier: "GH-12", title: "Add checks", native_ref: %{"number" => 12}}
+    assert {:error, _} = Adapter.pull_request_plan(issue, "outside/repo")
+    assert {:ok, plan} = Adapter.pull_request_plan(issue, "luisaugusto/tabletop-ledger")
+    assert String.starts_with?(plan.body, "Closes #12\n")
+    url = "https://github.com/luisaugusto/tabletop-ledger/pull/7"
+    run = fn
+      :gh, ["pr", "list" | args] ->
+        assert "symphony/GH-12" in args and "main" in args
+        {"[]", 0}
+      :git, ["push", "https://github.com/luisaugusto/tabletop-ledger.git", "HEAD:refs/heads/symphony/GH-12"] ->
+        {"", 0}
+      :gh, ["pr", "create" | args] ->
+        assert "main" in args and "symphony/GH-12" in args and plan.body in args
+        {url <> "\n", 0}
+    end
+    assert {:ok, ^url} = Adapter.publish_pull_request(plan, run)
+
+    push_failed = fn
+      :gh, ["pr", "list" | _] -> {"[]", 0}
+      :git, ["push" | _] -> {"", 1}
+    end
+    assert {:error, :push_or_pr_creation_failed} = Adapter.publish_pull_request(plan, push_failed)
+
+    existing = fn
+      :gh, ["pr", "list" | _] ->
+        {Jason.encode!([%{"url" => url, "body" => plan.body, "isCrossRepository" => false}]), 0}
+      :git, ["push" | _] -> {"", 0}
+    end
+    assert {:ok, ^url} = Adapter.publish_pull_request(plan, existing)
+  end
 end

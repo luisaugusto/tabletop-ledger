@@ -102,15 +102,115 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
           end
         status -> status
       end
+    {status, result, pull_request} =
+      if status == @review do
+        case publish_if_in_state(issue, workspace, @running) do
+          {:ok, url} -> {@review, result, url}
+          {:error, reason} ->
+            Logger.warning("Symphony PR publication not confirmed issue=#{issue.identifier} reason=#{inspect(reason)}")
+            {@blocked, :pull_request_failed, nil}
+        end
+      else
+        {status, result, nil}
+      end
+
     with :ok <- change(id, @running, status) do
-      # Status is already saved. A network failure here must not rerun a
-      # worker or retry a comment that GitHub might already have accepted.
-      case add_handoff_comment(issue, public_note(status, result, marker_category(workspace, status))) do
+      note = public_note(status, result, marker_category(workspace, status))
+      note = if pull_request, do: note <> "\n\nPull request: " <> pull_request, else: note
+      case add_handoff_comment(issue, note) do
         :ok -> :ok
         {:error, reason} ->
           Logger.warning("Symphony handoff comment not confirmed issue=#{issue.identifier} reason=#{inspect(reason)}")
           :ok
       end
+    end
+  end
+
+  def publish_reviewed(identifier, workspace) do
+    with {:ok, _, issues} <- snapshot(),
+         %Issue{state: @review} = issue <- Enum.find(issues, &(&1.identifier == identifier)) do
+      publish_if_in_state(issue, workspace, @review)
+    else
+      _ -> {:error, :issue_not_in_review}
+    end
+  end
+
+  defp publish_if_in_state(%Issue{id: id} = issue, workspace, state) do
+    with {:ok, _, issues} <- snapshot(),
+         %Issue{state: ^state} <- Enum.find(issues, &(&1.id == id)),
+         true <- deliverable?(workspace),
+         {:ok, %{type: :directory}} <- File.lstat(Path.join(workspace, ".git")),
+         {:ok, plan} <- pull_request_plan(issue, Config.settings!().tracker.provider["repo"]),
+         true <- Path.basename(workspace) == issue.identifier,
+         {head, 0} <- commit_git(workspace, ["symbolic-ref", "--short", "HEAD"]),
+         true <- String.trim(head) == plan.head,
+         token when is_binary(token) and token != "" <- System.get_env("TABLETOP_PROJECT_TOKEN") do
+      publish_pull_request(plan, &run_publish_command(workspace, token, &1, &2))
+    else
+      _ -> {:error, :publication_preflight_failed}
+    end
+  end
+
+  @doc false
+  def pull_request_plan(%Issue{identifier: identifier, title: title, native_ref: %{"number" => n}},
+                        "luisaugusto/tabletop-ledger" = repo)
+      when is_integer(n) and n > 0 and is_binary(title) do
+    if identifier == "GH-#{n}" do
+      title = title |> String.replace(~r/[[:cntrl:]]/u, " ") |> String.trim() |> String.slice(0, 120)
+      {:ok, %{repo: repo, head: "symphony/GH-#{n}", title: "GH-#{n}: #{title}", issue: n,
+        body: "Closes ##{n}\n\nSymphony prepared this change after local verification. Review the diff and the GitHub checks before merging. No automatic merge is enabled."}}
+    else
+      {:error, :unexpected_issue_identifier}
+    end
+  end
+  def pull_request_plan(_, _), do: {:error, :unexpected_issue_or_repo}
+
+  @doc false
+  def publish_pull_request(plan, run) do
+    list = ["pr", "list", "--repo", plan.repo, "--head", plan.head, "--base", "main", "--state", "open",
+            "--json", "url,body,isCrossRepository"]
+    push = ["push", "https://github.com/#{plan.repo}.git", "HEAD:refs/heads/#{plan.head}"]
+    with {raw, 0} <- run.(:gh, list),
+         {:ok, prs} when is_list(prs) <- Jason.decode(raw) do
+      case Enum.reject(prs, & &1["isCrossRepository"]) do
+        [] ->
+          with {_, 0} <- run.(:git, push),
+               {url, 0} <- run.(:gh, ["pr", "create", "--repo", plan.repo, "--head", plan.head,
+                                      "--base", "main", "--title", plan.title, "--body", plan.body]),
+               true <- valid_pr_url?(plan.repo, String.trim(url)) do
+            {:ok, String.trim(url)}
+          else
+            _ -> {:error, :push_or_pr_creation_failed}
+          end
+        [%{"url" => url, "body" => body}] when is_binary(body) ->
+          with true <- valid_pr_url?(plan.repo, url) and Regex.match?(~r/^Closes ##{plan.issue}(?:\s|$)/mi, body),
+               {_, 0} <- run.(:git, push) do
+            {:ok, url}
+          else
+            false -> {:error, :existing_pr_not_linked}
+            _ -> {:error, :push_failed}
+          end
+        _ -> {:error, :ambiguous_open_pr}
+      end
+    else
+      _ -> {:error, :pr_lookup_failed}
+    end
+  end
+
+  defp valid_pr_url?(repo, url) when is_binary(url) do
+    Regex.match?(~r/\Ahttps:\/\/github\.com\/#{Regex.escape(repo)}\/pull\/[1-9][0-9]*\z/, url)
+  end
+  defp valid_pr_url?(_, _), do: false
+
+  defp run_publish_command(workspace, token, tool, args) do
+    env = [{"GH_TOKEN", token}, {"GH_PROMPT_DISABLED", "1"}, {"GH_HOST", "github.com"},
+           {"GIT_TERMINAL_PROMPT", "0"}, {"GIT_CONFIG_GLOBAL", "/dev/null"},
+           {"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_DIR", nil}, {"GIT_WORK_TREE", nil}]
+    case tool do
+      :gh -> System.cmd("gh", args, cd: workspace, env: env, stderr_to_stdout: Enum.take(args, 2) != ["pr", "create"])
+      :git -> System.cmd("/usr/bin/git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+          "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential" | args],
+          cd: workspace, env: env, stderr_to_stdout: true)
     end
   end
 
@@ -178,7 +278,8 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   def public_note(status, result, category) do
     detail =
       case {status, result, category} do
-        {@review, _, _} -> "A local commit and a review note are ready. Please review the diff and the reported checks before merging."
+        {@review, _, _} -> "A local commit and linked pull request are ready. Please review the diff and check results before merging."
+        {@blocked, :pull_request_failed, _} -> "A verified local commit exists, but GitHub publication could not be confirmed. Check the runner for the blocked push or PR step."
         {@human, {:error, {:approval_required, _}}, _} -> "Codex requested an approval. Check the runner for the approval details and reply with how you want to proceed. No approval is granted by the runner."
         {@human, _, "behavior"} -> "A product behavior needs a decision. See the local input note and reply here with the expected behavior."
         {@human, _, "scope"} -> "The worker needs a scope decision. See the local input note and reply here with what is in or out of scope."

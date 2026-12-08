@@ -35,9 +35,9 @@ It is a local pilot, not a new claim of full SPEC conformance.
    the item and moves it to **In Progress** before the worker starts.
 3. The worker uses a fresh checkout from main, a local branch, and your
    existing ChatGPT Codex sign-in. It has no tracker tool and is instructed
-   to leave a local commit and a review note after checks. The host checks
-   for a committed app diff and a review note before moving the card to
-   **In Review**. If the turn fails or there is no qualifying handoff, it
+   to leave a review note after checks. The host makes the local commit, pushes
+   only the ticket branch, opens a PR with `Closes #N`, and moves the card to
+   **In Review** once the linked PR is confirmed. If the turn fails or there is no qualifying handoff, it
    moves to **Blocked**. A Codex request for operator input or approval, or
    a specific question or approval request in the worker’s local
    `SYMPHONY_INPUT.md`, moves it to **Human Input Required** instead. Review
@@ -50,9 +50,10 @@ It is a local pilot, not a new claim of full SPEC conformance.
    test actually ran: review the evidence before merging.
 4. Check the local worktree at
    `~/Library/Application Support/TabletopSymphony/workspaces/GH-<number>`.
-   Review the note and diff, then publish a PR yourself if satisfied. The
-   runner never pushes, opens, or merges a PR, deploys, or moves a card to
-   Done. Move it to Done yourself after the work lands. Back up useful
+   Review the PR, local note, and check results before merging. Symphony
+   never merges or deploys. The issue is linked to the PR and closes when
+   merged into main. For an older successful issue already in In Review,
+   recover its missing PR with `tools/symphony/run --publish-reviewed GH-N`. Back up useful
    local work before manual cleanup or closing out the card.
 5. Stop with Ctrl-C. If the process stops mid-run, an In Progress item does
    not restart by itself. Inspect its checkout first, then move it back to
@@ -70,8 +71,8 @@ or add a focused test covering separate session IDs.
 A ticket can change any ordinary repository file it needs, including root
 dotfiles such as `.gitignore`, scripts, docs, and GitHub Actions YAML. The
 runner still rejects Git metadata, unsafe links, and local handoff or simulator artifacts. Review the permissions,
-triggers, and scripts before pushing a PR. The worker cannot push, start a
-GitHub Actions run, change secrets, or merge. A 70% gate is not verified until
+triggers, and scripts before pushing a PR. The worker cannot push or change secrets. The host opens the PR, which
+can trigger GitHub Actions, but does not merge it. A 70% gate is not verified until
 tests measure the intended application code and exercise both pass and fail
 cases; check the actual GitHub run after opening the PR.
 

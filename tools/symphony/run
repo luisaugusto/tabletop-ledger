@@ -2,7 +2,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 mode="${1:---check}"
-case "$mode" in --build|--test|--check|--run|--check-full-access|--run-full-access) ;; *) printf 'Usage: %s [--build|--test|--check|--run|--check-full-access|--run-full-access]\n' "$0" >&2; exit 2;; esac
+case "$mode" in --build|--test|--check|--run|--check-full-access|--run-full-access|--publish-reviewed) ;; *) printf 'Usage: %s [--build|--test|--check|--run|--check-full-access|--run-full-access|--publish-reviewed GH-N]\n' "$0" >&2; exit 2;; esac
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 store="$HOME/Library/Application Support/TabletopSymphony"
 pin=be10a1b79df723d6d7612b5651c8522704dafb2e
@@ -78,6 +78,23 @@ PYWORKFLOW
     printf '%s\n' 'FULL ACCESS: Codex shell commands run as your Mac user with no sandbox or approval prompts.' \
       'Only queue trusted work. Stop this foreground process after the experiment.' >&2
   fi
+fi
+if [ "$mode" = --publish-reviewed ]; then
+  issue="${2:-}"
+  if [[ $# -ne 2 || ! "$issue" =~ ^GH-[1-9][0-9]*$ ]]; then
+    echo "Usage: $0 --publish-reviewed GH-N" >&2; exit 2
+  fi
+  export TABLETOP_REVIEW_ISSUE="$issue"
+  export TABLETOP_REVIEW_WORKSPACE="$store/workspaces/$issue"
+  mix run --no-start -e '
+    {:ok, _} = Application.ensure_all_started(:req)
+    :ok = SymphonyElixir.Workflow.set_workflow_file_path(System.fetch_env!("TABLETOP_WORKFLOW"))
+    case SymphonyElixir.GitHubProjects.Adapter.publish_reviewed(
+           System.fetch_env!("TABLETOP_REVIEW_ISSUE"), System.fetch_env!("TABLETOP_REVIEW_WORKSPACE")) do
+      {:ok, url} -> IO.puts(url)
+      {:error, reason} -> IO.puts(:stderr, inspect(reason)); System.halt(1)
+    end'
+  exit
 fi
 # Require write access for both check and run, but do not perform a test mutation.
 gh project view 1 --owner luisaugusto --format json >/dev/null

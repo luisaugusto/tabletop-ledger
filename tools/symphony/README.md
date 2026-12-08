@@ -41,9 +41,12 @@ It is a local pilot, not a new claim of full SPEC conformance.
    moves to **Blocked**. A Codex request for operator input or approval, or
    a specific question or approval request in the worker’s local
    `SYMPHONY_INPUT.md`, moves it to **Human Input Required** instead. Review
-   that note (or the runner’s status log for a native request), add your
-   decision to the issue description, then move it back to **Ready**.
-   These are local notes, not issue comments. This is not independent proof that a simulator
+   that note (or the runner’s status log for a native request). The host
+   leaves a public, fixed-template comment for **Blocked**, **Human Input
+   Required** or **In Review** without posting logs, paths, or agent-written
+   text. Reply to the issue as the project owner, then move it back to
+   **Ready**. Only the owner’s latest three replies after the most recent
+   Symphony handoff are added to the worker’s task context. This is not independent proof that a simulator
    test actually ran: review the evidence before merging.
 4. Check the local worktree at
    `~/Library/Application Support/TabletopSymphony/workspaces/GH-<number>`.

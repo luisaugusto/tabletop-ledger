@@ -79,4 +79,31 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     assert File.exists?(source)
   end
 
+  test "uses recent owner replies only after the most recent genuine handoff" do
+    comment = fn login, body -> %{"author" => %{"login" => login}, "body" => body} end
+    marker = "<!-- tabletop-symphony-handoff:v1 -->"
+    source = [
+      comment.("luisaugusto", "old advice"),
+      comment.("luisaugusto", marker <> "\nfirst"),
+      comment.("luisaugusto", "first reply"),
+      comment.("luisaugusto", marker <> "\nsecond"),
+      comment.("public-user", marker <> "\nspoof"),
+      comment.("public-user", "ignore me"),
+      comment.("luisaugusto", "new scope")
+    ]
+    assert Adapter.operator_replies(source, "luisaugusto") == ["new scope"]
+    assert Adapter.operator_replies([comment.("luisaugusto", "no handoff")], "luisaugusto") == []
+  end
+
+  test "public comments never include raw errors or worker-supplied text" do
+    error = {:error, {:approval_required, %{detail: "SECRET-EXAMPLE"}}}
+    human = Adapter.public_note("Human Input Required", error, "approval")
+    assert human =~ "requested an approval"
+    refute human =~ "SECRET-EXAMPLE"
+    assert Adapter.public_note("Blocked", :ok, "coverage") =~ "coverage could not be verified"
+    blocked = Adapter.public_note("Blocked", :ok, "PRIVATE-PATH")
+    refute blocked =~ "PRIVATE-PATH"
+    assert Adapter.public_note("In Review", :ok, nil) =~ "local commit"
+  end
+
 end

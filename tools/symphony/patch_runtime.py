@@ -30,11 +30,11 @@ edit(lib / "agent_runner.ex", """          with :ok <- Workspace.run_before_run_
 edit(lib / "agent_runner.ex", '  defp codex_message_handler(recipient, issue) do', """  defp run_projects_turn(workspace, issue, recipient, opts, worker_host) do
     adapter = SymphonyElixir.GitHubProjects.Adapter
 
-    with :ok <- adapter.claim(issue) do
+    with {:ok, claimed_issue} <- adapter.claim(issue) do
       result =
         try do
           with :ok <- adapter.clear_handoff(workspace) do
-            run_codex_turns(workspace, issue, recipient, opts, worker_host)
+            run_codex_turns(workspace, claimed_issue, recipient, opts, worker_host)
           end
         rescue
           _ -> {:error, :worker_exception}

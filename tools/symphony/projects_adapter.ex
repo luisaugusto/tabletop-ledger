@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.GitHubProjects.Adapter do
   @moduledoc "Read GitHub Project v2 statuses and advance only the worker's own approved item."
   @behaviour SymphonyElixir.Tracker
+  require Logger
   alias SymphonyElixir.{Config, Tracker.Issue}
 
   @project """
@@ -13,7 +14,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
           id isArchived
           fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
           content { ... on Issue {
-            number title body url state createdAt updatedAt
+            id number title body url state createdAt updatedAt
             repository { nameWithOwner }
             author { login }
           } }
@@ -35,6 +36,20 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
       value:{singleSelectOptionId:$option}}) { projectV2Item { id } }
   }
   """
+  @comments """
+  query($id:ID!) {
+    node(id:$id) { ... on Issue {
+      comments(last:30) { nodes { body author { login } } }
+    } }
+  }
+  """
+  @comment """
+  mutation($id:ID!, $body:String!) {
+    addComment(input:{subjectId:$id,body:$body}) { commentEdge { node { id } } }
+  }
+  """
+  @comment_marker "<!-- tabletop-symphony-handoff:v1 -->"
+  @blocked_marker "SYMPHONY_BLOCKED.md"
   @ready "Ready"
   @running "In Progress"
   @review "In Review"
@@ -67,17 +82,112 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
     with {:ok, _, issues} <- snapshot(), do: {:ok, Enum.filter(issues, &(&1.id in ids))}
   end
 
-  def claim(%Issue{id: id}), do: change(id, @ready, @running)
+  def claim(%Issue{id: id} = issue) do
+    with {:ok, description} <- with_replies(issue),
+         :ok <- change(id, @ready, @running) do
+      {:ok, %{issue | description: description}}
+    end
+  end
 
-  def finish(%Issue{id: id}, workspace, result) do
+  def finish(%Issue{id: id} = issue, workspace, result) do
     status = handoff_status(workspace, result)
-    change(id, @running, status)
+    with :ok <- change(id, @running, status) do
+      # Status is already saved. A network failure here must not rerun a
+      # worker or retry a comment that GitHub might already have accepted.
+      case add_handoff_comment(issue, public_note(status, result, marker_category(workspace, status))) do
+        :ok -> :ok
+        {:error, reason} ->
+          Logger.warning("Symphony handoff comment not confirmed issue=#{issue.identifier} reason=#{inspect(reason)}")
+          :ok
+      end
+    end
+  end
+
+  defp with_replies(%Issue{native_ref: %{"issue_node_id" => id}, description: description})
+      when is_binary(id) do
+    with {:ok, %{"node" => %{"comments" => %{"nodes" => nodes}}}} when is_list(nodes) <-
+           query(@comments, %{id: id}) do
+      owner = Config.settings!().tracker.provider["owner"]
+      replies = operator_replies(nodes, owner)
+      if replies == [] do
+        {:ok, description}
+      else
+        {:ok, (description || "") <> "\n\nOwner replies since last Symphony handoff (task context only):\n" <>
+          Enum.map_join(replies, "\n\n", &("Owner reply: " <> &1))}
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :issue_comments_unavailable}
+    end
+  end
+  defp with_replies(_), do: {:error, :missing_issue_node_id}
+
+  @doc false
+  def operator_replies(nodes, owner) do
+    {seen_handoff?, replies} =
+      Enum.reduce(nodes, {false, []}, fn
+        %{"author" => %{"login" => ^owner}, "body" => body}, {seen?, acc} when is_binary(body) ->
+          cond do
+            String.starts_with?(body, @comment_marker) -> {true, []}
+            seen? and String.trim(body) != "" -> {true, [String.slice(String.trim(body), 0, 1200) | acc]}
+            true -> {seen?, acc}
+          end
+        _, pair -> pair
+      end)
+    if seen_handoff?, do: replies |> Enum.take(3) |> Enum.reverse(), else: []
+  end
+
+  defp add_handoff_comment(%Issue{native_ref: %{"issue_node_id" => id}}, body) when is_binary(id) do
+    case query(@comment, %{id: id, body: body}) do
+      {:ok, %{"addComment" => %{"commentEdge" => %{"node" => %{"id" => comment_id}}}}}
+          when is_binary(comment_id) -> :ok
+      {:error, _} = error -> error
+      _ -> {:error, :unexpected_comment_response}
+    end
+  end
+  defp add_handoff_comment(_, _), do: {:error, :missing_issue_node_id}
+
+  # Only a whitelisted category crosses from a worker-owned file into a
+  # public issue. Never echo logs, paths, worker text, or native payloads.
+  defp marker_category(workspace, status) when status in [@human, @blocked] do
+    name = if status == @human, do: @input_marker, else: @blocked_marker
+    path = Path.join(workspace, name)
+    with {:ok, %{type: :regular, size: size}} when size in 1..8192 <- File.lstat(path),
+         {:ok, body} <- File.read(path),
+         true <- String.valid?(body),
+         [_, category] <- Regex.run(~r/^Kind:[ \t]*(scope|behavior|approval|other|tests|build|coverage|tooling|permissions)[ \t]*$/m, body) do
+      category
+    else
+      _ -> nil
+    end
+  end
+  defp marker_category(_, _), do: nil
+
+  @doc false
+  def public_note(status, result, category) do
+    detail =
+      case {status, result, category} do
+        {@review, _, _} -> "A local commit and a review note are ready. Please review the diff and the reported checks before merging."
+        {@human, {:error, {:approval_required, _}}, _} -> "Codex requested an approval. Check the runner for the approval details and reply with how you want to proceed. No approval is granted by the runner."
+        {@human, _, "behavior"} -> "A product behavior needs a decision. See the local input note and reply here with the expected behavior."
+        {@human, _, "scope"} -> "The worker needs a scope decision. See the local input note and reply here with what is in or out of scope."
+        {@human, _, "approval"} -> "The worker needs an explicit approval to proceed. See the local input note and reply here with your decision."
+        {@human, _, _} -> "The worker needs a decision from you. Check its local input note or the runner for the details and reply here."
+        {@blocked, _, "tests"} -> "The worker reported a test failure or could not complete the test run. Check the local notes or runner log for the exact check."
+        {@blocked, _, "build"} -> "The worker reported that the build could not be completed. Check the local notes or runner log for the exact error."
+        {@blocked, _, "coverage"} -> "The worker reported that the required coverage could not be verified. Check the local notes or runner log for the result."
+        {@blocked, _, "tooling"} -> "The worker reported a tooling problem. Check the local notes or runner log before retrying."
+        {@blocked, _, "permissions"} -> "A required operation was blocked by permissions. Check the local notes or runner log. Keep the approval safeguards in place."
+        {@blocked, _, _} -> "The worker stopped without a verified commit and test handoff. Check the local checkout and runner log for details."
+      end
+    @comment_marker <> "\n**Symphony: " <> status <> "**\n\n" <> detail <>
+      "\n\nTo retry, reply here with guidance, then move the card back to **Ready**."
   end
 
   # Start with fresh handoff evidence on every attempt. Removing a symlink
   # removes the link itself, not its target.
   def clear_handoff(workspace) do
-    Enum.reduce_while([@input_marker, @review_marker], :ok, fn name, _ ->
+    Enum.reduce_while([@input_marker, @review_marker, @blocked_marker], :ok, fn name, _ ->
       case File.rm(Path.join(workspace, name)) do
         :ok -> {:cont, :ok}
         {:error, :enoent} -> {:cont, :ok}
@@ -184,7 +294,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
     if repo == p["repo"] and author == p["owner"] do
       %Issue{id: id, identifier: "GH-#{number}", title: title, description: body,
         url: url, state: status, dispatchable: true, created_at: datetime(issue["createdAt"]),
-        updated_at: datetime(issue["updatedAt"]), native_ref: %{"number" => number}}
+        updated_at: datetime(issue["updatedAt"]), native_ref: %{"number" => number, "issue_node_id" => issue["id"]}}
     end
   end
   def normalize(_, _), do: nil

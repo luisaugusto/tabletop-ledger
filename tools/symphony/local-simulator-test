@@ -32,9 +32,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="verify destination without running tests")
     opts = parser.parse_args()
-    workspace = Path.cwd().resolve()
-    if (workspace.parent != (HOME / "workspaces").resolve()
-            or not re.fullmatch(r"GH-[1-9][0-9]*", workspace.name)):
+    work = Path.cwd()
+    workspace = work.resolve()
+    ticket = workspace.parent if work.name == ".symphony-design" and not work.is_symlink() else workspace
+    if (ticket.parent != (HOME / "workspaces").resolve()
+            or not re.fullmatch(r"GH-[1-9][0-9]*", ticket.name)):
         parser.exit(2, "Run from a Tabletop Symphony ticket checkout.\n")
     try:
         identifier = str(uuid.UUID((HOME / "local-simulator-id").read_text().strip())).upper()

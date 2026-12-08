@@ -206,4 +206,60 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     end
     assert {:ok, ^url} = Adapter.publish_pull_request(plan, existing)
   end
+  test "keeps a design review waiting when nobody has replied" do
+    system = %{"author" => %{"login" => @scope["owner"]}, "body" => Adapter.design_comment(["https://example.invalid/a.png"])}
+    outsider = %{"author" => %{"login" => "outside"}, "body" => "A"}
+    owner = %{"author" => %{"login" => @scope["owner"]}, "body" => "Use option A with a shorter label."}
+    assert Adapter.latest_design_handoff?([system, outsider], @scope["owner"])
+    assert Adapter.operator_replies([system, outsider], @scope["owner"]) == []
+    assert Adapter.operator_replies([system, outsider, owner], @scope["owner"]) == [owner["body"]]
+    refute Adapter.latest_design_handoff?([system, %{system | "body" => "<!-- tabletop-symphony-handoff:v1 -->"}], @scope["owner"])
+  end
+
+  test "uses a bounded protocol for separate design outcomes and artifacts" do
+    dir = Path.join(System.tmp_dir!(), "symphony-design-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    for {marker, outcome} <- [{"implement", :implement}, {"review", :review}, {"review with prose", :blocked}] do
+      File.write!(Path.join(dir, "DESIGN_RESULT"), marker)
+      assert Adapter.design_decision(dir, :ok) == outcome
+    end
+    assert Adapter.design_decision(nil, {:error, :tool}) == :blocked
+    refute Adapter.allowed_deliverable_path?(".symphony-design/option-a.png")
+
+    signature = <<137, 80, 78, 71, 13, 10, 26, 10>>
+    header = chunk("IHDR", <<300::32, 300::32, 8, 2, 0, 0, 0>>)
+    pixels = chunk("IDAT", :zlib.compress(:binary.copy(<<0>>, 300 * (300 * 3 + 1))))
+    tail = chunk("IEND", <<>>)
+    path = Path.join(dir, "option-a.png")
+    File.write!(path, signature <> header <> chunk("tEXt", "test-metadata") <> pixels <> tail)
+    assert Adapter.design_images(dir) == {:ok, [{"option-a.png", signature <> header <> pixels <> tail}]}
+    File.ln_s!(path, Path.join(dir, "option-b.png"))
+    assert Adapter.design_images(dir) == {:error, :invalid_design_png}
+  end
+
+  defp chunk(type, bytes), do: <<byte_size(bytes)::32, type::binary, bytes::binary, :erlang.crc32(type <> bytes)::32>>
+
+  test "publishes only screenshots to an orphan branch and uses immutable issue images" do
+    commit = String.duplicate("a", 40)
+    branch = "symphony/design/GH-12/revision"
+    api = fn
+      "blobs", %{encoding: "base64", content: content} ->
+        assert Base.decode64!(content) == "png fixture"
+        {:ok, %{"sha" => "blob"}}
+      "trees", %{tree: [%{path: "option-a.png", sha: "blob", type: "blob"}]} ->
+        {:ok, %{"sha" => "tree"}}
+      "commits", %{parents: [], tree: "tree"} ->
+        {:ok, %{"sha" => commit}}
+      "refs", %{ref: ref, sha: ^commit} ->
+        assert ref == "refs/heads/" <> branch
+        {:ok, %{"ref" => ref}}
+    end
+    assert {:ok, [url]} = Adapter.publish_design_images(@scope["repo"], branch, [{"option-a.png", "png fixture"}], api)
+    assert url == "https://raw.githubusercontent.com/#{@scope["repo"]}/#{commit}/option-a.png"
+    assert String.contains?(Adapter.design_comment([url]), "![SwiftUI prototype option A](#{url})")
+    assert Adapter.publish_design_images(@scope["repo"], branch, [{"option-a.png", "png fixture"}], fn _, _ -> :error end) ==
+      {:error, :design_images_not_published}
+  end
+
 end

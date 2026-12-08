@@ -66,7 +66,7 @@ source = source.replace(
 helper = shlex.quote(sys.argv[3])
 source += (
     "\nLocal simulator testing in this full-access run: from the ticket checkout, "
-    f"use the trusted helper {helper} for native XCTest and coverage when the ticket needs them. "
+    f"use the trusted helper {helper} for native XCTest when the ticket needs it; the helper also accepts the design scratch directory and prints its coverage report path next to TestResults.xcresult. "
     "It targets the preselected dedicated test iPhone when idle. If that phone is busy, the helper creates and removes its own temporary iPhone in the same default set. "
     "If the helper cannot find the configured phone or test, report the blocker; do not manage simulator devices yourself. "
     "Use the report path printed by the helper to verify the ticket's exact coverage requirement. "

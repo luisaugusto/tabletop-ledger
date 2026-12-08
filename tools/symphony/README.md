@@ -141,3 +141,23 @@ same default set and deletes only that device afterward. If the configured
 iPhone is missing, unavailable, or renamed, the helper stops. Keep the named
 device reserved for this workflow while its tests run. Use `--check` from a ticket checkout for a read-only destination
 preflight. Hosted CI is unchanged.
+
+### Design queue
+
+Every eligible issue in **Ready** first enters **In Design**. The design worker
+runs one Codex turn in an ignored scratch copy of the app. Non-visual work (and
+already-approved design) proceeds to **In Progress** and starts a fresh coding
+session. No Figma account is required. Visual work uses SwiftUI with synthetic
+fixtures and native XCTest screenshot attachments; the dedicated simulator
+helper also supports the design scratch copy in full-access mode.
+
+The host validates and strips PNG metadata, puts only the screenshot files on an
+isolated, revision-specific Git branch with no app history, and embeds immutable
+image links in the issue comment. **Those screenshots are public**, like the
+issue; use synthetic data only. They are not part of the app PR. The runner moves
+the card to **Human Input Required** only after posting the review. Reply on the
+issue, then return the card to **Ready**. With no owner reply it returns to
+**Human Input Required** without running another design session. With a reply,
+the design worker considers the new feedback and either posts a revised review
+or hands it to coding. Reconciliation recognizes both active statuses, but
+neither **In Design** nor **In Progress** is an automatic fresh claim.

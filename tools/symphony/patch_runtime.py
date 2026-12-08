@@ -30,20 +30,39 @@ edit(lib / "agent_runner.ex", """          with :ok <- Workspace.run_before_run_
 edit(lib / "agent_runner.ex", '  defp codex_message_handler(recipient, issue) do', """  defp run_projects_turn(workspace, issue, recipient, opts, worker_host) do
     adapter = SymphonyElixir.GitHubProjects.Adapter
 
-    with {:ok, claimed_issue} <- adapter.claim(issue) do
-      result =
-        try do
-          with :ok <- adapter.clear_handoff(workspace) do
-            run_codex_turns(workspace, claimed_issue, recipient, opts, worker_host)
-          end
-        rescue
-          _ -> {:error, :worker_exception}
-        end
+    safe_turn = fn cwd, task ->
+      try do
+        run_codex_turns(cwd, task, recipient, Keyword.put(opts, :max_turns, 1), worker_host)
+      rescue
+        _ -> {:error, :worker_exception}
+      end
+    end
 
-      case adapter.finish(issue, workspace, result) do
-        :ok -> result
-        {:error, :card_status_changed} -> result
-        {:error, reason} -> {:error, {:project_handoff_failed, reason}}
+    with {:ok, design_issue} <- adapter.claim(issue),
+         {:ok, outcome} <- run_projects_design(adapter, design_issue, workspace, safe_turn) do
+      case outcome do
+        :waiting -> :ok
+        coding_issue ->
+          result = with :ok <- adapter.clear_handoff(workspace), do: safe_turn.(workspace, coding_issue)
+          case adapter.finish(coding_issue, workspace, result) do
+            :ok -> result
+            {:error, :card_status_changed} -> result
+            {:error, reason} -> {:error, {:project_handoff_failed, reason}}
+          end
+      end
+    else
+      {:error, :card_status_changed} -> :ok
+      error -> error
+    end
+  end
+
+  defp run_projects_design(adapter, issue, workspace, run) do
+    if issue.native_ref["awaiting_design_feedback"] do
+      adapter.finish_design(issue, nil, :waiting)
+    else
+      case adapter.design_workspace(workspace) do
+        {:ok, scratch} -> adapter.finish_design(issue, scratch, run.(scratch, issue))
+        error -> adapter.finish_design(issue, nil, error)
       end
     end
   end

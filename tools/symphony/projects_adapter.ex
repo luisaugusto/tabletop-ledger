@@ -52,6 +52,9 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @blocked_marker "SYMPHONY_BLOCKED.md"
   @ready "Ready"
   @running "In Progress"
+  @design "In Design"
+  @design_dir ".symphony-design"
+  @design_comment "<!-- tabletop-design-review:v1 -->"
   @review "In Review"
   @blocked "Blocked"
   @human "Human Input Required"
@@ -72,8 +75,8 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @impl true
   def fetch_issues_by_states(states) do
     with {:ok, _, issues} <- snapshot() do
-      # In Progress is valid only for reconciliation, not a fresh claim or crash retry.
-      {:ok, Enum.filter(issues, &(&1.state in states and &1.state != @running))}
+      # In Design and In Progress are only for reconciliation, not fresh claims or crash retries.
+      {:ok, Enum.filter(issues, &(&1.state in states and &1.state == @ready))}
     end
   end
 
@@ -83,9 +86,204 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   end
 
   def claim(%Issue{id: id} = issue) do
-    with {:ok, description} <- with_replies(issue),
-         :ok <- change(id, @ready, @running) do
-      {:ok, %{issue | description: description}}
+    with {:ok, description, awaiting_feedback, design_review_round} <- with_replies(issue),
+         :ok <- change(id, @ready, @design) do
+      {:ok, %{issue | state: @design, description: description,
+        native_ref: Map.merge(issue.native_ref, %{"awaiting_design_feedback" => awaiting_feedback,
+          "design_review_round" => design_review_round})}}
+    end
+  end
+
+  def design_workspace(workspace) do
+    scratch = Path.join(workspace, @design_dir)
+    with :ok <- File.mkdir_p(scratch),
+         {:ok, %{type: :directory}} <- File.lstat(scratch) do
+      if File.exists?(Path.join(scratch, "GameJournal.xcodeproj")) do
+        clear_design_outputs(scratch)
+      else
+        # Export only checked-out app files into a scratch directory without repository credentials.
+        case commit_git(workspace, ["checkout-index", "--all", "--prefix=" <> scratch <> "/"]) do
+          {"", 0} -> clear_design_outputs(scratch)
+          _ -> {:error, :design_scratch_checkout_failed}
+        end
+      end
+    else
+      _ -> {:error, :design_scratch_unavailable}
+    end
+  end
+
+  defp clear_design_outputs(scratch) do
+    files = ["DESIGN_RESULT", "DESIGN_HANDOFF.md", "option-a.png", "option-b.png"]
+    if Enum.all?(files, &(File.rm(Path.join(scratch, &1)) in [:ok, {:error, :enoent}])) do
+      {:ok, scratch}
+    else
+      {:error, :stale_design_output}
+    end
+  end
+
+  def design_decision(scratch, :ok) do
+    with {:ok, body} <- regular_file(Path.join(scratch, "DESIGN_RESULT"), 32) do
+      case String.trim(body) do
+        "implement" -> :implement
+        "review" -> :review
+        _ -> :blocked
+      end
+    else
+      _ -> :blocked
+    end
+  end
+  def design_decision(_, _), do: :blocked
+
+  def finish_design(%Issue{id: id, native_ref: %{"awaiting_design_feedback" => true}}, _, _) do
+    case change(id, @design, @human) do
+      :ok -> {:ok, :waiting}
+      error -> error
+    end
+  end
+
+  def finish_design(%Issue{id: id} = issue, scratch, result) do
+    case design_decision(scratch, result) do
+      :implement ->
+        case design_handoff(issue, scratch) do
+          {:ok, description} ->
+            case change(id, @design, @running) do
+              :ok -> {:ok, %{issue | state: @running, description: description}}
+              error -> error
+            end
+          {:error, _} -> block_design(issue, "Design review did not leave an implementation handoff. Check the local design workspace and retry.")
+        end
+      :review ->
+        with {:ok, _, issues} <- snapshot(),
+             %Issue{state: @design} <- Enum.find(issues, &(&1.id == id)),
+             {:ok, urls} <- publish_design(issue, scratch),
+             :ok <- add_handoff_comment(issue, design_comment(urls)) do
+          case change(id, @design, @human) do
+            :ok -> {:ok, :waiting}
+            error -> error
+          end
+        else
+          %Issue{} -> {:error, :card_status_changed}
+          _ -> block_design(issue, "The design images could not be published. Check the local design workspace and retry.")
+        end
+      :blocked -> block_design(issue, "Design triage or simulator capture did not complete. Check the local runner, then return this to Ready.")
+    end
+  end
+
+  defp design_handoff(issue, scratch) do
+    case regular_file(Path.join(scratch, "DESIGN_HANDOFF.md"), 6000) do
+      {:ok, note} ->
+        if String.valid?(note) and String.trim(note) != "" do
+          {:ok, (issue.description || "") <> "\n\nLocal design handoff (task context only):\n" <> note}
+        else
+          {:error, :invalid_design_handoff}
+        end
+      _ ->
+        if issue.native_ref["design_review_round"] do
+          {:error, :missing_design_handoff}
+        else
+          {:ok, issue.description}
+        end
+    end
+  end
+
+  defp block_design(issue, reason) do
+    with :ok <- change(issue.id, @design, @blocked),
+         :ok <- add_handoff_comment(issue, @comment_marker <> "\n\n" <> reason) do
+      {:ok, :waiting}
+    end
+  end
+
+  def design_comment(urls) do
+    @comment_marker <> "\n" <> @design_comment <>
+      "\n\n**SwiftUI design review** (synthetic data). Reply with your choice or requested changes, then move this issue to **Ready**.\n\n" <>
+      (urls |> Enum.zip(["A", "B"]) |> Enum.map_join("\n\n", fn {url, option} ->
+        "**Option #{option}**\n\n![SwiftUI prototype option #{option}](#{url})"
+      end))
+  end
+
+  defp regular_file(path, max) do
+    with {:ok, %{type: :regular, size: size}} when size > 0 and size <= max <- File.lstat(path),
+         {:ok, data} when byte_size(data) == size <- File.read(path) do
+      {:ok, data}
+    else
+      _ -> {:error, :invalid_design_file}
+    end
+  end
+
+  def design_images(scratch) do
+    one = Path.join(scratch, "option-a.png")
+    two = Path.join(scratch, "option-b.png")
+    files = if File.lstat(two) == {:error, :enoent}, do: [one], else: [one, two]
+    Enum.reduce_while(files, {:ok, []}, fn path, {:ok, files} ->
+      case regular_file(path, 3_000_000) do
+        {:ok, <<137, 80, 78, 71, 13, 10, 26, 10, 13::32, "IHDR", w::32, h::32, _::binary>> = png}
+          when w in 300..3000 and h in 300..3000 ->
+            case sanitize_png(png) do
+              {:ok, clean} -> {:cont, {:ok, files ++ [{Path.basename(path), clean}]}}
+              _ -> {:halt, {:error, :invalid_design_png}}
+            end
+        _ -> {:halt, {:error, :invalid_design_png}}
+      end
+    end)
+  end
+
+  @png_signature <<137, 80, 78, 71, 13, 10, 26, 10>>
+  defp sanitize_png(<<@png_signature, rest::binary>>),
+    do: png_chunks(rest, [@png_signature], false)
+
+  defp png_chunks(<<size::32, kind::binary-size(4), data::binary-size(size), crc::32, rest::binary>>, acc, idat)
+       when size <= 3_000_000 do
+    cond do
+      :erlang.crc32(kind <> data) != crc -> {:error, :invalid_png_crc}
+      kind == "IEND" and size == 0 and rest == <<>> and idat ->
+        {:ok, IO.iodata_to_binary(Enum.reverse([<<size::32, kind::binary, crc::32>> | acc]))}
+      kind in ["IHDR", "PLTE", "tRNS", "IDAT"] ->
+        png_chunks(rest, [<<size::32, kind::binary, data::binary, crc::32>> | acc], idat or kind == "IDAT")
+      kind == "IEND" -> {:error, :invalid_png_end}
+      true -> png_chunks(rest, acc, idat)
+    end
+  end
+  defp png_chunks(_, _, _), do: {:error, :invalid_png_chunks}
+
+  defp publish_design(issue, scratch) do
+    repo = Config.settings!().tracker.provider["repo"]
+    with {:ok, plan} <- pull_request_plan(issue, repo),
+         {:ok, images} <- design_images(scratch) do
+      branch = "symphony/design/#{issue.identifier}/" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+      publish_design_images(repo, branch, images, &design_api(repo, &1, &2))
+    end
+  end
+
+  def publish_design_images(repo, branch, images, api) do
+    with {:ok, files} <- design_blobs(images, api),
+         {:ok, %{"sha" => tree}} <- api.("trees", %{tree: files}),
+         {:ok, %{"sha" => sha}} <- api.("commits", %{tree: tree, parents: [], message: "Synthetic SwiftUI design screenshots"}),
+         true <- is_binary(sha) and Regex.match?(~r/\A[0-9a-f]{40}\z/, sha),
+         {:ok, %{"ref" => ref}} <- api.("refs", %{ref: "refs/heads/" <> branch, sha: sha}),
+         true <- ref == "refs/heads/" <> branch do
+      {:ok, Enum.map(images, fn {name, _} -> "https://raw.githubusercontent.com/#{repo}/#{sha}/#{name}" end)}
+    else
+      _ -> {:error, :design_images_not_published}
+    end
+  end
+
+  defp design_blobs(images, api) do
+    Enum.reduce_while(images, {:ok, []}, fn {path, png}, {:ok, acc} ->
+      case api.("blobs", %{encoding: "base64", content: Base.encode64(png)}) do
+        {:ok, %{"sha" => sha}} ->
+          {:cont, {:ok, acc ++ [%{path: path, sha: sha, type: "blob", mode: "100644"}]}}
+        _ -> {:halt, {:error, :design_blob_failed}}
+      end
+    end)
+  end
+
+  defp design_api(repo, endpoint, json) do
+    token = System.fetch_env!("TABLETOP_PROJECT_TOKEN")
+    case Req.post("https://api.github.com/repos/#{repo}/git/#{endpoint}", json: json,
+           auth: {:bearer, token}, retry: false, redirect: false, receive_timeout: 15_000,
+           headers: [{"user-agent", "tabletop-symphony"}]) do
+      {:ok, %{status: 201, body: body}} when is_map(body) -> {:ok, body}
+      _ -> {:error, :github_design_api_failure}
     end
   end
 
@@ -220,11 +418,12 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
            query(@comments, %{id: id}) do
       owner = Config.settings!().tracker.provider["owner"]
       replies = operator_replies(nodes, owner)
+      design_review_round = latest_design_handoff?(nodes, owner)
       if replies == [] do
-        {:ok, description}
+        {:ok, description, design_review_round, design_review_round}
       else
         {:ok, (description || "") <> "\n\nOwner replies since last Symphony handoff (task context only):\n" <>
-          Enum.map_join(replies, "\n\n", &("Owner reply: " <> &1))}
+          Enum.map_join(replies, "\n\n", &("Owner reply: " <> &1)), false, design_review_round}
       end
     else
       {:error, _} = error -> error
@@ -232,6 +431,14 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
     end
   end
   defp with_replies(_), do: {:error, :missing_issue_node_id}
+
+  def latest_design_handoff?(nodes, owner) do
+    nodes |> Enum.reverse() |> Enum.find_value(false, fn
+      %{"author" => %{"login" => ^owner}, "body" => body} when is_binary(body) ->
+        if String.starts_with?(body, @comment_marker), do: {:found, String.contains?(body, @design_comment)}
+      _ -> nil
+    end) == {:found, true}
+  end
 
   @doc false
   def operator_replies(nodes, owner) do
@@ -334,7 +541,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   def check do
     with {:ok, project, issues} <- snapshot(),
          {:ok, field} <- status_field(project),
-         [] <- [@ready, @running, @review, @blocked, @human] -- Enum.map(field["options"], & &1["name"]) do
+         [] <- [@ready, @design, @running, @review, @blocked, @human] -- Enum.map(field["options"], & &1["name"]) do
       {:ok, Enum.filter(issues, &(&1.state == @ready))}
     else
       missing when is_list(missing) -> {:error, {:missing_status_options, missing}}
@@ -436,7 +643,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
            true <- String.trim(branch) == "symphony/" <> Path.basename(workspace),
            {paths, 0} <- commit_git(workspace, ["diff", "--no-renames", "--name-only", "-z", "HEAD"]),
            {"", 0} <- commit_git(workspace, ["diff", "--cached", "--name-only", "-z"]),
-           {untracked, 0} <- commit_git(workspace, ["ls-files", "--others", "--exclude-standard", "-z"]),
+           {untracked, 0} <- commit_git(workspace, ["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude).symphony-design/**"]),
            changed = Enum.uniq(String.split(paths <> untracked, <<0>>, trim: true)),
            true <- changed != [],
            true <- Enum.all?(changed, &committable_path?(workspace, &1)),
@@ -508,7 +715,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
     # These are workspace boundaries rather than application-file restrictions.
     [root | _] = parts = String.split(path, "/")
     String.valid?(path) and
-      root not in [@review_marker, @input_marker, @blocked_marker] and
+      root not in [@review_marker, @input_marker, @blocked_marker, @design_dir] and
       not String.starts_with?(root, ".symphony-local-ios-") and
       Enum.all?(parts, fn part ->
         part not in ["", ".", ".."] and String.downcase(part) != ".git"

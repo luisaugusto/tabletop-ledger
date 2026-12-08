@@ -47,7 +47,7 @@ jobs:
   upload:
     name: Sign and upload internal TestFlight build
     needs: verify
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 40
     permissions:
       contents: read
@@ -78,7 +78,12 @@ jobs:
       - name: Show the signing toolchain
         run: |
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iOS SDK: $sdk_version"
+          if [[ ! "$sdk_version" =~ ^[0-9]+([.][0-9]+)*$ ]] || (( ${sdk_version%%.*} < 27 )); then
+            echo "::error::iPhone preview uploads need the iOS 27 SDK or later."
+            exit 1
+          fi
       - name: Archive the approved commit for iPhone
         run: bash scripts/ci/iphone-preview-sign.sh archive preview-source
         env:

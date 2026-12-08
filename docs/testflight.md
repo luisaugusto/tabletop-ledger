@@ -12,33 +12,30 @@ Create the GitHub environment `testflight-production` with deployments restricte
 | --- | --- |
 | Variable `APPLE_TEAM_ID` | Apple Developer team for `app.luis.GameJournal` |
 | Variable `ASC_INTERNAL_GROUP_ID` | App Store Connect ID of the app's internal TestFlight group |
-| Secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY` | App Store Connect team API key credentials with access to builds, beta groups, and What to Test, such as an App Manager team key. Store the `.p8` contents as the private-key secret. |
+| Secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY` | App Store Connect team API key credentials with access to builds, App Store versions, beta groups, and What to Test, such as an App Manager team key. Store the `.p8` contents as the private-key secret. |
 | Secrets `APPLE_DISTRIBUTION_P12_BASE64`, `APPLE_DISTRIBUTION_P12_PASSWORD` | Base64-encoded Apple Distribution certificate and private key in PKCS#12 format, and its import password |
 | Secret `APPLE_PROVISIONING_PROFILE_BASE64` | Base64-encoded App Store distribution provisioning profile for `app.luis.GameJournal` |
 
 ## Build and retry provenance
 
-The job archives the shared `GameJournal` scheme for iOS using its Release configuration. It preserves the Xcode marketing version and chooses a build number above the project's build number and the production numbers already visible in App Store Connect. The job summary records the bundle, version, build number, exact `main` commit, and fingerprint. Xcode verifies the archive's identity before a standard TestFlight & App Store upload. Delivery ends with assignment to the configured internal testing group. App Review requires a separate owner action.
+The job archives the shared `GameJournal` scheme for iOS using its Release configuration. It preserves the Xcode marketing version and chooses a build number above the project's build number and the production numbers already visible in App Store Connect. The job summary records the bundle, version, build number, exact `main` commit, and fingerprint. The job verifies the archive's identity and signature before Xcode validates and uploads it using standard TestFlight & App Store distribution. Daily delivery ends with assignment to the configured internal testing group.
 
 The app uses Apple system libraries and iOS Data Protection for local journal storage. The archive must contain `ITSAppUsesNonExemptEncryption` as Boolean `false` in the app's `Info.plist`. The upload step checks the archived plist before export. Review the declaration whenever app code or dependencies change how the app uses encryption.
 
 The job saves a small Actions artifact with the reserved build number and source commit before archiving. A retry of the same inputs can reuse that reservation. If Apple already has the build, the workflow resumes processing and group assignment without uploading again. A reservation for different inputs uses that date's scheduled slot. After Apple reports `VALID`, confirms `usesNonExemptEncryption` is `false`, and grants the configured group access, the build's English (U.S.) **What to Test** records the source commit and fingerprint. This checkpoint lives with the Apple build and survives failed workflow runs and expiration of Actions artifacts. Keep those two provenance lines when editing tester notes. The first managed upload establishes the checkpoint if the latest Apple build has no recorded fingerprint.
 
-## Share the upload with Monday release automation
+## Monday App Store release candidate
 
-Call the same reusable workflow from the Monday release workflow on `main`. It owns the `testflight-app-luis-gamejournal` concurrency group and the shared build numbering and checkpoint. The caller grants `contents: read` and `actions: read` and consumes `build_id` and `build_number` when the current inputs have a processed build. A scheduled check that reaches the daily limit before uploading a newer fingerprint returns empty outputs. The Monday caller can defer its release when those outputs are empty. The production environment supplies the credentials to the reusable job.
+**Monday App Store release candidate** starts on `main` at 16:37 UTC on Mondays (8:37 a.m. PST or 9:37 a.m. PDT). **Run workflow** on `main` starts or resumes the current Pacific week's candidate. To resume a previous week, rerun its original Actions run. A rerun uses the Pacific week when the run was first created.
 
-```yaml
-jobs:
-  testflight:
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/testflight.yml
-```
+The first successful plan of the week reserves the latest trusted `main` commit and a unique build number. A new week gets its own build even when shipping inputs are identical. Daily and weekly runs share the `testflight-production` environment, build numbering, and upload lock. Keep the reservation and upload receipt artifacts for recovery. A retry resumes Apple processing when the reserved build is visible or Xcode already acknowledged the upload. Otherwise it retries the same commit, version, and build number.
+
+In App Store Connect, open an editable iOS App Store version matching `MARKETING_VERSION` before preparing a candidate. If the version is missing or locked, the run stops with an owner handoff. Correct the version on `main` when a new version is needed. A change after the week's reservation applies to the next unreserved candidate. For signing failures, verify the production certificate, profile, and team settings in `testflight-production`, then rerun.
+
+The run summary gives the marketing version, build number, source commit, and App Store Connect link. **Uploaded** means Apple processing or App Store availability still needs confirmation. **Ready to select** means Apple processed the standard build, export compliance is confirmed, and the matching iOS App Store version is editable. Open that version's **Build** picker and verify the reported version and build number. The owner selects the build, manages the listing, submits it for review, and controls release.
 
 ## Confirm delivery
 
 After configuring the environment, dispatch **Production TestFlight** from `main` and check the run summary for the version, build number, and App Store Connect build ID. In App Store Connect, open **Tabletop Ledger → TestFlight → iOS Builds** and select that version and build. Check the processing status, export compliance, **What to Test**, and access for the configured internal group. An upload can succeed while Apple is still processing. If the wait times out, check Apple's status and processing email, then rerun to resume. If the workflow reports an unconfirmed declaration, inspect **Export Compliance** for that build, resolve any missing declaration through App Store Connect, and rerun. A rejected build leaves the previous checkpoint available. A second dispatch with identical shipping inputs should report a skip before signing and archiving and confirm that the current internal group has access.
 
-The local fixture suite uses synthetic records and mocked Apple and GitHub responses. Run `python3 -B -m unittest discover -s Tests -p 'test_testflight.py' -v` to check fingerprinting, batching, retries, export compliance, and group access when reusing a build.
+The local fixture suite uses synthetic records and mocked Apple and GitHub responses. Run `python3 -B -m unittest discover -s Tests -p 'test_testflight.py' -v` to check fingerprinting, daily batching, weekly reservations and retries, archive validation, App Store readiness, and internal group access.

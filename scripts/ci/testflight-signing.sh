@@ -6,6 +6,20 @@ if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
   exit 1
 fi
 
+signing_error() {
+  local message='Production signing setup failed. Verify the Apple Distribution certificate, password, and App Store profile in testflight-production.'
+  printf '%s\n' "$message" >&2
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+  fi
+}
+if [[ -z ${APPLE_TEAM_ID:-} || -z ${APPLE_DISTRIBUTION_P12_BASE64:-} ||
+      -z ${APPLE_PROVISIONING_PROFILE_BASE64:-} ]]; then
+  signing_error
+  exit 1
+fi
+trap signing_error ERR
+
 umask 077
 scratch=$(mktemp -d "$RUNNER_TEMP/testflight-signing.XXXXXX")
 keychain="$scratch/testflight.keychain-db"
@@ -27,6 +41,7 @@ if [[ ! "$profile_uuid" =~ ^[[:xdigit:]-]{36}$ ]] ||
    [[ $(plutil -extract TeamIdentifier.0 raw -o - "$scratch/profile.plist") != "$APPLE_TEAM_ID" ]] ||
    [[ $(plutil -extract Entitlements.application-identifier raw -o - "$scratch/profile.plist") != *.app.luis.GameJournal ]]; then
   echo 'Use the production App Store distribution profile for app.luis.GameJournal.' >&2
+  signing_error
   exit 1
 fi
 
@@ -44,9 +59,10 @@ password=$(openssl rand -hex 32)
 security create-keychain -p "$password" "$keychain"
 security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$password" "$keychain"
-security import "$scratch/distribution.p12" -k "$keychain" -P "$APPLE_DISTRIBUTION_P12_PASSWORD" -T /usr/bin/codesign
+security import "$scratch/distribution.p12" -k "$keychain" -P "${APPLE_DISTRIBUTION_P12_PASSWORD:-}" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
 security list-keychains -d user -s "$keychain"
 unset APPLE_DISTRIBUTION_P12_BASE64 APPLE_DISTRIBUTION_P12_PASSWORD APPLE_PROVISIONING_PROFILE_BASE64
 
+trap - ERR
 TESTFLIGHT_PROFILE_UUID="$profile_uuid" python3 -B scripts/ci/testflight.py archive

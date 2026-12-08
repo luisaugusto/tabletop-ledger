@@ -1,3 +1,4 @@
+from contextlib import redirect_stdout
 from datetime import date
 import io
 import json
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 import zipfile
 
 
@@ -127,7 +129,7 @@ class FingerprintTests(unittest.TestCase):
 def build(number, state="VALID", day=YESTERDAY):
     return {"id": f"build-{number}", "attributes": {
         "version": str(number), "processingState": state, "uploadedDate": f"{day}T17:25:00Z",
-        "usesNonExemptEncryption": False,
+        "usesNonExemptEncryption": False, "expired": False,
     }}
 
 
@@ -153,6 +155,13 @@ def write_archive_info(scratch, intent, **declaration):
     app.parent.mkdir(parents=True)
     app.write_bytes(plistlib.dumps({"CFBundleIdentifier": APP, "CFBundleVersion": intent["build"],
                                    "CFBundleShortVersionString": intent["version"], **declaration}))
+
+
+def intent_zip(intent):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(testflight.INTENT, json.dumps(intent))
+    return buffer.getvalue()
 
 
 class UploadPlanTests(unittest.TestCase):
@@ -205,6 +214,132 @@ class UploadPlanTests(unittest.TestCase):
         self.store.notes.return_value = None
         self.assertEqual(self.plan("a")[0], "new")
 
+    def test_daily_does_not_take_a_weekly_reservation_with_identical_inputs(self):
+        self.intents["5"] = dict(current("b"), build="5", reserved=TODAY, week=YESTERDAY)
+        self.assertEqual(self.plan("b")[0], "daily-limit")
+        self.assertEqual(self.plan("b", scheduled=False)[1]["build"], "6")
+
+
+class ReleaseCandidateTests(unittest.TestCase):
+    def setUp(self):
+        scratch = scratch_directory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        self.path = root / testflight.INTENT
+        self.summary = root / "summary.md"
+        self.outputs = root / "outputs"
+        self.env = {"GITHUB_RUN_ID": "42", "GITHUB_OUTPUT": str(self.outputs), "GITHUB_STEP_SUMMARY": str(self.summary)}
+        self.draft = {"versionString": "0.1.0", "platform": "IOS", "appVersionState": "PREPARE_FOR_SUBMISSION"}
+        self.store = fixture_store({"apps/app/appStoreVersions": [{"attributes": self.draft}]})
+        self.store.builds = Mock(return_value=[])
+        self.store.matches_version = Mock(return_value=True)
+        self.intents = Mock(spec=testflight.Intents)
+        self.intents.json.return_value = {"path": testflight.RELEASE_WORKFLOW, "created_at": f"{TODAY}T02:00:00Z"}
+        self.intents.weekly.return_value = None
+        self.intents.get.return_value = None
+        self.saved = dict(current("a", "a"), build="5", reserved=YESTERDAY, week=YESTERDAY)
+        self.latest = current("b", "b")
+        self.inputs = Mock(return_value=self.latest)
+        self.git = Mock()
+
+    def plan(self):
+        with patch.object(testflight.os, "environ", self.env), \
+             patch.object(testflight, "command", return_value=self.latest["sha"]), \
+             patch.object(testflight, "archive_inputs", self.inputs), \
+             patch.object(testflight.subprocess, "run", self.git), redirect_stdout(io.StringIO()):
+            testflight.plan_release(self.store, self.path, self.intents)
+        return json.loads(self.path.read_text())
+
+    def test_pacific_week_changes_at_local_midnight_in_winter_and_summer(self):
+        for before, start, previous, monday in (
+            ("2026-12-07T07:59:59Z", "2026-12-07T08:00:00Z", "2026-11-30", "2026-12-07"),
+            ("2026-07-06T06:59:59Z", "2026-07-06T07:00:00Z", "2026-06-29", "2026-07-06"),
+        ):
+            with self.subTest(monday=monday):
+                self.assertEqual(testflight.pacific_monday(before).date().isoformat(), previous)
+                self.assertEqual(testflight.pacific_monday(start).date().isoformat(), monday)
+
+    def test_weekly_intent_lookup_uses_the_main_caller_and_covers_the_dst_change(self):
+        monday = testflight.pacific_monday("2026-10-26T16:37:00Z")
+        record = dict(self.saved, week="2026-10-26")
+        trusted = {"id": 7, "event": "schedule", "head_branch": "main", "head_repository": {"id": 42}, "repository": {"id": 42}}
+        runs = {"workflow_runs": [dict(trusted, id=6, event="pull_request"), dict(trusted, id=8, head_repository={"id": 12}), trusted]}
+        artifacts = {"artifacts": [{"id": 12, "name": testflight.receipt_name("5"), "expired": False},
+                                   {"id": 11, "name": testflight.artifact_name("5"), "expired": False}]}
+        with patch.object(testflight, "request", side_effect=[json.dumps(runs), json.dumps(artifacts), intent_zip(record)]) as request:
+            self.assertEqual(testflight.Intents("example/repo", 42, "fixture").weekly(monday), record)
+        workflow, run, download = [urlsplit(call.args[0]) for call in request.call_args_list]
+        self.assertTrue(workflow.path.endswith("actions/workflows/monday-release.yml/runs"))
+        self.assertEqual(parse_qs(workflow.query)["created"], ["2026-10-26T07:00:00Z..2026-11-02T07:59:59Z"])
+        self.assertTrue(run.path.endswith("actions/runs/7/artifacts"))
+        self.assertTrue(download.path.endswith("actions/artifacts/11/zip"))
+
+    def test_fresh_week_uses_latest_main_and_skips_reserved_daily_numbers(self):
+        self.store.builds.return_value = [build(4, day=TODAY)]
+        self.intents.get.side_effect = [dict(self.latest, build="5", reserved=TODAY), None]
+        intent = self.plan()
+        self.assertEqual((intent["build"], intent["week"], intent["sha"]), ("6", YESTERDAY, self.latest["sha"]))
+        self.assertIn("reserve=true", self.outputs.read_text())
+        for detail in ("0.1.0 (6)", self.latest["sha"], "https://appstoreconnect.apple.com/apps/app/distribution"):
+            self.assertIn(detail, self.summary.read_text())
+        self.store.write.assert_not_called()
+
+    def test_unaccepted_retry_keeps_the_original_commit_version_and_number(self):
+        self.latest["version"] = "0.2.0"
+        self.intents.weekly.return_value = self.saved
+        self.assertEqual(self.plan(), self.saved)
+        self.inputs.assert_not_called()
+        self.git.assert_called_once_with(["git", "merge-base", "--is-ancestor", self.saved["sha"], self.latest["sha"]], check=True)
+        self.assertIn("upload=true\nreserve=false", self.outputs.read_text())
+
+    def test_visible_or_acknowledged_upload_resumes_confirmation_without_signing(self):
+        self.intents.weekly.return_value = self.saved
+        for received, receipt in (([build(5, "PROCESSING")], None), ([], self.saved)):
+            with self.subTest(visible=bool(received)):
+                self.outputs.unlink(missing_ok=True)
+                self.store.builds.return_value = received
+                self.intents.get.return_value = receipt
+                self.assertEqual(self.plan(), self.saved)
+                self.assertIn("upload=false\nreserve=false", self.outputs.read_text())
+                self.assertIn("confirm=true", self.outputs.read_text())
+        self.inputs.assert_not_called()
+        self.assertIn("Already uploaded", self.summary.read_text())
+        self.assertNotIn("Ready to select", self.summary.read_text())
+
+    def test_unavailable_marketing_version_stops_before_reserving(self):
+        for fields in ({"versionString": "0.2.0"}, {"platform": "MAC_OS"}, {"appVersionState": "READY_FOR_DISTRIBUTION"}):
+            with self.subTest(fields=fields), patch.dict(self.draft, fields):
+                with self.assertRaisesRegex(ValueError, "App Store version 0.1.0 is unavailable for build selection"):
+                    self.plan()
+        self.store.builds.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.store.write.assert_not_called()
+
+    def test_retry_stops_when_another_version_uses_the_reserved_number(self):
+        self.intents.weekly.return_value = self.saved
+        self.store.builds.return_value = [build(5)]
+        self.store.matches_version.return_value = False
+        with self.assertRaisesRegex(ValueError, "belongs to a different version or platform"):
+            self.plan()
+        self.assertFalse(self.outputs.exists())
+
+    def test_ready_requires_processing_compliance_and_an_editable_version(self):
+        self.store.builds.return_value = [build(5, "PROCESSING")]
+        with self.assertRaisesRegex(TimeoutError, "has not confirmed processing"):
+            testflight.confirm_release(self.store, self.saved, timeout=0)
+        processed = build(5)
+        self.store.builds.return_value = [processed]
+        for fields, error in (({"usesNonExemptEncryption": None}, "Export Compliance"),
+                              ({"expired": True}, "unavailable"), ({"buildAudienceType": "INTERNAL_ONLY"}, "unavailable")):
+            with self.subTest(fields=fields), patch.dict(processed["attributes"], fields):
+                with self.assertRaisesRegex(ValueError, error):
+                    testflight.confirm_release(self.store, self.saved)
+        with patch.dict(self.draft, appVersionState="WAITING_FOR_REVIEW"):
+            with self.assertRaisesRegex(ValueError, "WAITING_FOR_REVIEW"):
+                testflight.confirm_release(self.store, self.saved)
+        self.assertEqual(testflight.confirm_release(self.store, self.saved), processed)
+        self.store.write.assert_not_called()
+
 
 class DeliveryTests(unittest.TestCase):
     archive_env = {"APPLE_TEAM_ID": "TEAM", "TESTFLIGHT_PROFILE_UUID": "PROFILE",
@@ -217,12 +352,9 @@ class DeliveryTests(unittest.TestCase):
             {"id": 2, "expired": False, "workflow_run": dict(source, id=101)},
         ]}
         intent = dict(current("a"), build="5", reserved=TODAY)
-        zipped = io.BytesIO()
-        with zipfile.ZipFile(zipped, "w") as archive:
-            archive.writestr(testflight.INTENT, json.dumps(intent))
         responses = [json.dumps(record).encode() for record in (artifacts, {"event": "pull_request"},
                                                                {"event": "workflow_dispatch"})]
-        with patch.object(testflight, "request", side_effect=[*responses, zipped.getvalue()]) as request:
+        with patch.object(testflight, "request", side_effect=[*responses, intent_zip(intent)]) as request:
             self.assertEqual(testflight.Intents("example/repo", "42", "fixture").get("5"), intent)
         self.assertTrue(request.call_args.args[0].endswith("actions/artifacts/2/zip"))
 
@@ -239,8 +371,10 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual((options["method"], options["destination"]), ("app-store-connect", "upload"))
             self.assertFalse(options["manageAppVersionAndBuildNumber"])
             self.assertFalse(options["testFlightInternalTestingOnly"])
-            archive, upload = [call.args[0] for call in run.call_args_list]
+            archive, validate, upload = [call.args[0] for call in run.call_args_list]
             self.assertIn("CURRENT_PROJECT_VERSION=5", archive)
+            self.assertFalse(any(argument.startswith("MARKETING_VERSION=") for argument in archive))
+            self.assertEqual(validate[:4], ["codesign", "--verify", "--deep", "--strict"])
             self.assertIn("-exportArchive", upload)
 
     def test_archive_requires_boolean_false_for_export_compliance(self):
@@ -257,6 +391,20 @@ class DeliveryTests(unittest.TestCase):
                 run.assert_called_once()
                 self.assertIn("archive", run.call_args.args[0])
                 self.assertFalse((scratch / "ExportOptions.plist").exists())
+
+    def test_invalid_archive_signature_stops_before_upload(self):
+        intent = dict(current("a"), build="5")
+        with scratch_directory() as directory:
+            scratch = Path(directory)
+            write_archive_info(scratch, intent, ITSAppUsesNonExemptEncryption=False)
+            failure = testflight.subprocess.CalledProcessError(1, ["codesign"])
+            with patch.object(testflight.os, "environ", self.archive_env), \
+                 patch.object(testflight, "command", return_value=intent["sha"]), \
+                 patch.object(testflight.subprocess, "run", side_effect=[None, failure]) as run:
+                with self.assertRaisesRegex(ValueError, "signature failed validation. Verify production signing"):
+                    testflight.archive_and_upload(intent, scratch / "synthetic-key.p8", scratch)
+            self.assertEqual(run.call_count, 2)
+            self.assertFalse((scratch / "ExportOptions.plist").exists())
 
     def test_checkpoint_is_written_after_internal_group_assignment(self):
         store = testflight.AppStore.__new__(testflight.AppStore)

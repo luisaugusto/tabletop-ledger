@@ -643,8 +643,8 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
            true <- String.trim(branch) == "symphony/" <> Path.basename(workspace),
            {paths, 0} <- commit_git(workspace, ["diff", "--no-renames", "--name-only", "-z", "HEAD"]),
            {"", 0} <- commit_git(workspace, ["diff", "--cached", "--name-only", "-z"]),
-           {untracked, 0} <- commit_git(workspace, ["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude).symphony-design/**"]),
-           changed = Enum.uniq(String.split(paths <> untracked, <<0>>, trim: true)),
+           {:ok, untracked} <- untracked_ticket_files(workspace),
+           changed = Enum.uniq(String.split(paths, <<0>>, trim: true) ++ untracked),
            true <- changed != [],
            true <- Enum.all?(changed, &committable_path?(workspace, &1)),
            {_, 0} <- commit_git(workspace, ["add", "-A", "--" | changed]),
@@ -657,6 +657,21 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
       end
     else
       _ -> :skip
+    end
+  end
+
+  defp untracked_ticket_files(workspace) do
+    case commit_git(workspace, ["ls-files", "--others", "--exclude-standard", "-z"]) do
+      {paths, 0} ->
+        # Keep the publication gate and the commit handoff in agreement. Git
+        # pathspec magic is disabled for safety, so filter scratch paths here.
+        files =
+          paths
+          |> String.split(<<0>>, trim: true)
+          |> Enum.reject(&(&1 == @review_marker or String.starts_with?(&1, @design_dir <> "/")))
+
+        {:ok, files}
+      _ -> {:error, :untracked_ticket_files_unavailable}
     end
   end
 
@@ -701,6 +716,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
          {:ok, sha} <- File.read(base),
          true <- String.match?(String.trim(sha), ~r/\A[0-9a-f]{40}\z/),
          {"", 0} <- commit_git(workspace, ["status", "--porcelain", "--untracked-files=no"]),
+         {:ok, []} <- untracked_ticket_files(workspace),
          {changed, 0} <- commit_git(workspace, ["diff", "--no-renames", "--name-only", "-z", String.trim(sha), "HEAD"]) do
       paths = String.split(changed, <<0>>, trim: true)
       paths != [] and Enum.all?(paths, &committable_path?(workspace, &1))

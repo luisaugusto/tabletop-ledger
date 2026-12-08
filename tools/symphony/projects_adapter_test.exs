@@ -64,6 +64,47 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     cmd.(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "root documentation"])
     assert Adapter.deliverable?(path)
   end
+  test "a retry commits new files before publication and never includes design scratch" do
+    root = Path.join(System.tmp_dir!(), "symphony-retry-#{System.unique_integer([:positive])}")
+    path = Path.join(root, "GH-42")
+    File.mkdir_p!(path)
+    on_exit(fn -> File.rm_rf!(root) end)
+    git = fn args ->
+      assert {output, 0} = System.cmd("/usr/bin/git", args, cd: path)
+      String.trim(output)
+    end
+    commit = fn message ->
+      git.(["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-qm", message])
+    end
+    git.(["init", "-q", "-b", "symphony/GH-42"])
+    File.write!(Path.join(path, "base.txt"), "base")
+    git.(["add", "base.txt"])
+    commit.("base")
+    File.write!(Path.join(path, ".git/symphony-base"), git.(["rev-parse", "HEAD"]))
+
+    File.write!(Path.join(path, "first.txt"), "first attempt")
+    git.(["add", "first.txt"])
+    commit.("first attempt")
+    first_head = git.(["rev-parse", "HEAD"])
+    File.write!(Path.join(path, "SYMPHONY_REVIEW.md"), "Ready for local commit\nVerified retry")
+    File.mkdir_p!(Path.join(path, ".symphony-design"))
+    File.write!(Path.join(path, ".symphony-design/preview.txt"), "design only")
+    File.write!(Path.join(path, ".git/info/exclude"), "ignored.log\n")
+    File.write!(Path.join(path, "ignored.log"), "test output")
+    assert Adapter.deliverable?(path)
+
+    File.write!(Path.join(path, "follow-up.txt"), "new file added on retry")
+    refute Adapter.deliverable?(path)
+    refute Adapter.handoff_status(path, :ok) == "In Review"
+    assert :ok = Adapter.commit_handoff(path)
+    refute first_head == git.(["rev-parse", "HEAD"])
+    assert git.(["diff", "--name-only", first_head, "HEAD"]) == "follow-up.txt"
+    assert git.(["show", "HEAD:follow-up.txt"]) == "new file added on retry"
+    assert Adapter.deliverable?(path)
+    assert Adapter.handoff_status(path, :ok) == "In Review"
+  end
+
   test "distinguishes native input and approval requests from tool failures" do
     assert Adapter.handoff_status("/unused", {:error, {:turn_input_required, %{}}}) == "Human Input Required"
     assert Adapter.handoff_status("/unused", {:error, {:approval_required, %{}}}) == "Human Input Required"

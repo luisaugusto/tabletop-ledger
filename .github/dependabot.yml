@@ -11,3 +11,9 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  # Covers packages added through the root Xcode project or a root Package.swift.
+  - package-ecosystem: "swift"
+    directory: "/"
+    schedule:
+      interval: "weekly"

@@ -12,6 +12,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  simulator-build:
+    name: Unsigned iOS Simulator build
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build the exact PR head for iOS Simulator
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -configuration Release -derivedDataPath build/ci/PreviewSimulatorDerivedData \
+            -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package the simulator app
+        run: |
+          mkdir -p build/ci/simulator-preview
+          ditto -c -k --keepParent \
+            build/ci/PreviewSimulatorDerivedData/Build/Products/Release-iphonesimulator/GameJournal.app \
+            build/ci/simulator-preview/GameJournal-simulator.zip
+          printf 'PR #%s\nHead SHA %s\nUnsigned iOS Simulator build. Cannot be installed on an iPhone.\n' \
+            "$PR_NUMBER" "$HEAD_SHA" > build/ci/simulator-preview/build-info.txt
+          cat build/ci/simulator-preview/build-info.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish simulator-only artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulator-pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          path: build/ci/simulator-preview/
+          if-no-files-found: error
+          retention-days: 14
+
   tests:
     name: Tests and 70% app coverage
     runs-on: macos-15
@@ -45,7 +82,7 @@ jobs:
           fi
       - name: Preserve test and coverage reports
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-and-coverage-reports
           path: |

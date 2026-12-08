@@ -8,6 +8,8 @@ A local-first SwiftUI iPhone app inspired by the original illustrated mockup. No
 2. Select the **GameJournal** scheme and an installed iPhone simulator, then Run.
 3. For a physical iPhone, choose your Apple development team in Signing & Capabilities and use a unique bundle identifier if needed. Use your own Apple development team for device builds.
 
+To install a reviewed PR on an iPhone with TestFlight, see [iPhone PR previews](docs/iphone-previews.md).
+
 ## Implemented
 
 - Illustrated forest-and-sun header, warm cream/forest palette, SF Symbols, terracotta action button.

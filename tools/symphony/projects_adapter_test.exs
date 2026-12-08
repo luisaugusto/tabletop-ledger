@@ -59,10 +59,10 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     cmd.(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "workflow only"])
     File.write!(Path.join(path, "SYMPHONY_REVIEW.md"), "Review")
     assert Adapter.deliverable?(path)
-    File.write!(Path.join(path, "WORKFLOW.md"), "out of scope")
+    File.write!(Path.join(path, "WORKFLOW.md"), "ticket documentation")
     cmd.(["add", "WORKFLOW.md"])
-    cmd.(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "out of scope"])
-    refute Adapter.deliverable?(path)
+    cmd.(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "root documentation"])
+    assert Adapter.deliverable?(path)
   end
   test "distinguishes native input and approval requests from tool failures" do
     assert Adapter.handoff_status("/unused", {:error, {:turn_input_required, %{}}}) == "Human Input Required"
@@ -119,14 +119,15 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     assert Adapter.public_note("In Review", :ok, nil) =~ "local commit"
   end
 
-  test "allows CI work but does not accept unrelated automation or credentials" do
-    assert Adapter.allowed_deliverable_path?(".github/workflows/tests.yaml")
-    assert Adapter.allowed_deliverable_path?("scripts/ci/coverage.py")
-    assert Adapter.allowed_deliverable_path?("Tests/CoverageTests.swift")
-    refute Adapter.allowed_deliverable_path?(".github/workflows/secret.env")
-    refute Adapter.allowed_deliverable_path?(".github/actions/unknown/action.yml")
-    refute Adapter.allowed_deliverable_path?("WORKFLOW.md")
-    refute Adapter.allowed_deliverable_path?("tools/symphony/run")
+  test "accepts repository paths without a directory allowlist" do
+    for path <- [".gitignore", "WORKFLOW.md", ".github/actions/check/action.yml",
+                 "docs/Future work.md", "scripts/symphony tool", "Resources/ルール.png"] do
+      assert Adapter.allowed_deliverable_path?(path)
+    end
+    for path <- [".git/config", ".GIT/config", "../other", "/Users/test",
+                 "dir/../outside", "SYMPHONY_REVIEW.md", ".symphony-local-ios-run/result"] do
+      refute Adapter.allowed_deliverable_path?(path)
+    end
   end
 
   test "host commits a successful sandbox handoff, without executing hooks" do
@@ -158,10 +159,9 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     assert :skip = Adapter.commit_handoff(path)
     File.rm!(blocked)
 
-    File.write!(Path.join(path, "WORKFLOW.md"), "Out of scope")
-    assert {:error, :git_or_path_check_failed} = Adapter.commit_handoff(path)
-    assert git.(["rev-parse", "HEAD"]) == base
-    File.rm!(Path.join(path, "WORKFLOW.md"))
+    File.write!(Path.join(path, ".gitignore"), "build/\n")
+    File.mkdir_p!(Path.join(path, "docs"))
+    File.write!(Path.join(path, "docs/Release notes.md"), "Test handoff")
 
     link = Path.join(path, "Tests/link")
     File.ln_s!(Path.join(root, "outside"), link)
@@ -170,7 +170,7 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
 
     assert :ok = Adapter.commit_handoff(path)
     assert git.(["log", "-1", "--format=%s"]) == "Symphony GH-42"
-    assert git.(["diff", "--name-only", base, "HEAD"]) == "Tests/New.swift\nTests/Test.swift"
+    assert git.(["diff", "--name-only", base, "HEAD"]) == ".gitignore\nTests/New.swift\nTests/Test.swift\ndocs/Release notes.md"
     assert Adapter.deliverable?(path)
   end
 

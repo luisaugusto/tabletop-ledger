@@ -337,7 +337,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
            {"", 0} <- commit_git(workspace, ["diff", "--cached", "--name-only", "-z"]),
            {untracked, 0} <- commit_git(workspace, ["ls-files", "--others", "--exclude-standard", "-z"]),
            changed = Enum.uniq(String.split(paths <> untracked, <<0>>, trim: true)),
-           true <- changed != [] and length(changed) <= 200,
+           true <- changed != [],
            true <- Enum.all?(changed, &committable_path?(workspace, &1)),
            {_, 0} <- commit_git(workspace, ["add", "-A", "--" | changed]),
            {staged, 0} <- commit_git(workspace, ["diff", "--cached", "--no-renames", "--name-only", "-z"]),
@@ -354,14 +354,12 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
 
   defp committable_path?(workspace, path) do
     parts = String.split(path, "/")
-    allowed_deliverable_path?(path) and
-      Enum.all?(parts, &Regex.match?(~r/\A[A-Za-z0-9_][A-Za-z0-9_. -]*\z/, &1) or &1 == ".github") and
-      safe_path_parts?(workspace, parts)
+    allowed_deliverable_path?(path) and safe_path_parts?(workspace, parts)
   end
 
   defp safe_path_parts?(parent, [name]) do
     case File.lstat(Path.join(parent, name)) do
-      {:ok, %{type: :regular, size: size, links: 1}} -> size <= 5_000_000
+      {:ok, %{type: :regular, links: 1}} -> true
       {:error, :enoent} -> true
       _ -> false
     end
@@ -394,24 +392,28 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
          true <- stat.type == :regular and stat.size in 1..8192,
          {:ok, sha} <- File.read(base),
          true <- String.match?(String.trim(sha), ~r/\A[0-9a-f]{40}\z/),
-         {"", 0} <- System.cmd("git", ["status", "--porcelain", "--untracked-files=no"], cd: workspace),
-         {changed, 0} <- System.cmd("git", ["diff", "--no-renames", "--name-only", "-z", String.trim(sha), "HEAD"], cd: workspace) do
+         {"", 0} <- commit_git(workspace, ["status", "--porcelain", "--untracked-files=no"]),
+         {changed, 0} <- commit_git(workspace, ["diff", "--no-renames", "--name-only", "-z", String.trim(sha), "HEAD"]) do
       paths = String.split(changed, <<0>>, trim: true)
-      paths != [] and Enum.all?(paths, &allowed_deliverable_path?/1)
+      paths != [] and Enum.all?(paths, &committable_path?(workspace, &1))
     else
       _ -> false
     end
   end
 
   @doc false
-  def allowed_deliverable_path?(path) do
-    case String.split(path, "/") do
-      [".github", "workflows", name] -> Path.extname(name) in [".yml", ".yaml"]
-      ["scripts", "ci" | [_ | _]] -> true
-      [dir | [_ | _]] when dir in ["GameJournal", "GameJournal.xcodeproj", "Tests"] -> true
-      _ -> false
-    end
+  def allowed_deliverable_path?(path) when is_binary(path) do
+    # File ownership and scope come from the ticket, not a directory list.
+    # These are workspace boundaries rather than application-file restrictions.
+    [root | _] = parts = String.split(path, "/")
+    String.valid?(path) and
+      root not in [@review_marker, @input_marker, @blocked_marker] and
+      not String.starts_with?(root, ".symphony-local-ios-") and
+      Enum.all?(parts, fn part ->
+        part not in ["", ".", ".."] and String.downcase(part) != ".git"
+      end)
   end
+  def allowed_deliverable_path?(_), do: false
 
   defp query(document, variables) do
     token = System.get_env("TABLETOP_PROJECT_TOKEN")

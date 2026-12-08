@@ -67,9 +67,9 @@ or add a focused test covering separate session IDs.
 
 ## GitHub Actions tickets
 
-An owner-authored ticket that explicitly requests CI can produce workflow YAML
-under `.github/workflows/` and helpers under `Tests/` or `scripts/ci/`.
-A workflow-only commit can pass the local path check. Review the permissions,
+A ticket can change any ordinary repository file it needs, including root
+dotfiles such as `.gitignore`, scripts, docs, and GitHub Actions YAML. The
+runner still rejects Git metadata, unsafe links, and local handoff or simulator artifacts. Review the permissions,
 triggers, and scripts before pushing a PR. The worker cannot push, start a
 GitHub Actions run, change secrets, or merge. A 70% gate is not verified until
 tests measure the intended application code and exercise both pass and fail

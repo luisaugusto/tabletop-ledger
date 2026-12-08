@@ -50,6 +50,19 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     assert Adapter.deliverable?(path)
     File.rm!(Path.join(path, "SYMPHONY_REVIEW.md"))
     refute Adapter.deliverable?(path)
+
+    # Exercise the real gate for a commit touching only an Actions workflow.
+    File.write!(Path.join(path, ".git/symphony-base"), cmd.(["rev-parse", "HEAD"]))
+    File.mkdir_p!(Path.join(path, ".github/workflows"))
+    File.write!(Path.join(path, ".github/workflows/ci.yml"), "name: CI")
+    cmd.(["add", ".github/workflows/ci.yml"])
+    cmd.(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "workflow only"])
+    File.write!(Path.join(path, "SYMPHONY_REVIEW.md"), "Review")
+    assert Adapter.deliverable?(path)
+    File.write!(Path.join(path, "WORKFLOW.md"), "out of scope")
+    cmd.(["add", "WORKFLOW.md"])
+    cmd.(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "out of scope"])
+    refute Adapter.deliverable?(path)
   end
   test "distinguishes native input and approval requests from tool failures" do
     assert Adapter.handoff_status("/unused", {:error, {:turn_input_required, %{}}}) == "Human Input Required"
@@ -104,6 +117,16 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     blocked = Adapter.public_note("Blocked", :ok, "PRIVATE-PATH")
     refute blocked =~ "PRIVATE-PATH"
     assert Adapter.public_note("In Review", :ok, nil) =~ "local commit"
+  end
+
+  test "allows CI work but does not accept unrelated automation or credentials" do
+    assert Adapter.allowed_deliverable_path?(".github/workflows/tests.yaml")
+    assert Adapter.allowed_deliverable_path?("scripts/ci/coverage.py")
+    assert Adapter.allowed_deliverable_path?("Tests/CoverageTests.swift")
+    refute Adapter.allowed_deliverable_path?(".github/workflows/secret.env")
+    refute Adapter.allowed_deliverable_path?(".github/actions/unknown/action.yml")
+    refute Adapter.allowed_deliverable_path?("WORKFLOW.md")
+    refute Adapter.allowed_deliverable_path?("tools/symphony/run")
   end
 
 end

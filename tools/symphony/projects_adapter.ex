@@ -316,10 +316,20 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
          {:ok, sha} <- File.read(base),
          true <- String.match?(String.trim(sha), ~r/\A[0-9a-f]{40}\z/),
          {"", 0} <- System.cmd("git", ["status", "--porcelain", "--untracked-files=no"], cd: workspace),
-         {changed, 0} <- System.cmd("git", ["diff", "--name-only", String.trim(sha), "HEAD", "--",
-                                            "GameJournal", "GameJournal.xcodeproj", "Tests"], cd: workspace) do
-      String.trim(changed) != ""
+         {changed, 0} <- System.cmd("git", ["diff", "--no-renames", "--name-only", "-z", String.trim(sha), "HEAD"], cd: workspace) do
+      paths = String.split(changed, <<0>>, trim: true)
+      paths != [] and Enum.all?(paths, &allowed_deliverable_path?/1)
     else
+      _ -> false
+    end
+  end
+
+  @doc false
+  def allowed_deliverable_path?(path) do
+    case String.split(path, "/") do
+      [".github", "workflows", name] -> Path.extname(name) in [".yml", ".yaml"]
+      ["scripts", "ci" | [_ | _]] -> true
+      [dir | [_ | _]] when dir in ["GameJournal", "GameJournal.xcodeproj", "Tests"] -> true
       _ -> false
     end
   end

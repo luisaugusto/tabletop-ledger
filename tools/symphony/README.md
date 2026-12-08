@@ -65,6 +65,30 @@ Examples of first tickets: add a Play Again action that preselects the game
 and players while leaving scores, winners, media, rating and notes blank;
 or add a focused test covering separate session IDs.
 
+## GitHub Actions tickets
+
+An owner-authored ticket that explicitly requests CI can produce workflow YAML
+under `.github/workflows/` and helpers under `Tests/` or `scripts/ci/`.
+A workflow-only commit can pass the local path check. Review the permissions,
+triggers, and scripts before pushing a PR. The worker cannot push, start a
+GitHub Actions run, change secrets, or merge. A 70% gate is not verified until
+tests measure the intended application code and exercise both pass and fail
+cases; check the actual GitHub run after opening the PR.
+
+## Swift compiler plugin verification on the Mac
+
+If an Apple-supplied macro plugin fails with `sandbox_apply: Operation not
+permitted` inside Codex, Swift may be trying to start a second sandbox.
+For a trusted Xcode toolchain macro in this dependency-free repo, add
+`-Xfrontend -disable-sandbox` to that local `swiftc` invocation, or pass
+`'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` to the local
+`xcodebuild` command. This skips Swift’s inner sandbox but leaves the outer
+Codex workspace and network restrictions in place. Use fresh scratch space
+inside the checkout. Do not persist the flag in the app project or hosted CI,
+and do not use it with third-party macro plugins. This workaround was verified
+for the Store regression executable and a generic iOS Simulator build. The
+simulator itself was not launched.
+
 ## What is not configured
 
 No machine startup job, background daemon, cloud worker, paid API key,

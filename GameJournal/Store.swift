@@ -1,11 +1,12 @@
-import SwiftUI
+import Foundation
+import Observation
 
 @MainActor @Observable final class JournalStore {
     var data: JournalData
     var error: String?
     private let url: URL
-    init() {
-        url = URL.documentsDirectory.appending(path: "game-journal-v1.json")
+    init(url: URL = URL.documentsDirectory.appending(path: "game-journal-v1.json")) {
+        self.url = url
         do {
             if FileManager.default.fileExists(atPath: url.path) {
                 data = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url))

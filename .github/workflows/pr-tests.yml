@@ -1,0 +1,56 @@
+name: PR tests
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests and 70% app coverage
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Show selected toolchain
+        run: xcodebuild -version
+      - name: Coverage gate regression tests
+        run: python3 -B -m unittest discover -s Tests -p 'test_*.py' -v
+      - name: Foundation regression suites
+        run: bash scripts/ci/foundation-tests.sh
+      - name: iOS tests with application coverage
+        run: bash scripts/ci/ios-tests.sh --disposable-host
+      - name: Enforce coverage
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p build/ci
+          python3 scripts/ci/coverage_gate.py build/ci/coverage.json --summary build/ci/coverage.md
+      - name: Publish coverage summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ -f build/ci/coverage.md ]]; then
+            cat build/ci/coverage.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'FAIL: No application coverage report was produced.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Preserve test and coverage reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-and-coverage-reports
+          path: |
+            build/ci/TestResults.xcresult
+            build/ci/coverage.json
+            build/ci/coverage.md
+          if-no-files-found: warn
+          retention-days: 14

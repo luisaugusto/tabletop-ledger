@@ -1,0 +1,154 @@
+# PR tests and application coverage
+
+`.github/workflows/pr-tests.yml` runs on pull request `opened`, `reopened`, and
+`synchronize` events. The check is **Tests and 70% app coverage**. It uses
+`macos-15`, Xcode 16.4, read-only `contents` permission, and checkout without
+persisted credentials. No developer account, provisioning profile, packages, or
+third-party test dependencies are required. Simulator signing is local ad-hoc.
+
+## Run the same checks locally
+
+Use a Mac with Xcode 16.4 or newer selected and an installed iOS Simulator
+runtime. The complete iOS run requires a disposable macOS host or account with
+a fresh default CoreSimulator device set, as provided by a GitHub-hosted runner.
+Run from the repository root:
+
+```sh
+python3 -B -m unittest discover -s Tests -p 'test_*.py' -v
+bash scripts/ci/foundation-tests.sh
+bash scripts/ci/ios-tests.sh --disposable-host
+python3 scripts/ci/coverage_gate.py build/ci/coverage.json --summary build/ci/coverage.md
+```
+
+The iOS script requires `--disposable-host` to make this environment requirement
+explicit. It creates a **new disposable iPhone 16 Pro simulator** on a compatible
+available runtime, runs the shared GameJournal scheme, and deletes only that
+simulator on exit. It never selects a pre-existing device. Simulator storage is managed by
+CoreSimulator; compiler products, reports, and result bundles go in `build/ci/`
+inside this checkout. The hosted app starts with an empty sandbox. Each test
+store uses a separate explicit URL containing synthetic records; camera and
+photo-library access are not requested. Do not run this script in a managed
+worker sharing a personal simulator set; use the trusted Symphony helper below,
+a supervised disposable test environment, or hosted CI.
+
+### Symphony local verification
+
+In a Symphony ticket checkout on the configured Mac, run the Foundation and
+Python checks above, then invoke the trusted host helper from the checkout:
+
+```sh
+'/Users/luisaugusto/Documents/iOS Development/Tabletop Ledger Factory/tools/symphony/local-simulator-test'
+```
+
+The helper uses the configured dedicated test iPhone in the default simulator
+set. If that phone is busy, it creates a temporary iPhone in the same set and
+deletes only that temporary device afterward. Do not manage simulator devices
+manually. The helper keeps DerivedData and results in a fresh
+`.symphony-local-ios-*` directory inside the checkout, excluded from Git. Use the
+coverage report path printed by the helper with the same gate:
+
+```sh
+python3 scripts/ci/coverage_gate.py '.symphony-local-ios-<run>/coverage.json' \
+  --summary '.symphony-local-ios-<run>/coverage.md'
+```
+
+These are native local XCTest and coverage checks, not a GitHub Actions run.
+
+A repeat run refuses to reuse `build/ci/TestResults.xcresult`; move that bundle
+aside first. Reports from an earlier run are cleared before testing. Any compiler
+or test failure exits nonzero. The workflow's coverage step also runs after test
+failure to report missing coverage; it cannot turn a failed test job green.
+
+## What is measured
+
+The shared scheme instruments the **GameJournal application target**. The iOS
+XCTest suite runs production persistence/statistics code and renders the actual
+SwiftUI history, player list, session details, editor, profiles, launch, and
+artwork with synthetic fixtures. Image comparisons check that changing records
+changes the rendered screens. These are hosted rendering tests, not UI automation
+of taps, keyboard, camera, or Photos. Existing `Tests/main.swift` and
+`Tests/StoreTests.swift` also run as separate Foundation regression executables.
+
+`xccov view --report --json` exports the result bundle. The gate inventories
+**every `GameJournal/**/*.swift` file**, including newly added files. Every one
+must have a unique valid coverage entry with positive executable line counts.
+An unbuilt or missing production file, empty report, malformed counts, duplicate
+entry, or inconsistent fraction fails the job. There is no file allowlist or
+per-file threshold exception. All six current production Swift files count.
+
+Only executable application lines are in the denominator. `Tests/`, generated
+build/toolchain sources, and third-party files outside the application source
+tree do not count. There are currently no third-party application sources. Do not
+move application code out of the source tree or add exclusions to meet the gate.
+
+The gate prints per-file and aggregate **covered lines / executable lines** and
+the aggregate percentage. It sums line counts, rather than averaging file
+percentages. It passes exactly when `covered * 10 >= total * 7`, so even 69.999%
+fails. The Markdown table appears in the Actions job summary; the JSON, Markdown,
+and `.xcresult` are retained as workflow artifacts for 14 days.
+
+To re-check an existing result bundle:
+
+```sh
+xcrun xccov view --report --json build/ci/TestResults.xcresult > build/ci/coverage.json
+python3 scripts/ci/coverage_gate.py build/ci/coverage.json --summary build/ci/coverage.md
+```
+
+The Python gate suite invokes the real CLI with synthetic xccov reports and
+asserts both exit codes: **70/100 passes**, **69999/100000 fails**, and **69/100
+fails even when test/generated files have high coverage**. It also checks weighted
+aggregation and missing/invalid coverage. Those fixture checks verify the gate;
+they are not evidence of a passing application coverage run.
+
+A maintainer can require **Tests and 70% app coverage** in the repository branch
+protection/ruleset after the first hosted run. This ticket does not change
+repository settings or grant permissions.
+
+## Compilation without launching a simulator
+
+```sh
+xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
+  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  -configuration Debug -derivedDataPath build/verification/DerivedData \
+  -clonedSourcePackagesDirPath build/verification/SourcePackages \
+  -disableAutomaticPackageResolution -enableCodeCoverage YES \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build-for-testing
+```
+
+This compiles the app and test bundle. It does not execute iOS tests, measure
+application coverage, or verify launch/rendering.
+
+## Local verification (2026-12-07)
+
+Local Xcode: **27.2**. Model and store Foundation suites passed. Seven Python
+gate tests passed, including passing and below-threshold CLI cases. The trusted
+Symphony helper compiled the app and test bundle and ran **all seven native
+XCTest tests with zero failures** on its dedicated test iPhone in the default
+simulator set. The earlier isolated-set destination-discovery blocker is resolved
+by this host helper. No manual device management or macro sandbox workaround was
+needed.
+
+Revalidated after the handoff retry without changing the implementation. The
+fresh helper run produced `.symphony-local-ios-l7ztw_i8/coverage.json` and
+`TestResults.xcresult` in the same directory. Running the existing gate on that
+actual app report passed with **1,280 / 1,357 executable application lines covered
+(94.3257%)**:
+
+| Production Swift file | Covered | Total |
+| --- | ---: | ---: |
+| GameJournalApp.swift | 680 | 692 |
+| LaunchExperience.swift | 185 | 186 |
+| Models.swift | 28 | 28 |
+| SessionEditor.swift | 216 | 278 |
+| Store.swift | 37 | 38 |
+| Theme.swift | 134 | 135 |
+
+All six production Swift files remain in scope. The tests exercised hosted
+SwiftUI rendering, including the editor and launch experience, using synthetic
+fixtures. No manual interaction or UI automation of taps, keyboard, camera, or
+Photos was performed. Shell syntax, workflow YAML syntax and trigger/permission
+settings, shared scheme XML, and Xcode project syntax were also checked locally.
+
+**No GitHub Actions run was triggered.** The first hosted PR run must still
+confirm execution on the pinned macOS 15 / Xcode 16.4 environment. Requiring the
+check through branch protection remains a maintainer action.

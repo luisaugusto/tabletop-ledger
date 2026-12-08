@@ -1,0 +1,102 @@
+import Foundation
+
+/// Uses only synthetic records in a unique directory below the supplied test root.
+@main
+struct StoreTests {
+    struct Failure: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    static func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
+        guard condition() else { throw Failure(description: message) }
+    }
+
+    static func expectFailure(_ operation: () throws -> Void) throws {
+        do { try operation() }
+        catch { return }
+        throw Failure(description: "Expected operation to throw")
+    }
+
+    @MainActor
+    static func main() throws {
+        guard CommandLine.arguments.count == 2 else {
+            throw Failure(description: "Supply a scratch directory inside this checkout")
+        }
+        let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+            .appendingPathComponent("store-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let url = root.appendingPathComponent("synthetic.json")
+        let store = JournalStore(url: url)
+        try check(store.error == nil && store.data.sessions.isEmpty, "New journal starts empty")
+        try check(store.data.players.count == 1 && store.me.isMe, "New journal includes Me")
+        try check(!FileManager.default.fileExists(atPath: url.path), "Opening does not create a journal")
+        try check(store.name(UUID()) == "Unknown player", "Missing player lookup is safe")
+
+        let me = store.me
+        let friend = Player(name: "Synthetic Alex")
+        var session = GameSession(
+            game: "Synthetic game", date: Date(timeIntervalSince1970: 1_700_000_000),
+            entries: [Entry(playerID: me.id, score: "42", isWinner: true),
+                      Entry(playerID: friend.id, score: "37")],
+            rating: 4, notes: "Synthetic notes", photo: Data([0x01, 0x02, 0x03])
+        )
+        try store.save(session, players: [me, friend, friend])
+        try check(store.data.players == [me, friend], "Save deduplicates players by identity")
+        try check(store.name(friend.id) == friend.name, "Saved player lookup")
+        try check(store.data.sessions == [session], "Save appends a new session")
+        let reopened = JournalStore(url: url)
+        try check(reopened.error == nil, "Saved journal can be reopened")
+        try check(reopened.data.players == store.data.players, "Players survive reopening")
+        try check(reopened.data.sessions == [session], "All session fields and photo survive reopening")
+
+        session.game = "Synthetic edited game"
+        session.entries[1].isWinner = true
+        session.photo = nil
+        try store.save(session, players: [friend])
+        let second = GameSession(game: "Synthetic second game", entries: [Entry(playerID: me.id)])
+        try store.save(second, players: [])
+        try check(store.data.sessions == [session, second], "Edit replaces by identity and preserves order")
+        try store.renameMe("Synthetic Me")
+        try check(store.me.id == me.id && store.me.name == "Synthetic Me", "Rename preserves identity")
+        try check(store.data.players[1] == friend, "Rename preserves other players")
+        let renamed = JournalStore(url: url)
+        try check(renamed.me.name == "Synthetic Me", "Rename persists to disk")
+        try check(renamed.data.sessions == [session, second], "Rename preserves sessions on disk")
+
+        let fallbackURL = root.appendingPathComponent("no-me.json")
+        try JSONEncoder().encode(JournalData(players: [friend], sessions: [second]))
+            .write(to: fallbackURL, options: .atomic)
+        let fallback = JournalStore(url: fallbackURL)
+        try check(fallback.me == friend, "Missing Me falls back to the first player")
+        try fallback.renameMe("No matching player")
+        try check(JournalStore(url: fallbackURL).data.players == [friend], "Rename without Me preserves players")
+
+        for (index, invalid) in [Data("invalid JSON".utf8), Data("{\"players\":false}".utf8)].enumerated() {
+            let corruptURL = root.appendingPathComponent("corrupt-\(index).json")
+            try invalid.write(to: corruptURL)
+            let corrupt = JournalStore(url: corruptURL)
+            try check(corrupt.error != nil, "Invalid journal surfaces an error")
+            try check(corrupt.data.sessions.isEmpty && corrupt.me.isMe, "Invalid journal has safe fallback data")
+            let originalPlayers = corrupt.data.players
+            try expectFailure { try corrupt.save(session, players: [friend]) }
+            try expectFailure { try corrupt.renameMe("Must not persist") }
+            try check(corrupt.data.players == originalPlayers && corrupt.data.sessions.isEmpty,
+                      "Blocked writes preserve in-memory data")
+            let remainingBytes = try Data(contentsOf: corruptURL)
+            try check(remainingBytes == invalid, "Blocked writes preserve original bytes")
+        }
+
+        let missingParentURL = root.appendingPathComponent("missing/failed-write.json")
+        let unwritable = JournalStore(url: missingParentURL)
+        let originalPlayers = unwritable.data.players
+        try expectFailure { try unwritable.save(session, players: [friend]) }
+        try expectFailure { try unwritable.renameMe("Must not persist") }
+        try check(unwritable.data.players == originalPlayers && unwritable.data.sessions.isEmpty,
+                  "Disk write failures do not commit in-memory changes")
+        try check(!FileManager.default.fileExists(atPath: missingParentURL.path), "Failed write creates no journal")
+
+        print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, rename, reopen, corrupt-file protection, failed-write rollback")
+    }
+}

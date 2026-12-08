@@ -45,7 +45,10 @@ struct HistoryView: View {
                         }.padding(28)
                     }
                     ForEach(store.data.sessions.sorted { $0.date > $1.date }) { session in
-                        NavigationLink { SessionDetail(sessionID: session.id) } label: { SessionCard(session: session) }.buttonStyle(.plain).padding(.horizontal, 20)
+                        NavigationLink { SessionDetail(sessionID: session.id) } label: { SessionCard(session: session) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("history-session-\(session.id.uuidString)")
+                            .padding(.horizontal, 20)
                     }
                 }.padding(.top, 14).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)

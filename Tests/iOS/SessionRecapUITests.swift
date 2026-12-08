@@ -18,7 +18,7 @@ final class SessionRecapUITests: XCTestCase {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "72", "65", " \t "],
                                   winners: [0, 1], photo: boardPhoto())
         let app = try launch(journalWith: session)
-        openPreview(in: app, game: session.game)
+        openPreview(for: session, in: app)
         let image = app.images["recap-preview-image"]
         let includePhoto = app.switches["include-session-photo"]
         let share = app.buttons["share-recap-image"]
@@ -44,13 +44,13 @@ final class SessionRecapUITests: XCTestCase {
             dismissRegion.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
         }
         XCTAssertTrue(shareSheet.waitForNonExistence(timeout: 8))
-        XCTAssertTrue(share.isHittable)
+        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected the preview after cancelling the share sheet")
         XCTAssertEqual(includePhoto.value as? String, "1")
         XCTAssertEqual(image.label, "\(summary) Session photo included")
 
         app.buttons["close-recap-preview"].tap()
         let openRecap = app.buttons["open-recap-preview"]
-        XCTAssertTrue(openRecap.waitForExistence(timeout: 8))
+        XCTAssertTrue(openRecap.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertTrue(app.staticTexts[session.game].exists)
         openRecap.tap()
         XCTAssertTrue(includePhoto.waitForExistence(timeout: 8))
@@ -62,9 +62,7 @@ final class SessionRecapUITests: XCTestCase {
         app.terminate()
         app.launchEnvironment["TABLETOP_LEDGER_VERIFY_JOURNAL"] = "1"
         app.launch()
-        let saved = app.staticTexts[session.game].firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 10))
-        saved.tap()
+        openSavedSession(session, in: app)
         XCTAssertTrue(app.buttons["open-recap-preview"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts[session.notes].exists)
     }
@@ -72,7 +70,7 @@ final class SessionRecapUITests: XCTestCase {
     func testNoPhotoOrRecordedWinner() throws {
         let session = makeSession(game: "The Moonlit Gardens of Brackenridge", scores: ["48", "48", "123456789", ""])
         let app = try launch(journalWith: session)
-        openPreview(in: app, game: session.game)
+        openPreview(for: session, in: app)
         let summary = app.images["recap-preview-image"].label
         XCTAssertTrue(summary.contains(session.game))
         XCTAssertTrue(summary.contains("Arden Pike. 48. Wren Bramble-Northwind Hollowell. 48"))
@@ -81,7 +79,6 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(summary.contains("No winner recorded. Session photo excluded"))
         XCTAssertFalse(summary.contains("Co-winner"))
         XCTAssertFalse(app.switches["include-session-photo"].exists)
-        XCTAssertTrue(app.buttons["share-recap-image"].isHittable)
         attachPreview(app, named: "forest-no-photo-no-winner")
     }
 
@@ -89,14 +86,13 @@ final class SessionRecapUITests: XCTestCase {
         let session = makeSession(game: "Riverglass Rally", scores: ["1st", "2nd", "", ""],
                                   winners: [0], photo: Data([0x00]))
         let app = try launch(journalWith: session)
-        openPreview(in: app, game: session.game)
+        openPreview(for: session, in: app)
         let summary = app.images["recap-preview-image"].label
         XCTAssertTrue(summary.contains("Arden Pike. 1st. Winner"))
         XCTAssertFalse(summary.contains("Co-winner"))
         XCTAssertFalse(summary.contains("No winner recorded"))
         XCTAssertTrue(summary.contains("Session photo excluded"))
         XCTAssertFalse(app.switches["include-session-photo"].exists)
-        XCTAssertTrue(app.buttons["share-recap-image"].isHittable)
     }
 
     private func makeSession(game: String, scores: [String], winners: Set<Int> = [], photo: Data? = nil) -> GameSession {
@@ -119,15 +115,22 @@ final class SessionRecapUITests: XCTestCase {
         return app
     }
 
-    private func openPreview(in app: XCUIApplication, game: String) {
-        let saved = app.staticTexts[game].firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+    private func openSavedSession(_ session: GameSession, in app: XCUIApplication) {
+        let saved = app.descendants(matching: .any)
+            .matching(identifier: "history-session-\(session.id.uuidString)").firstMatch
+        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 15), "Expected the saved session in History")
         saved.tap()
+    }
+
+    private func openPreview(for session: GameSession, in app: XCUIApplication) {
+        openSavedSession(session, in: app)
         let openRecap = app.buttons["open-recap-preview"]
-        XCTAssertTrue(openRecap.waitForExistence(timeout: 8))
+        XCTAssertTrue(openRecap.wait(for: \.isHittable, toEqual: true, timeout: 12), "Expected Share recap in session detail")
         XCTAssertTrue(app.buttons["Edit"].exists)
         openRecap.tap()
-        XCTAssertTrue(app.images["recap-preview-image"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.images["recap-preview-image"].waitForExistence(timeout: 12), "Expected the rendered recap preview")
+        let share = app.buttons["share-recap-image"]
+        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 12), "Expected Share image in the recap preview")
     }
 
     private func attachPreview(_ app: XCUIApplication, named name: String) {

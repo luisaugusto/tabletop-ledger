@@ -121,18 +121,65 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
     end
   end
 
-  def design_decision(scratch, :ok) do
-    with {:ok, body} <- regular_file(Path.join(scratch, "DESIGN_RESULT"), 32) do
-      case String.trim(body) do
-        "implement" -> :implement
-        "review" -> :review
-        _ -> :blocked
-      end
-    else
-      _ -> :blocked
+  def design_decision(scratch, :ok) when is_binary(scratch) do
+    path = Path.join(scratch, "DESIGN_RESULT")
+
+    case regular_file(path, 32) do
+      {:ok, body} ->
+        if String.valid?(body) do
+          case String.trim(body) do
+            "implement" -> :implement
+            "review" -> :review
+            "blocked" -> {:blocked, :worker_reported_blocked}
+            _ -> {:blocked, :invalid_design_result}
+          end
+        else
+          {:blocked, :invalid_design_result}
+        end
+
+      {:error, _} ->
+        if File.lstat(path) == {:error, :enoent},
+          do: {:blocked, :missing_design_result},
+          else: {:blocked, :invalid_design_result}
     end
   end
-  def design_decision(_, _), do: :blocked
+
+  def design_decision(_, {:error, reason}), do: {:blocked, reason}
+  def design_decision(_, _), do: {:blocked, :unexpected_design_outcome}
+
+  @doc false
+  def design_failure_message(reason) do
+    # This text is public. Classify structured errors; never print app-server
+    # payloads, tool output, local paths, exception messages, or marker contents.
+    detail =
+      case reason do
+        :response_timeout -> "Codex did not answer an app-server request before the response timeout (`response_timeout`). Retry this ticket on its own; if it recurs, check Codex startup on the runner."
+        :turn_timeout -> "The Codex design turn timed out (`turn_timeout`). Check the design run for a long build or stalled command."
+        :worker_reported_blocked -> "The design worker explicitly reported a blocker. Check its local design run for the failed simulator or preview step."
+        :missing_design_result -> "Codex finished without writing `DESIGN_RESULT`. Check why the design run did not record an outcome."
+        :invalid_design_result -> "Codex wrote an invalid `DESIGN_RESULT`. It must contain exactly `implement`, `review`, or `blocked`."
+        :design_scratch_unavailable -> "Symphony could not open the design scratch workspace. Check its directory and permissions on the runner."
+        :design_scratch_checkout_failed -> "Symphony could not copy the app into the design scratch workspace. Check the local checkout and available disk space."
+        :stale_design_output -> "Symphony could not clear old design outputs. Check design scratch permissions before retrying."
+        :worker_exception -> "The design worker stopped with a runner exception. Check the runner logs before retrying."
+        {:response_error, %{"code" => code}} when is_integer(code) and code >= -32_768 and code <= 32_767 ->
+          "The Codex app server rejected a request (RPC code #{code}). Check the runner logs for details."
+        {:response_error, _} -> "The Codex app server rejected a request (`response_error`). Check the runner logs for details."
+        {:port_exit, status} when is_integer(status) and status in 0..255 ->
+          "The Codex app server exited (status #{status}). Check the runner logs for details."
+        {:invalid_thread_payload, _} -> "Codex returned an invalid thread response (`invalid_thread_payload`). Check the runner's Codex version and logs."
+        {:invalid_workspace_cwd, _, _} -> "Codex rejected the design workspace path. Check the runner's workspace configuration."
+        {:invalid_workspace_cwd, _, _, _} -> "Codex rejected the design workspace path. Check the runner's workspace configuration."
+        {:turn_failed, _} -> "Codex reported a failed design turn (`turn_failed`). Check the design run for details."
+        {:turn_cancelled, _} -> "The Codex design turn was canceled (`turn_cancelled`). Check the runner before retrying."
+        {:approval_required, _} -> "The design run requested an approval the runner could not handle. Review its local log before retrying."
+        {:turn_input_required, _} -> "The design run requested input the runner could not handle. Review its local log before retrying."
+        _ -> "The design run returned an unrecognized failure. Check the runner logs before retrying."
+      end
+
+    "**Symphony: Blocked during design**\n\n" <> detail <>
+      "\n\nAfter addressing it, move this issue back to **Ready**."
+  end
 
   def finish_design(%Issue{id: id, native_ref: %{"awaiting_design_feedback" => true}}, _, _) do
     case change(id, @design, @human) do
@@ -165,7 +212,10 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
           %Issue{} -> {:error, :card_status_changed}
           _ -> block_design(issue, "The design images could not be published. Check the local design workspace and retry.")
         end
-      :blocked -> block_design(issue, "Design triage or simulator capture did not complete. Check the local runner, then return this to Ready.")
+      {:blocked, reason} ->
+        message = design_failure_message(reason)
+        Logger.warning("Symphony design blocked issue=#{issue.identifier}: #{String.split(message, "\n\n") |> Enum.at(1)}")
+        block_design(issue, message)
     end
   end
 

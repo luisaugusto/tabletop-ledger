@@ -286,11 +286,13 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     dir = Path.join(System.tmp_dir!(), "symphony-design-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
-    for {marker, outcome} <- [{"implement", :implement}, {"review", :review}, {"review with prose", :blocked}] do
+    for {marker, outcome} <- [{"implement", :implement}, {"review", :review}, {"blocked", {:blocked, :worker_reported_blocked}}, {"review with prose", {:blocked, :invalid_design_result}}] do
       File.write!(Path.join(dir, "DESIGN_RESULT"), marker)
       assert Adapter.design_decision(dir, :ok) == outcome
     end
-    assert Adapter.design_decision(nil, {:error, :tool}) == :blocked
+    File.rm!(Path.join(dir, "DESIGN_RESULT"))
+    assert Adapter.design_decision(dir, :ok) == {:blocked, :missing_design_result}
+    assert Adapter.design_decision(nil, {:error, :response_timeout}) == {:blocked, :response_timeout}
     refute Adapter.allowed_deliverable_path?(".symphony-design/option-a.png")
 
     signature = <<137, 80, 78, 71, 13, 10, 26, 10>>
@@ -302,6 +304,23 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     assert Adapter.design_images(dir) == {:ok, [{"option-a.png", signature <> header <> pixels <> tail}]}
     File.ln_s!(path, Path.join(dir, "option-b.png"))
     assert Adapter.design_images(dir) == {:error, :invalid_design_png}
+  end
+
+  test "design failure messages distinguish failures and never reveal raw payloads" do
+    assert Adapter.design_failure_message(:response_timeout) =~ "response_timeout"
+    assert Adapter.design_failure_message(:turn_timeout) =~ "design turn timed out"
+    assert Adapter.design_failure_message(:missing_design_result) =~ "without writing"
+    assert Adapter.design_failure_message(:invalid_design_result) =~ "invalid `DESIGN_RESULT`"
+    assert Adapter.design_failure_message(:worker_reported_blocked) =~ "explicitly reported"
+    assert Adapter.design_failure_message({:port_exit, 23}) =~ "status 23"
+
+    payload = %{"code" => -32602, "message" => "private-token example /Users/example"}
+    message = Adapter.design_failure_message({:response_error, payload})
+    assert message =~ "RPC code -32602"
+    assert message =~ "**Ready**"
+    refute message =~ "private-token"
+    refute Adapter.design_failure_message({:turn_failed, payload}) =~ "/Users/example"
+    refute Adapter.design_failure_message({:unknown, payload}) =~ "private-token"
   end
 
   defp chunk(type, bytes), do: <<byte_size(bytes)::32, type::binary, bytes::binary, :erlang.crc32(type <> bytes)::32>>

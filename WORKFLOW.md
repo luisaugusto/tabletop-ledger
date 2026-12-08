@@ -30,6 +30,7 @@ codex:
   turn_sandbox_policy:
     type: workspaceWrite
     networkAccess: false
+  read_timeout_ms: 30000
   turn_timeout_ms: 1200000
   stall_timeout_ms: 180000
 ---

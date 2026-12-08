@@ -29,10 +29,14 @@ Every selected winner receives one win. Win-rate denominators include only sessi
 - Run core tests: `swiftc GameJournal/Models.swift Tests/main.swift -o /tmp/gamejournal-tests && /tmp/gamejournal-tests`.
 - Simulator launch verified on iPhone 18 Pro / iOS 27.2: installed, launched, and visually checked the rendered home screen. The earlier CoreSimulator version mismatch is no longer blocking launch. Session detail/edit navigation, saving, cancellation, and launch animation have been checked in the simulator. Broader device testing remains pending.
 
+## TestFlight
+
+The [production TestFlight workflow guide](docs/testflight.md) covers the daily schedule, signing setup, build provenance, and how to confirm delivery in App Store Connect.
+
 ## Intentionally not done yet
 
 - iCloud syncing, a backend, user accounts, game lookup/autofill, team management, monetization.
-- Public App Store release and privacy-policy/support pages. TestFlight distribution setup is in progress.
+- Public App Store release and privacy-policy/support pages.
 - End-to-end device validation of camera, Photos picker, keyboard behavior, accessibility/Dynamic Type, and relaunch persistence.
 - Session deletion/export and player merging. Existing records can be edited.
 

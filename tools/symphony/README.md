@@ -113,3 +113,16 @@ On this Mac, the Codex workspace sandbox can compile for the simulator but
 cannot connect to CoreSimulatorService. A simulator build is not a test run.
 Run native tests on a separately isolated macOS runner before reporting an
 executed simulator test or real coverage result.
+
+
+### Full-access simulator experiment
+
+Use `./tools/symphony/run --check-full-access` to verify the configuration
+without launching any worker. Stop the existing runner before running
+`./tools/symphony/run --run-full-access`
+in the foreground, then queue only the trusted ticket you want to try.
+This opt-in removes the macOS command sandbox and approval prompts; worker
+commands can access any files, services, and credentials accessible to the
+signed-in Mac user. Do not use it for unattended runs. Use a disposable
+simulator device set, not existing devices. Stop it after the experiment;
+`./tools/symphony/run --run` restores normal sandboxed operation.

@@ -2,7 +2,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 mode="${1:---check}"
-case "$mode" in --build|--test|--check|--run) ;; *) printf 'Usage: %s [--build|--test|--check|--run]\n' "$0" >&2; exit 2;; esac
+case "$mode" in --build|--test|--check|--run|--check-full-access|--run-full-access) ;; *) printf 'Usage: %s [--build|--test|--check|--run|--check-full-access|--run-full-access]\n' "$0" >&2; exit 2;; esac
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 store="$HOME/Library/Application Support/TabletopSymphony"
 pin=be10a1b79df723d6d7612b5651c8522704dafb2e
@@ -36,6 +36,39 @@ unset OPENAI_API_KEY
 export TABLETOP_PROJECT_TOKEN
 TABLETOP_PROJECT_TOKEN="$(gh auth token --hostname github.com)"
 export TABLETOP_WORKFLOW="$root/WORKFLOW.md"
+export TABLETOP_EXPECTED_SANDBOX=workspace-write
+if [[ "$mode" == --*-full-access ]]; then
+  TABLETOP_EXPECTED_SANDBOX=danger-full-access
+  TABLETOP_WORKFLOW="$(mktemp "$store/.full-access.XXXXXX")"
+  trap 'rm -f -- "$TABLETOP_WORKFLOW"' EXIT
+  python3 - "$root/WORKFLOW.md" "$TABLETOP_WORKFLOW" <<'PYWORKFLOW'
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text()
+original = """  approval_policy: never
+  thread_sandbox: workspace-write
+  turn_sandbox_policy:
+    type: workspaceWrite
+    networkAccess: false"""
+replacement = """  approval_policy: never
+  thread_sandbox: danger-full-access
+  turn_sandbox_policy:
+    type: dangerFullAccess"""
+if source.count(original) != 1:
+    raise SystemExit("The expected sandbox settings changed; refusing full-access launch.")
+source = source.replace(original, replacement)
+source = source.replace(
+    "Keep Codex workspace-write and network-off settings in force.",
+    "This run is explicitly unsandboxed for simulator verification. Do not use external services; use only a fresh, disposable simulator device set, never a personal simulator.",
+)
+Path(sys.argv[2]).write_text(source)
+PYWORKFLOW
+  if [ "$mode" = --run-full-access ]; then
+    printf '%s\n' 'FULL ACCESS: Codex shell commands run as your Mac user with no sandbox or approval prompts.' \
+      'Only queue trusted work. Stop this foreground process after the experiment.' >&2
+  fi
+fi
 # Require write access for both check and run, but do not perform a test mutation.
 gh project view 1 --owner luisaugusto --format json >/dev/null
 scopes=$(gh api --include user | tr -d '\r' | grep -i '^x-oauth-scopes:' || true)
@@ -46,11 +79,24 @@ mix run --no-start -e '
   {:ok, _} = Application.ensure_all_started(:req)
   path = System.fetch_env!("TABLETOP_WORKFLOW")
   :ok = SymphonyElixir.Workflow.set_workflow_file_path(path)
+  {:ok, %{thread_sandbox: thread, approval_policy: "never", turn_sandbox_policy: %{"type" => turn} = policy}} =
+    SymphonyElixir.Config.codex_runtime_settings()
+  case {System.fetch_env!("TABLETOP_EXPECTED_SANDBOX"), thread, turn, Map.get(policy, "networkAccess")} do
+    {"workspace-write", "workspace-write", "workspaceWrite", false} -> :ok
+    {"danger-full-access", "danger-full-access", "dangerFullAccess", nil} -> :ok
+    _ -> IO.puts(:stderr, "Unexpected Codex sandbox policy; refusing to start."); System.halt(1)
+  end
+  IO.puts("Codex sandbox: #{thread}")
   case SymphonyElixir.GitHubProjects.Adapter.check() do
     {:ok, issues} -> IO.puts("Project verified; eligible Ready items: #{length(issues)}")
     {:error, reason} -> IO.puts(:stderr, inspect(reason)); System.halt(1)
   end'
-if [ "$mode" = --check ]; then exit 0; fi
+if [[ "$mode" == --check || "$mode" == --check-full-access ]]; then exit 0; fi
 # Set foreground operation only; no launch agent or persistent service.
-exec ./bin/symphony --i-understand-that-this-will-be-running-without-the-usual-guardrails \
-  --logs-root "$store/logs" "$root/WORKFLOW.md"
+if [ "$mode" = --run-full-access ]; then
+  ./bin/symphony --i-understand-that-this-will-be-running-without-the-usual-guardrails \
+    --logs-root "$store/logs" "$TABLETOP_WORKFLOW"
+else
+  exec ./bin/symphony --i-understand-that-this-will-be-running-without-the-usual-guardrails \
+    --logs-root "$store/logs" "$TABLETOP_WORKFLOW"
+fi

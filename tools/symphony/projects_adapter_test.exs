@@ -1,0 +1,54 @@
+defmodule SymphonyElixir.GitHubProjects.AdapterTest do
+  use ExUnit.Case, async: true
+  alias SymphonyElixir.GitHubProjects.Adapter
+  alias SymphonyElixir.Tracker.Issue
+
+  @scope %{"owner" => "luisaugusto", "repo" => "luisaugusto/tabletop-ledger"}
+
+  defp record(status \\ "Ready") do
+    %{"id" => "PVTI_A", "isArchived" => false, "fieldValueByName" => %{"name" => status},
+      "content" => %{"number" => 12, "title" => "Repeat session", "body" => nil, "url" => "https://example.invalid/12",
+        "state" => "OPEN", "repository" => %{"nameWithOwner" => @scope["repo"]}, "author" => %{"login" => @scope["owner"]}}}
+  end
+
+  test "uses the board item ID and actual status" do
+    assert %Issue{id: "PVTI_A", identifier: "GH-12", state: "Ready", dispatchable: true} = Adapter.normalize(record(), @scope)
+    assert %Issue{state: "Backlog"} = Adapter.normalize(record("Backlog"), @scope)
+  end
+
+  test "rejects archived, draft, closed, foreign-repo and foreign-authored items" do
+    data = record()
+    assert Adapter.normalize(%{data | "isArchived" => true}, @scope) == nil
+    assert Adapter.normalize(%{data | "content" => %{}}, @scope) == nil
+    assert Adapter.normalize(put_in(data, ["content", "state"], "CLOSED"), @scope) == nil
+    assert Adapter.normalize(put_in(data, ["content", "repository", "nameWithOwner"], "other/repo"), @scope) == nil
+    assert Adapter.normalize(put_in(data, ["content", "author", "login"], "other"), @scope) == nil
+  end
+
+  test "never exposes tracker tokens as worker shell variables" do
+    assert "TABLETOP_PROJECT_TOKEN" in Adapter.secret_environment_names(%{})
+  end
+
+  test "requires a real app commit and regular review marker" do
+    path = Path.join(System.tmp_dir!(), "symphony-test-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(path, "GameJournal"))
+    on_exit(fn -> File.rm_rf!(path) end)
+    cmd = fn args ->
+      assert {out, 0} = System.cmd("git", args, cd: path)
+      String.trim(out)
+    end
+    cmd.(["init", "-q"])
+    File.write!(Path.join(path, "GameJournal/test.swift"), "// before")
+    cmd.(["add", "."])
+    cmd.(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "before"])
+    File.write!(Path.join(path, ".git/symphony-base"), cmd.(["rev-parse", "HEAD"]))
+    File.write!(Path.join(path, "SYMPHONY_REVIEW.md"), "Review")
+    refute Adapter.deliverable?(path)
+    File.write!(Path.join(path, "GameJournal/test.swift"), "// after")
+    cmd.(["add", "GameJournal/test.swift"])
+    cmd.(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "after"])
+    assert Adapter.deliverable?(path)
+    File.rm!(Path.join(path, "SYMPHONY_REVIEW.md"))
+    refute Adapter.deliverable?(path)
+  end
+end

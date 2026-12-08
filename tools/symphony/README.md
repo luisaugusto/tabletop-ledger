@@ -1,0 +1,70 @@
+# Tabletop Ledger factory
+
+This pilot uses the upstream Symphony reference implementation at commit
+`be10a1b79df723d6d7612b5651c8522704dafb2e` for polling, scheduling, workspace
+management, retries, and the Codex App Server protocol. A small extension
+makes GitHub Project v2 #1, not repository-wide open/closed state, the tracker.
+It is a local pilot, not a new claim of full SPEC conformance.
+
+## One-time setup on the Mac
+
+- Prerequisites: Git, GitHub CLI, Python 3, Elixir 1.19+, and Codex signed in
+  with ChatGPT (`codex login status`). The Xcode CLI should point at Xcode.
+- If GitHub CLI is missing Projects write scope, run
+  `gh auth refresh --hostname github.com --scopes project` and approve in your
+  own browser. The runner reads the credential from gh; don't put tokens in
+  WORKFLOW.md, Git, or chat. Consider using a separate restricted credential
+  before making this persistent.
+- In [Project 1](https://github.com/users/luisaugusto/projects/1), ensure the
+  single-select field named **Status** contains **Ready**, **In Progress**,
+  **Review**, and **Blocked**. **Backlog** and **Done** are useful for your manual
+  steps. Do not use a project workflow that automatically moves new issues to
+  Ready: that status is the human approval gate.
+- Run `tools/symphony/run --test` to build the pinned source and exercise the
+  adapter. Run `tools/symphony/run --check` for a read-only live preflight;
+  neither command launches agents or moves a card.
+
+## Pilot
+
+1. Create a real issue authored by you in `luisaugusto/tabletop-ledger`,
+   add it to Project 1, and capture scope, acceptance criteria, and checks.
+   Use synthetic data. Draft cards, PR cards, archived items, issues in
+   other repos, and issues by other authors are ignored.
+2. Run `tools/symphony/run --run` in a foreground terminal. Move just the
+   pilot issue to **Ready**. The runner polls every 30 seconds. It rechecks
+   the item and moves it to **In Progress** before the worker starts.
+3. The worker uses a fresh checkout from main, a local branch, and your
+   existing ChatGPT Codex sign-in. It has no tracker tool and is instructed
+   to leave a local commit and a review note after checks. The host checks
+   for a committed app diff and a review note before moving the card to
+   **Review**. If the turn fails or there is no qualifying handoff, it
+   moves to **Blocked**. This is not independent proof that a simulator
+   test actually ran: review the evidence before merging.
+4. Check the local worktree at
+   `~/Library/Application Support/TabletopSymphony/workspaces/GH-<number>`.
+   Review the note and diff, then publish a PR yourself if satisfied. The
+   runner never pushes, opens, or merges a PR, deploys, or moves a card to
+   Done. Move it to Done yourself after the work lands. Back up useful
+   local work before manual cleanup or closing out the card.
+5. Stop with Ctrl-C. If the process stops mid-run, an In Progress item does
+   not restart by itself. Inspect its checkout first, then move it back to
+   Ready if you want to rerun it. GitHub Projects does not provide a
+   compare-and-swap update here; run only one orchestrator and avoid
+   changing a card during its handoff. The runner rechecks current status
+   before writes and will not deliberately overwrite a changed status.
+
+Examples of first tickets: add a Play Again action that preselects the game
+and players while leaving scores, winners, media, rating and notes blank;
+or add a focused test covering separate session IDs.
+
+## What is not configured
+
+No machine startup job, background daemon, cloud worker, paid API key,
+Notion or Linear integration, or automatic merge. Opening the board does
+not turn the runner on. The GitHub token must carry the Projects scope for
+live board access. The launcher keeps it outside source control and strips
+it from the worker environment. The preview should run only against your
+trusted local repository and tickets.
+
+This project uses upstream preview dependencies. The web dashboard is
+intentionally disabled; do not expose the service or enable a listening port.

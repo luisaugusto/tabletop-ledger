@@ -1,0 +1,56 @@
+#!/bin/bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd -P)"
+mode="${1:---check}"
+case "$mode" in --build|--test|--check|--run) ;; *) printf 'Usage: %s [--build|--test|--check|--run]\n' "$0" >&2; exit 2;; esac
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+store="$HOME/Library/Application Support/TabletopSymphony"
+pin=be10a1b79df723d6d7612b5651c8522704dafb2e
+for tool in git elixir mix python3; do command -v "$tool" >/dev/null || { echo "Missing $tool"; exit 1; }; done
+fingerprint=$(cat "$root/tools/symphony/"{patch_runtime.py,projects_adapter.ex,projects_adapter_test.exs} | shasum -a 256 | cut -c1-16)
+runtime="$store/runtime-$pin-$fingerprint"
+mkdir -p "$store"
+if [ ! -f "$runtime/.tabletop-ready" ]; then
+  stage="$(mktemp -d "$store/.build.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  git -C "$stage" init -q
+  git -C "$stage" fetch -q --depth 1 https://github.com/openai/symphony.git "$pin"
+  git -C "$stage" checkout -q --detach FETCH_HEAD
+  python3 "$root/tools/symphony/patch_runtime.py" "$stage/elixir"
+  (cd "$stage/elixir"; mix local.hex --force; mix local.rebar --force; mix setup; mix build)
+  touch "$stage/.tabletop-ready"
+  test ! -e "$runtime"
+  mv "$stage" "$runtime"
+  trap - EXIT
+fi
+cd "$runtime/elixir"
+if [ "$mode" = --build ]; then exit 0; fi
+if [ "$mode" = --test ]; then
+  mix test test/github_projects_adapter_test.exs
+  exit
+fi
+codex login status 2>&1 | grep -qi 'logged in using chatgpt' || {
+  echo "Run codex login and choose ChatGPT before starting."; exit 1;
+}
+unset OPENAI_API_KEY
+export TABLETOP_PROJECT_TOKEN
+TABLETOP_PROJECT_TOKEN="$(gh auth token --hostname github.com)"
+export TABLETOP_WORKFLOW="$root/WORKFLOW.md"
+# Require write access for both check and run, but do not perform a test mutation.
+gh project view 1 --owner luisaugusto --format json >/dev/null
+scopes=$(gh api --include user | tr -d '\r' | grep -i '^x-oauth-scopes:' || true)
+[[ "$scopes" =~ (^|[[:space:],])project([[:space:],]|$) ]] || {
+  echo "GitHub project scope required: gh auth refresh --hostname github.com --scopes project"; exit 1;
+}
+mix run --no-start -e '
+  {:ok, _} = Application.ensure_all_started(:req)
+  path = System.fetch_env!("TABLETOP_WORKFLOW")
+  :ok = SymphonyElixir.Workflow.set_workflow_file_path(path)
+  case SymphonyElixir.GitHubProjects.Adapter.check() do
+    {:ok, issues} -> IO.puts("Project verified; eligible Ready items: #{length(issues)}")
+    {:error, reason} -> IO.puts(:stderr, inspect(reason)); System.halt(1)
+  end'
+if [ "$mode" = --check ]; then exit 0; fi
+# Set foreground operation only; no launch agent or persistent service.
+exec ./bin/symphony --i-understand-that-this-will-be-running-without-the-usual-guardrails \
+  --logs-root "$store/logs" "$root/WORKFLOW.md"

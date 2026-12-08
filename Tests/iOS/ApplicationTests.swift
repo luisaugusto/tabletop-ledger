@@ -1,0 +1,179 @@
+import XCTest
+import SwiftUI
+@testable import GameJournal
+
+/// Hosted in the app on a newly created, disposable Simulator. All stores use
+/// explicit synthetic URLs; these tests never open the default journal URL.
+@MainActor
+final class ApplicationTests: XCTestCase {
+    private func scratch() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func fixture() throws -> (JournalStore, Player, GameSession) {
+        let store = JournalStore(url: try scratch().appendingPathComponent("synthetic.json"))
+        let alex = Player(name: "Synthetic Alex")
+        let bea = Player(name: "Synthetic Bea")
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { context in
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        }.pngData()
+        let session = GameSession(game: "Synthetic tie", date: Date(timeIntervalSince1970: 1_700_000_000),
+                                  entries: [Entry(playerID: store.me.id, score: "42", isWinner: true),
+                                            Entry(playerID: alex.id, score: "42", isWinner: true),
+                                            Entry(playerID: bea.id)],
+                                  rating: 4, notes: "Synthetic rematch notes", photo: photo)
+        try store.save(session, players: [alex, bea])
+        try store.save(GameSession(game: "Synthetic loss", entries: [Entry(playerID: store.me.id),
+                       Entry(playerID: alex.id, isWinner: true)]), players: [])
+        try store.save(GameSession(game: "Synthetic undecided", entries: [Entry(playerID: store.me.id),
+                       Entry(playerID: alex.id)]), players: [])
+        return (store, alex, session)
+    }
+
+    /// Render the actual SwiftUI hierarchy, including Canvas and lazy children,
+    /// rather than merely constructing a body. Pixel comparisons check that the
+    /// screens respond to meaningful data differences without a fragile golden.
+    private func render<V: View>(_ view: V, settle: TimeInterval = 0.25) throws -> Data {
+        let host = UIHostingController(rootView: view.preferredColorScheme(.light))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 430, height: 1800)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKeyAndVisible()
+        }
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(settle))
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
+        }
+        XCTAssertEqual(image.size, window.bounds.size)
+        return try XCTUnwrap(image.pngData())
+    }
+
+    func testStatisticsAndPersistence() throws {
+        let (store, alex, session) = try fixture()
+        let stats = PlayerStats.calculate(store.me.id, sessions: store.data.sessions)
+        XCTAssertEqual(stats.played, 3)
+        XCTAssertEqual(stats.wins, 1)
+        XCTAssertEqual(stats.decided, 2)
+        XCTAssertEqual(stats.rate, "50%")
+        XCTAssertEqual(PlayerStats.calculate(alex.id, sessions: store.data.sessions).rate, "100%")
+        XCTAssertEqual(PlayerStats.calculate(UUID(), sessions: store.data.sessions).rate, "—")
+        XCTAssertEqual(store.name(alex.id), "Synthetic Alex")
+        XCTAssertEqual(store.name(UUID()), "Unknown player")
+        try store.renameMe("Synthetic Me")
+        XCTAssertEqual(store.me.name, "Synthetic Me")
+        var edited = session
+        edited.photo = nil
+        edited.notes = "Edited synthetic notes"
+        try store.save(edited, players: [alex, alex])
+        XCTAssertEqual(store.data.sessions.count, 3)
+        XCTAssertEqual(store.data.players.count, 3)
+        XCTAssertNil(store.data.sessions[0].photo)
+        let url = try scratch().appendingPathComponent("roundtrip.json")
+        try JSONEncoder().encode(store.data).write(to: url, options: .atomic)
+        let reopened = JournalStore(url: url)
+        XCTAssertNil(reopened.error)
+        XCTAssertEqual(reopened.data.players, store.data.players)
+        XCTAssertEqual(reopened.data.sessions, store.data.sessions)
+    }
+
+    func testCorruptJournalAndFailedWriteArePreserved() throws {
+        let root = try scratch()
+        let url = root.appendingPathComponent("corrupt.json")
+        let bytes = Data("invalid synthetic JSON".utf8)
+        try bytes.write(to: url)
+        let corrupt = JournalStore(url: url)
+        XCTAssertNotNil(corrupt.error)
+        XCTAssertThrowsError(try corrupt.renameMe("Do not save"))
+        XCTAssertThrowsError(try corrupt.save(GameSession(game: "Blocked"), players: []))
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        let failed = JournalStore(url: root.appendingPathComponent("missing/journal.json"))
+        let original = failed.me
+        XCTAssertThrowsError(try failed.renameMe("Do not save"))
+        XCTAssertEqual(failed.me, original)
+        XCTAssertTrue(failed.data.sessions.isEmpty)
+    }
+
+    func testHistoryAndPlayersReflectSavedRecords() throws {
+        let store = JournalStore(url: try scratch().appendingPathComponent("empty.json"))
+        let emptyHistory = try render(HistoryView().environment(store))
+        let emptyPlayers = try render(PlayersView().environment(store))
+        let alex = Player(name: "Synthetic Alex")
+        try store.save(GameSession(game: "Synthetic game", entries: [Entry(playerID: store.me.id),
+                       Entry(playerID: alex.id, isWinner: true)], rating: 3), players: [alex])
+        XCTAssertNotEqual(emptyHistory, try render(HistoryView().environment(store)))
+        XCTAssertNotEqual(emptyPlayers, try render(PlayersView().environment(store)))
+    }
+
+    func testSessionDetailsAndEditorRenderRecordedAndEmptyFields() throws {
+        let (store, _, session) = try fixture()
+        let detail = try render(NavigationStack { SessionDetail(sessionID: session.id) }.environment(store))
+        let missing = try render(NavigationStack { SessionDetail(sessionID: UUID()) }.environment(store))
+        XCTAssertNotEqual(detail, missing)
+        let recorded = try render(NavigationStack {
+            SessionEditor(session: session, players: store.data.players)
+        }.environment(store))
+        let blank = GameSession(entries: [Entry(playerID: store.me.id)])
+        let newEditor = try render(NavigationStack {
+            SessionEditor(session: blank, players: store.data.players)
+        }.environment(store))
+        XCTAssertNotEqual(recorded, newEditor)
+        var unrecorded = session
+        unrecorded.photo = nil
+        unrecorded.notes = ""
+        unrecorded.rating = 0
+        unrecorded.entries = unrecorded.entries.map { var entry = $0; entry.isWinner = false; return entry }
+        try store.save(unrecorded, players: [])
+        XCTAssertNotEqual(detail, try render(NavigationStack {
+            SessionDetail(sessionID: session.id)
+        }.environment(store)))
+    }
+
+    func testPlayerProfileAndHeadToHeadReflectOutcomes() throws {
+        let (store, alex, _) = try fixture()
+        let before = try render(NavigationStack { PlayerDetail(player: alex) }.environment(store))
+        try store.save(GameSession(game: "Synthetic win", entries: [Entry(playerID: store.me.id, isWinner: true),
+                       Entry(playerID: alex.id)]), players: [])
+        XCTAssertNotEqual(before, try render(NavigationStack { PlayerDetail(player: alex) }.environment(store)))
+        let profile = try render(ProfileView().environment(store))
+        try store.renameMe("Synthetic renamed player")
+        XCTAssertNotEqual(profile, try render(ProfileView().environment(store)))
+    }
+
+    func testArtworkRatingsPhotosAndLaunch() throws {
+        let (_, _, session) = try fixture()
+        XCTAssertNotEqual(try render(Stars(rating: 0)), try render(Stars(rating: 5)))
+        XCTAssertNotEqual(try render(PhotoTile(data: nil)), try render(PhotoTile(data: session.photo)))
+        XCTAssertEqual(try render(PhotoTile(data: nil)), try render(PhotoTile(data: Data([0x00]))))
+        XCTAssertNotEqual(try render(ForestHeader(stretch: 0)), try render(ForestHeader(stretch: 160)))
+        let initial = try render(LaunchExperience { Text("Synthetic launch complete") }, settle: 0.01)
+        let finished = try render(LaunchExperience { Text("Synthetic launch complete") }, settle: 1.5)
+        XCTAssertNotEqual(initial, finished)
+    }
+
+    func testCameraCoordinatorDeliversCancellationAndSyntheticImage() {
+        var delivered: [UIImage?] = []
+        let picker = CameraPicker { delivered.append($0) }
+        let coordinator = picker.makeCoordinator()
+        // No camera permission or capture is requested.
+        let controller = UIImagePickerController()
+        coordinator.imagePickerControllerDidCancel(controller)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+        coordinator.imagePickerController(controller, didFinishPickingMediaWithInfo: [.originalImage: image])
+        XCTAssertEqual(delivered.count, 2)
+        XCTAssertNil(delivered[0])
+        XCTAssertTrue(delivered[1] === image)
+    }
+}

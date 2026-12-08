@@ -2,6 +2,7 @@
 DerivedData/
 build/
 .build/
+.symphony-local-ios-*/
 *.xcuserstate
 xcuserdata/
 References/

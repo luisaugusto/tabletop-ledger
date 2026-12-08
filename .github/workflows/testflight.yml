@@ -36,7 +36,7 @@ jobs:
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
       ASC_INTERNAL_GROUP_ID: ${{ vars.ASC_INTERNAL_GROUP_ID }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: refs/heads/main
           fetch-depth: 0
@@ -57,7 +57,7 @@ jobs:
           path: ${{ runner.temp }}/testflight-intent.json
           if-no-files-found: error
           retention-days: 90
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.plan.outputs.upload == 'true' && steps.plan.outputs.reserve != 'true'
         with:
           ref: ${{ steps.plan.outputs.source }}

@@ -100,3 +100,16 @@ trusted local repository and tickets.
 
 This project uses upstream preview dependencies. The web dashboard is
 intentionally disabled; do not expose the service or enable a listening port.
+
+
+### Local commits
+
+After the required checks pass, the sandboxed worker writes a local review
+note. Symphony verifies the changed paths and creates a commit on the
+disposable ticket branch with Git hooks disabled. This does not push or open
+a PR. Failed or incomplete validation must remain Blocked.
+
+On this Mac, the Codex workspace sandbox can compile for the simulator but
+cannot connect to CoreSimulatorService. A simulator build is not a test run.
+Run native tests on a separately isolated macOS runner before reporting an
+executed simulator test or real coverage result.

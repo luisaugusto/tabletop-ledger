@@ -90,7 +90,18 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   end
 
   def finish(%Issue{id: id} = issue, workspace, result) do
-    status = handoff_status(workspace, result)
+    status =
+      case handoff_status(workspace, result) do
+        @blocked when result == :ok ->
+          case commit_handoff(workspace) do
+            :ok -> if deliverable?(workspace), do: @review, else: @blocked
+            :skip -> @blocked
+            {:error, code} ->
+              Logger.warning("Symphony local commit refused issue=#{issue.identifier} reason=#{code}")
+              @blocked
+          end
+        status -> status
+      end
     with :ok <- change(id, @running, status) do
       # Status is already saved. A network failure here must not rerun a
       # worker or retry a comment that GitHub might already have accepted.
@@ -306,6 +317,74 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
     end
   end
   defp datetime(_), do: nil
+
+  # The worker cannot write Git metadata. The host accepts only a bounded
+  # ready-for-commit handoff and runs fixed Git commands, never worker code.
+  @doc false
+  def commit_handoff(workspace) do
+    review = Path.join(workspace, @review_marker)
+    blocked = Path.join(workspace, @blocked_marker)
+
+    with {:ok, %{type: :regular, size: size}} when size in 20..8192 <- File.lstat(review),
+         {:ok, note} <- File.read(review),
+         true <- String.valid?(note) and String.starts_with?(note, "Ready for local commit\n"),
+         {:error, :enoent} <- File.lstat(blocked) do
+      with {:ok, %{type: :directory}} <- File.lstat(Path.join(workspace, ".git")),
+           {branch, 0} <- commit_git(workspace, ["symbolic-ref", "--short", "HEAD"]),
+           true <- Regex.match?(~r/\AGH-[1-9][0-9]*\z/, Path.basename(workspace)),
+           true <- String.trim(branch) == "symphony/" <> Path.basename(workspace),
+           {paths, 0} <- commit_git(workspace, ["diff", "--no-renames", "--name-only", "-z", "HEAD"]),
+           {"", 0} <- commit_git(workspace, ["diff", "--cached", "--name-only", "-z"]),
+           {untracked, 0} <- commit_git(workspace, ["ls-files", "--others", "--exclude-standard", "-z"]),
+           changed = Enum.uniq(String.split(paths <> untracked, <<0>>, trim: true)),
+           true <- changed != [] and length(changed) <= 200,
+           true <- Enum.all?(changed, &committable_path?(workspace, &1)),
+           {_, 0} <- commit_git(workspace, ["add", "-A", "--" | changed]),
+           {staged, 0} <- commit_git(workspace, ["diff", "--cached", "--no-renames", "--name-only", "-z"]),
+           true <- Enum.sort(String.split(staged, <<0>>, trim: true)) == Enum.sort(changed),
+           {_, 0} <- commit_git(workspace, ["commit", "--no-gpg-sign", "-m", "Symphony " <> Path.basename(workspace)]) do
+        :ok
+      else
+        _ -> {:error, :git_or_path_check_failed}
+      end
+    else
+      _ -> :skip
+    end
+  end
+
+  defp committable_path?(workspace, path) do
+    parts = String.split(path, "/")
+    allowed_deliverable_path?(path) and
+      Enum.all?(parts, &Regex.match?(~r/\A[A-Za-z0-9_][A-Za-z0-9_. -]*\z/, &1) or &1 == ".github") and
+      safe_path_parts?(workspace, parts)
+  end
+
+  defp safe_path_parts?(parent, [name]) do
+    case File.lstat(Path.join(parent, name)) do
+      {:ok, %{type: :regular, size: size, links: 1}} -> size <= 5_000_000
+      {:error, :enoent} -> true
+      _ -> false
+    end
+  end
+
+  defp safe_path_parts?(parent, [name | rest]) do
+    path = Path.join(parent, name)
+    case File.lstat(path) do
+      {:ok, %{type: :directory}} -> safe_path_parts?(path, rest)
+      {:error, :enoent} -> true
+      _ -> false
+    end
+  end
+
+  defp commit_git(workspace, args) do
+    System.cmd("/usr/bin/git",
+      ["--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "user.name=Tabletop Symphony", "-c", "user.email=symphony@users.noreply.github.com" | args],
+      cd: workspace,
+      env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"},
+            {"GIT_ATTR_NOSYSTEM", "1"}, {"GIT_DIR", nil}, {"GIT_WORK_TREE", nil}, {"GIT_INDEX_FILE", nil}],
+      stderr_to_stdout: true)
+  end
 
   @doc false
   def deliverable?(workspace) do

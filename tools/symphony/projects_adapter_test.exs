@@ -129,4 +129,49 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     refute Adapter.allowed_deliverable_path?("tools/symphony/run")
   end
 
+  test "host commits a successful sandbox handoff, without executing hooks" do
+    root = Path.join(System.tmp_dir!(), "symphony-test-#{System.unique_integer([:positive])}")
+    path = Path.join(root, "GH-42")
+    File.mkdir_p!(Path.join(path, "Tests"))
+    on_exit(fn -> File.rm_rf!(root) end)
+    git = fn args ->
+      assert {out, 0} = System.cmd("/usr/bin/git", args, cd: path)
+      String.trim(out)
+    end
+    git.(["init", "-q", "-b", "symphony/GH-42"])
+    File.write!(Path.join(path, "Tests/Test.swift"), "// original")
+    git.(["add", "."])
+    git.(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "before"])
+    base = git.(["rev-parse", "HEAD"])
+    File.write!(Path.join(path, ".git/symphony-base"), base)
+    File.write!(Path.join(path, ".git/info/exclude"), "SYMPHONY_*.md\n")
+    File.write!(Path.join(path, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n")
+    File.chmod!(Path.join(path, ".git/hooks/pre-commit"), 0o755)
+    File.write!(Path.join(path, "Tests/Test.swift"), "// updated")
+    File.write!(Path.join(path, "Tests/New.swift"), "// new")
+    assert :skip = Adapter.commit_handoff(path)
+
+    marker = Path.join(path, "SYMPHONY_REVIEW.md")
+    File.write!(marker, "Ready for local commit\nTests: passed")
+    blocked = Path.join(path, "SYMPHONY_BLOCKED.md")
+    File.write!(blocked, "Kind: tests")
+    assert :skip = Adapter.commit_handoff(path)
+    File.rm!(blocked)
+
+    File.write!(Path.join(path, "WORKFLOW.md"), "Out of scope")
+    assert {:error, :git_or_path_check_failed} = Adapter.commit_handoff(path)
+    assert git.(["rev-parse", "HEAD"]) == base
+    File.rm!(Path.join(path, "WORKFLOW.md"))
+
+    link = Path.join(path, "Tests/link")
+    File.ln_s!(Path.join(root, "outside"), link)
+    assert {:error, :git_or_path_check_failed} = Adapter.commit_handoff(path)
+    File.rm!(link)
+
+    assert :ok = Adapter.commit_handoff(path)
+    assert git.(["log", "-1", "--format=%s"]) == "Symphony GH-42"
+    assert git.(["diff", "--name-only", base, "HEAD"]) == "Tests/New.swift\nTests/Test.swift"
+    assert Adapter.deliverable?(path)
+  end
+
 end

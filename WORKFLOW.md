@@ -21,7 +21,7 @@ hooks:
     printf '\nSYMPHONY_REVIEW.md\nSYMPHONY_INPUT.md\nSYMPHONY_BLOCKED.md\n.derived-data/\n.symphony-local-ios-*/\n' >> .git/info/exclude
   timeout_ms: 90000
 agent:
-  max_concurrent_agents: 1
+  max_concurrent_agents: 5
   max_turns: 1
 codex:
   command: codex -c 'shell_environment_policy.inherit="core"' app-server

@@ -10,7 +10,40 @@ struct Entry: Identifiable, Codable, Hashable {
     var playerID: UUID
     var score: String = ""
     var isWinner = false
+    var subtotals: [UUID: String] = [:]
+
+    func subtotal(for categoryID: UUID) -> ScoreSubtotal {
+        ScoreSubtotal(subtotals[categoryID, default: ""])
+    }
 }
+
+enum ScoreFormat: String, Codable {
+    case single
+    case breakdown
+}
+
+struct ScoreCategory: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+}
+
+enum ScoreSubtotal: Equatable {
+    case blank
+    case points(Int)
+    case invalid
+
+    init(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            self = .blank
+        } else if let points = Int(trimmed.replacingOccurrences(of: "−", with: "-")) {
+            self = .points(points)
+        } else {
+            self = .invalid
+        }
+    }
+}
+
 struct GameSession: Identifiable, Codable, Hashable {
     var id = UUID()
     var game: String = ""
@@ -19,7 +52,70 @@ struct GameSession: Identifiable, Codable, Hashable {
     var rating = 0
     var notes = ""
     var photo: Data? = nil
+    var scoreFormat: ScoreFormat = .single
+    var scoreCategories: [ScoreCategory] = []
+
+    func breakdownTotal(for entry: Entry) -> Decimal? {
+        var total = Decimal.zero
+        var hasSubtotal = false
+        for category in scoreCategories {
+            switch entry.subtotal(for: category.id) {
+            case .blank:
+                continue
+            case .points(let points):
+                total += Decimal(points)
+                hasSubtotal = true
+            case .invalid:
+                return nil
+            }
+        }
+        return hasSubtotal ? total : nil
+    }
+
+    func finalScore(for entry: Entry) -> String? {
+        switch scoreFormat {
+        case .single:
+            return entry.score.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : entry.score
+        case .breakdown:
+            return breakdownTotal(for: entry)?.formatted()
+        }
+    }
+
+    mutating func removeScoreCategory(_ id: UUID) {
+        scoreCategories.removeAll { $0.id == id }
+        for index in entries.indices {
+            entries[index].subtotals.removeValue(forKey: id)
+        }
+    }
 }
+
+// Journals written before score breakdowns omit the new keys.
+extension Entry {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        playerID = try container.decode(UUID.self, forKey: .playerID)
+        score = try container.decode(String.self, forKey: .score)
+        isWinner = try container.decode(Bool.self, forKey: .isWinner)
+        subtotals = try container.decodeIfPresent([UUID: String].self, forKey: .subtotals) ?? [:]
+    }
+}
+
+extension GameSession {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        game = try container.decode(String.self, forKey: .game)
+        date = try container.decode(Date.self, forKey: .date)
+        entries = try container.decode([Entry].self, forKey: .entries)
+        rating = try container.decode(Int.self, forKey: .rating)
+        notes = try container.decode(String.self, forKey: .notes)
+        photo = try container.decodeIfPresent(Data.self, forKey: .photo)
+        scoreFormat = try container.decodeIfPresent(ScoreFormat.self, forKey: .scoreFormat) ?? .single
+        scoreCategories = try container.decodeIfPresent([ScoreCategory].self, forKey: .scoreCategories) ?? []
+    }
+}
+
 struct JournalData: Codable {
     var players: [Player] = [Player(name: "Me", isMe: true)]
     var sessions: [GameSession] = []

@@ -21,3 +21,37 @@ let disk = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url
 assert(disk.sessions[0].photo == withPhoto.photo)
 try FileManager.default.removeItem(at: url)
 print("PASS: photo byte persistence, atomic disk read/write, multiple winners, loss, no-result exclusion, empty denominator, JSON round-trip")
+
+let buildings = ScoreCategory(name: "Buildings")
+let milestones = ScoreCategory(name: "Milestones")
+let penalties = ScoreCategory(name: "Penalties")
+var breakdown = GameSession(
+    entries: [Entry(playerID: me.id, score: "2nd", isWinner: true)],
+    scoreFormat: .breakdown,
+    scoreCategories: [buildings, milestones, penalties]
+)
+assert(breakdown.finalScore(for: breakdown.entries[0]) == nil, "Every subtotal is blank")
+breakdown.entries[0].subtotals[buildings.id] = "0"
+assert(breakdown.breakdownTotal(for: breakdown.entries[0]) == 0, "Explicit zero is a score")
+breakdown.entries[0].subtotals = [buildings.id: "4", penalties.id: "−4"]
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "0", "Entered subtotals sum to zero")
+breakdown.entries[0].subtotals = [buildings.id: " 36 ", milestones.id: "+0", penalties.id: "-4"]
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "32", "Signed subtotals add up")
+for invalid in ["-", "1.5", "text", "\(Int.max)0"] {
+    breakdown.entries[0].subtotals[penalties.id] = invalid
+    assert(breakdown.entries[0].subtotal(for: penalties.id) == .invalid)
+    assert(breakdown.finalScore(for: breakdown.entries[0]) == nil, "Invalid subtotal masks the total")
+}
+breakdown.entries[0].subtotals = [buildings.id: String(Int.max), milestones.id: "1", penalties.id: "-1"]
+assert(breakdown.breakdownTotal(for: breakdown.entries[0]) == Decimal(Int.max), "Totals avoid intermediate overflow")
+breakdown.entries[0].subtotals = [buildings.id: "36", milestones.id: "0", penalties.id: "-4"]
+breakdown.scoreFormat = .single
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "2nd", "Single scores keep their original text")
+breakdown.scoreFormat = .breakdown
+breakdown.scoreCategories[0].name = "Structures"
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "32", "Renaming keeps the subtotal")
+breakdown.removeScoreCategory(penalties.id)
+assert(breakdown.entries[0].subtotals[penalties.id] == nil)
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "36", "Removal recomputes the total")
+assert(breakdown.entries[0].isWinner, "Score changes keep the selected winner")
+print("PASS: score parsing, blank and zero totals, signed sums, overflow, format switching, category rename and removal")

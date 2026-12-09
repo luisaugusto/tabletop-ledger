@@ -1,7 +1,27 @@
 import SwiftUI
 
 @main struct GameJournalApp: App {
-    @State private var store = JournalStore()
+    @State private var store: JournalStore
+
+    init() {
+        #if DEBUG && targetEnvironment(simulator)
+        let environment = ProcessInfo.processInfo.environment
+        if let testID = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)) {
+            let url = URL.temporaryDirectory.appending(path: "ledger-ui-test-\(testID).json")
+            if let seed = environment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"], !FileManager.default.fileExists(atPath: url.path) {
+                try? Data(seed.utf8).write(to: url, options: .atomic)
+            }
+            _store = State(initialValue: JournalStore(url: url))
+            return
+        }
+        if environment["XCTestConfigurationFilePath"] != nil {
+            _store = State(initialValue: JournalStore(url: URL.temporaryDirectory.appending(path: "ledger-hosted-\(UUID()).json")))
+            return
+        }
+        #endif
+        _store = State(initialValue: JournalStore())
+    }
+
     var body: some Scene {
         WindowGroup {
             LaunchExperience {
@@ -112,6 +132,7 @@ struct SessionDetail: View {
                         VStack(alignment: .leading, spacing: 14) {
                             Text("Players & scores").font(.headline)
                             ForEach(session.entries) { entry in
+                                let finalScore = session.finalScore(for: entry)
                                 HStack(spacing: 12) {
                                     Image(systemName: entry.isWinner ? "trophy.fill" : "person.crop.circle")
                                         .foregroundStyle(entry.isWinner ? Theme.gold : Theme.forest.opacity(0.6))
@@ -121,9 +142,9 @@ struct SessionDetail: View {
                                         if entry.isWinner { Text("Winner").font(.caption).foregroundStyle(Theme.gold) }
                                     }
                                     Spacer()
-                                    Text(entry.score.isEmpty ? "No score" : entry.score)
-                                        .font(entry.score.isEmpty ? .caption : .title3.weight(.semibold))
-                                        .foregroundStyle(entry.score.isEmpty ? .secondary : Theme.ink)
+                                    Text(finalScore ?? String(localized: "No score"))
+                                        .font(finalScore == nil ? .caption : .title3.weight(.semibold))
+                                        .foregroundStyle(finalScore == nil ? .secondary : Theme.ink)
                                 }
                                 if entry.id != session.entries.last?.id { Divider() }
                             }

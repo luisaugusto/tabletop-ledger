@@ -61,13 +61,14 @@ failure to report missing coverage; it cannot turn a failed test job green.
 
 ## What is measured
 
-The shared scheme instruments the **GameJournal application target**. The iOS
-XCTest suite runs production persistence/statistics code and renders the actual
-SwiftUI history, player list, session details, editor, profiles, launch, and
-artwork with synthetic fixtures. Image comparisons check that changing records
-changes the rendered screens. These are hosted rendering tests, not UI automation
-of taps, keyboard, camera, or Photos. Existing `Tests/main.swift` and
-`Tests/StoreTests.swift` also run as separate Foundation regression executables.
+The shared scheme instruments the **GameJournal application target**. Hosted
+XCTest exercises persistence and statistics and renders the SwiftUI screens with
+synthetic fixtures. Image comparisons check that changing records changes the
+rendered screens. `ScoringUITests` also drives taps and keyboard input in the
+session editor, then relaunches the app against the same isolated synthetic
+journal to verify saved scores. These tests leave camera capture and the photo
+library untouched. `Tests/main.swift` and `Tests/StoreTests.swift` run as
+separate Foundation regression executables.
 
 `xccov view --report --json` exports the result bundle. The gate inventories
 **every `GameJournal/**/*.swift` file**, including newly added files. Every one

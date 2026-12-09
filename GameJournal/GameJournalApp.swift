@@ -1,18 +1,46 @@
 import SwiftUI
 
 @main struct GameJournalApp: App {
-    @State private var store = JournalStore()
+    @State private var store = GameJournalApp.makeStore()
     var body: some Scene {
         WindowGroup {
-            LaunchExperience {
-            TabView {
-                HistoryView().tabItem { Label("History", systemImage: "calendar") }
-                PlayersView().tabItem { Label("Players", systemImage: "person.2") }
-                ProfileView().tabItem { Label("Me", systemImage: "person.crop.circle") }
+            let journal = LaunchExperience {
+                TabView {
+                    HistoryView().tabItem { Label("History", systemImage: "calendar") }
+                    PlayersView().tabItem { Label("Players", systemImage: "person.2") }
+                    ProfileView().tabItem { Label("Me", systemImage: "person.crop.circle") }
+                }
             }
-            }.environment(store).tint(Theme.forest).preferredColorScheme(.light)
-                .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
+            .environment(store).tint(Theme.forest).preferredColorScheme(.light)
+            .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
+
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--test-accessibility-text-size") {
+                journal.dynamicTypeSize(.accessibility5)
+            } else {
+                journal
+            }
+            #else
+            journal
+            #endif
         }
+    }
+
+    private static func makeStore() -> JournalStore {
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_JOURNAL"] {
+            let store = JournalStore(url: URL.temporaryDirectory.appending(path: "test-\(UUID()).json"))
+            if fixture != "empty" {
+                do {
+                    store.data = try JSONDecoder().decode(JournalData.self, from: Data(fixture.utf8))
+                } catch {
+                    store.error = "The test journal could not be opened."
+                }
+            }
+            return store
+        }
+        #endif
+        return JournalStore()
     }
 }
 struct HistoryView: View {
@@ -55,22 +83,70 @@ struct HistoryView: View {
 }
 struct StatsCard: View {
     @Environment(JournalStore.self) var store
+    @Environment(\.dynamicTypeSize) private var textSize
     var player: Player
+    var linksToGames = false
+
     var body: some View {
         let stats = PlayerStats.calculate(player.id, sessions: store.data.sessions)
+        let friends = Set(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }
+            .flatMap { $0.entries.map(\.playerID) }).subtracting([player.id]).count
+        let playedWith = metric("person.2", "\(friends)", "Played with")
+        let winRate = metric("trophy", stats.rate, "Win rate")
+
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading) { Text(player.isMe ? "Your stats" : "\(player.name)’s stats").font(.headline); Text("All time").font(.caption).opacity(0.8) }
-            HStack(spacing: 0) {
-                metric("dice.fill", "\(stats.played)", "Games played")
-                Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
-                metric("person.2", "\(Set(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.flatMap { $0.entries.map(\.playerID) }).subtracting([player.id]).count)", "Played with")
-                Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
-                metric("trophy", stats.rate, "Win rate")
+            if linksToGames {
+                let layout = textSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 12))
+                    : AnyLayout(HStackLayout(spacing: 4))
+                layout {
+                    let shape = RoundedRectangle(cornerRadius: 12)
+                    NavigationLink(value: ProfileRoute.gamesPlayed) {
+                        metric("dice.fill", "\(stats.played)", "Games played", showsChevron: true)
+                            .background(.white.opacity(0.12), in: shape)
+                            .overlay(shape.strokeBorder(Theme.cream.opacity(0.32)))
+                            .contentShape(shape)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Games played")
+                    .accessibilityValue("\(stats.played)")
+                    .accessibilityIdentifier("profile.games-played")
+                    playedWith
+                    winRate
+                }
+            } else {
+                HStack(spacing: 0) {
+                    metric("dice.fill", "\(stats.played)", "Games played")
+                    Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
+                    playedWith
+                    Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
+                    winRate
+                }
             }
         }.padding(20).foregroundStyle(Theme.cream).background(LinearGradient(colors: [Theme.forest, Theme.forest.opacity(0.9)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 22))
     }
-    func metric(_ icon: String, _ value: String, _ label: String) -> some View {
-        VStack(spacing: 7) { Image(systemName: icon).font(.title2).foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53)); Text(value).font(.title2.bold()); Text(label).font(.caption).lineLimit(1).minimumScaleFactor(0.8) }.frame(maxWidth: .infinity).multilineTextAlignment(.center)
+
+    private func metric(_ icon: String, _ value: String, _ label: String, showsChevron: Bool = false) -> some View {
+        VStack(spacing: linksToGames ? 5 : 7) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.title2)
+                    .foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53))
+                if showsChevron {
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                }
+            }
+            .accessibilityHidden(true)
+            Text(value).font(.title2.bold()).monospacedDigit()
+            Text(label)
+                .font(.caption)
+                .lineLimit(linksToGames && textSize.isAccessibilitySize ? nil : 1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
+        .padding(.vertical, linksToGames ? 8 : 0)
     }
 }
 struct SessionCard: View {
@@ -172,11 +248,12 @@ struct PlayersView: View {
 struct PlayerDetail: View {
     @Environment(JournalStore.self) var store
     var player: Player
+    var linksToGames = false
     @State private var editing: GameSession?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                StatsCard(player: player)
+                StatsCard(player: player, linksToGames: linksToGames)
                 Text("Win rates include sessions with a recorded winner. Ties and team wins count as wins for each selected winner.").font(.caption).foregroundStyle(.secondary)
                 if !player.isMe {
                     let shared = store.data.sessions.filter { s in s.entries.contains { $0.playerID == player.id } && s.entries.contains { $0.playerID == store.me.id } }
@@ -200,9 +277,23 @@ struct ProfileView: View {
     @State private var error: String?
     var body: some View {
         NavigationStack {
-            PlayerDetail(player: store.me).toolbar { Button("Edit name") { name = store.me.name; renaming = true } }
+            PlayerDetail(player: store.me, linksToGames: true)
+                .navigationDestination(for: ProfileRoute.self) { route in
+                    switch route {
+                    case .gamesPlayed: GamesPlayedView()
+                    case .game(let key): GameHistoryView(gameKey: key)
+                    case .session(let id): SessionDetail(sessionID: id)
+                    }
+                }
+                .toolbar { Button("Edit name") { name = store.me.name; renaming = true } }
                 .alert("Your name", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Save") { let clean = name.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty { do { try store.renameMe(clean) } catch { self.error = error.localizedDescription } } } }
                 .alert("Couldn’t save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         }
     }
+}
+
+enum ProfileRoute: Hashable {
+    case gamesPlayed
+    case game(String)
+    case session(UUID)
 }

@@ -16,6 +16,7 @@ OVERLAYS = {
     "pr_repair.ex": "lib/symphony_elixir/github_projects/pr_repair.ex",
     "pr_repair_smoke.ex": "lib/symphony_elixir/github_projects/pr_repair_smoke.ex",
     "pr_repair_codex.py": "priv/pr_repair_codex.py",
+    "pr_repair_ci.py": "priv/pr_repair_ci.py",
     "pr_repair_scheme.py": "priv/pr_repair_scheme.py",
     "local-simulator-test": "priv/local-simulator-test",
 }

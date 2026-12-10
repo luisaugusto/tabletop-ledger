@@ -489,8 +489,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
   test "old stop receipts cannot suppress retries after the workspace fix" do
     stop = [@head, @previous, ["finding"]]
     refute PRRepair.stop_record?(%{"stopped" => stop}, "stopped", stop)
-    assert PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 2}, "stopped", stop)
-    refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 2}, "stopped", [@previous, @head, []])
+    refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 2}, "stopped", stop)
+    assert PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 3}, "stopped", stop)
+    refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 3}, "stopped", [@previous, @head, []])
   end
 
   test "shared scheme permits an ordinary test target but refuses execution and external references" do

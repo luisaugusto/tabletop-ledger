@@ -229,4 +229,15 @@ configuration, requires actual passing XCTest results, then rechecks the PR head
 and board status before pushing. The helper runs as your Mac user and the candidate's
 tests execute on a dedicated or temporary iPhone Simulator, so use this mode
 only for your trusted repository. It neither signs a release nor merges a PR.
+Host PR repairs wait for one shared Simulator verification slot. Coding and
+other non-Simulator work remain parallel. The 15-minute Xcode deadline starts
+only after getting the slot. Other callers of the Simulator helper keep their
+existing nonblocking fallback behavior.
+
+Failed Xcode and XCTest runs keep their last 128 KiB of output and, when it
+fits, a self-contained XCTest result bundle (up to 32 MiB) under
+`~/Library/Application Support/TabletopSymphony/repair-test-failures/`. Only the
+five most recent failure folders are kept. GitHub receives a fixed failure
+category, never the local output or result bundle.
+
 `--run` does not enable host Simulator verification.

@@ -3,11 +3,20 @@
 import argparse
 import fcntl
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import signal
+import stat
 import subprocess
 import tempfile
 import uuid
+
+REPAIR_TIMEOUT = 900
+MAX_FAILURES = 5
+MAX_LOG_BYTES = 128 * 1024
+MAX_RESULT_BYTES = 32 * 1024 * 1024
 
 HOME = Path.home() / "Library/Application Support/TabletopSymphony"
 DEVICE_NAME = "Tabletop Ledger Test iPhone"
@@ -87,6 +96,83 @@ def target_device(devices, identifier):
     return runtime, device
 
 
+def lock_simulator(lock, *, wait):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        if wait:
+            raise
+        return False
+
+
+def result_fits(result):
+    """Only retain bounded, self-contained result bundles."""
+    if result.is_symlink() or not result.is_dir():
+        return False
+    total = 0
+    for entries, path in enumerate(result.rglob("*"), 1):
+        if entries > 5000:
+            return False
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return False
+        total += info.st_size
+        if total > MAX_RESULT_BYTES:
+            return False
+    return True
+
+
+def retain_failure(home, log, result, stage):
+    failures = home / "repair-test-failures"
+    failures.mkdir(mode=0o700, exist_ok=True)
+    if failures.is_symlink() or failures.stat().st_uid != os.getuid() or failures.stat().st_mode & 0o077:
+        raise OSError("Failure directory is not private")
+    report = Path(tempfile.mkdtemp(prefix="failure-", dir=failures))
+    with (report / "summary.txt").open("w") as summary:
+        summary.write(stage + "\n")
+    if not log.is_symlink() and log.is_file():
+        with log.open("rb") as stream:
+            stream.seek(max(log.stat().st_size - MAX_LOG_BYTES, 0))
+            (report / "xcodebuild.log").write_bytes(stream.read(MAX_LOG_BYTES))
+    if result_fits(result):
+        shutil.copytree(result, report / "TestResults.xcresult", symlinks=True)
+    entries = sorted(
+        (entry for entry in failures.iterdir()
+         if entry.name.startswith("failure-") and not entry.is_symlink() and entry.is_dir()),
+        key=lambda entry: entry.stat().st_mtime_ns, reverse=True,
+    )
+    for old in entries[MAX_FAILURES:]:
+        shutil.rmtree(old)
+
+
+def run_repair_xcode(command, log):
+    # Timeout applies only to the Xcode child, not time spent waiting for the lock.
+    with log.open("wb") as output, subprocess.Popen(
+        command, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+    ) as process:
+        try:
+            return process.wait(timeout=REPAIR_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            # Do not leave Xcode's descendants competing with the next job.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+
+
+def xctest_summary(result):
+    summary = json.loads(subprocess.check_output(
+        ["/usr/bin/xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)],
+        stderr=subprocess.DEVNULL, timeout=60,
+    ))
+    return summary if isinstance(summary, dict) else {}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="verify destination without running tests")
@@ -114,14 +200,24 @@ def main():
         parser.exit(2, "No dedicated simulator configured. No device was used.\n")
 
     with (HOME / "local-simulator.lock").open("a") as lock:
-        locked = True
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            locked = False
+        locked = lock_simulator(lock, wait=opts.repair and not opts.check)
+
+        def repair_failure(code, stage, log=None, result=None):
+            if log is not None and result is not None:
+                try:
+                    retain_failure(HOME, log, result, stage)
+                    stage += " Private diagnostics saved on the Mac."
+                except OSError:
+                    stage += " Could not save private diagnostics on the Mac."
+            parser.exit(code, stage + "\n")
 
         simctl = ["/usr/bin/xcrun", "simctl"]
-        status = json.loads(subprocess.check_output(simctl + ["list", "devices", "-j"]))
+        try:
+            status = json.loads(subprocess.check_output(simctl + ["list", "devices", "-j"], timeout=60 if opts.repair else None))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if opts.repair:
+                repair_failure(3, "CoreSimulator device discovery failed.")
+            raise
         target = target_device(status, identifier)
         if target is None:
             parser.exit(3, "Dedicated simulator missing, unavailable, or renamed. No device was used.\n")
@@ -133,10 +229,15 @@ def main():
 
         if temporary:
             name = f"Tabletop Symphony Temporary {uuid.uuid4()}"
-            raw_device = subprocess.check_output(
-                simctl + ["create", name, device["deviceTypeIdentifier"], runtime], text=True
-            ).strip()
-            created = str(uuid.UUID(raw_device)).upper()
+            try:
+                raw_device = subprocess.check_output(
+                    simctl + ["create", name, device["deviceTypeIdentifier"], runtime], text=True, timeout=60 if opts.repair else None,
+                ).strip()
+                created = str(uuid.UUID(raw_device)).upper()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                if opts.repair:
+                    repair_failure(3, "CoreSimulator could not create a temporary iPhone.")
+                raise
             if created == identifier:
                 raise RuntimeError("Simulator unexpectedly returned the dedicated device ID; refusing to use it.")
             identifier = created
@@ -154,22 +255,38 @@ def main():
 
             out = Path(tempfile.mkdtemp(prefix=".symphony-local-ios-", dir=workspace))
             result = out / "TestResults.xcresult"
-            subprocess.run(xcode + [
+            command = xcode + [
                 "-configuration", "Debug", "-derivedDataPath", str(out / "DerivedData"),
                 "-clonedSourcePackagesDirPath", str(out / "SourcePackages"),
                 "-disableAutomaticPackageResolution", "-parallel-testing-enabled", "NO",
                 "-enableCodeCoverage", "YES", "-resultBundlePath", str(result),
                 "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-", "test",
-            ], check=True, timeout=900 if opts.repair else None)
+            ]
             if opts.repair:
-                summary = json.loads(subprocess.check_output(
-                    ["/usr/bin/xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)]
-                ))
-                passed = summary.get("passedTests", 0)
-                failed = summary.get("failedTests", 1)
+                log = out / "xcodebuild.log"
+                try:
+                    code = run_repair_xcode(command, log)
+                except subprocess.TimeoutExpired:
+                    repair_failure(6, "Xcode exceeded the 15-minute build/test limit.", log, result)
+                except OSError:
+                    repair_failure(7, "Xcode could not start.", log, result)
+                try:
+                    summary = xctest_summary(result)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    summary = {}
+                failed = summary.get("failedTests")
+                passed = summary.get("passedTests")
+                if isinstance(failed, int) and failed > 0:
+                    repair_failure(8, "XCTest reported one or more failed tests.", log, result)
+                if code != 0:
+                    repair_failure(7, "Xcode exited before recording a successful test run.", log, result)
                 if not isinstance(passed, int) or passed < 1 or failed != 0:
-                    parser.exit(5, "Local repair verification did not record successful XCTest results.\n")
+                    repair_failure(5, "Xcode did not record a nonempty passing XCTest result.", log, result)
+                # Coverage reporting is not a publication gate for repairs.
+                # Never misclassify a passing XCTest as a failed build if xccov fails.
                 print(f"Verified local XCTest: {passed} passed.", flush=True)
+                return
+            subprocess.run(command, check=True)
             with (out / "coverage.json").open("w") as coverage:
                 subprocess.run(["/usr/bin/xcrun", "xccov", "view", "--report", "--json", str(result)],
                                stdout=coverage, check=True)

@@ -412,7 +412,13 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       0 ->
         if Regex.match?(~r/Verified local XCTest: [1-9][0-9]* passed\./, output),
           do: :ok, else: {:error, :local_verification_failed}
+      2 -> {:error, :simulator_setup_failed}
+      3 -> {:error, :simulator_setup_failed}
       4 -> {:error, :unsafe_local_verification}
+      5 -> {:error, :invalid_xctest_result}
+      6 -> {:error, :xcode_timeout}
+      7 -> {:error, :xcode_failed}
+      8 -> {:error, :xctest_failed}
       _ -> {:error, :local_verification_failed}
     end
   end
@@ -607,6 +613,11 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
         :protected_conflict -> {"Human Input Required", "A merge conflict touches a file outside the automated app/test scope. Resolve it manually or confirm the intended change."}
         :tests -> {"Blocked", "Local verification did not pass. Review the conflict and required tests before retrying."}
         :unsafe_local_verification -> {"Human Input Required", "The candidate could not be safely exported for host Xcode verification, or uses protected project settings."}
+        :simulator_setup_failed -> {"Blocked", "The host could not prepare the Simulator. Check the dedicated test iPhone and installed Xcode runtime."}
+        :invalid_xctest_result -> {"Blocked", "Xcode did not produce a nonempty passing XCTest result. Check private repair diagnostics on the Mac."}
+        :xcode_timeout -> {"Blocked", "Host Xcode exceeded its 15-minute build/test limit. Check private repair diagnostics on the Mac."}
+        :xcode_failed -> {"Blocked", "Host Xcode exited before a successful XCTest result. Check private repair diagnostics on the Mac."}
+        :xctest_failed -> {"Blocked", "Simulator XCTest recorded one or more failed tests. Check private repair diagnostics on the Mac."}
         :local_verification_failed -> {"Blocked", "The host Xcode build or Simulator XCTest did not pass. Nothing was pushed."}
         :no_verified_patch -> {"Human Input Required", "No verified changes could be safely published. Clarify which current findings need a code change."}
         _ -> {"Blocked", "The repair was not published (#{failure_label(reason)}). Check the linked PR and Symphony run before retrying."}

@@ -1,6 +1,5 @@
 defmodule SymphonyElixir.GitHubProjects.PRRepairSmoke do
   @moduledoc false
-  require Logger
   alias SymphonyElixir.{Codex.AppServer, GitHubProjects.PRRepair, Workflow}
 
   def run(workflow) do

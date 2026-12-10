@@ -9,6 +9,11 @@ tracker:
   terminal_states: ["Done", "Canceled"]
 polling:
   interval_ms: 30000
+server:
+  host: "127.0.0.1"
+  port: 4000
+observability:
+  dashboard_enabled: true
 workspace:
   root: ~/Library/Application Support/TabletopSymphony/workspaces
 hooks:

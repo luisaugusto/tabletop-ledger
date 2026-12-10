@@ -2,7 +2,21 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 mode="${1:---check}"
-case "$mode" in --build|--test|--check|--run|--check-full-access|--run-full-access|--publish-reviewed) ;; *) printf 'Usage: %s [--build|--test|--check|--run|--check-full-access|--run-full-access|--publish-reviewed GH-N]\n' "$0" >&2; exit 2;; esac
+usage() {
+  printf 'Usage: %s [--build|--test|--check|--check-full-access|--run [--quiet]|--run-full-access [--quiet]|--publish-reviewed GH-N]\n' "$0" >&2
+  exit 2
+}
+quiet=false
+case "$mode" in
+  --run|--run-full-access)
+    if [[ "${2:-}" == --quiet && $# == 2 ]]; then quiet=true
+    elif [[ $# != 1 ]]; then usage
+    fi
+    ;;
+  --build|--test|--check|--check-full-access) [[ $# -le 1 ]] || usage ;;
+  --publish-reviewed) ;;
+  *) usage ;;
+esac
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 store="$HOME/Library/Application Support/TabletopSymphony"
 pin=be10a1b79df723d6d7612b5651c8522704dafb2e
@@ -39,39 +53,48 @@ export TABLETOP_WORKFLOW="$root/WORKFLOW.md"
 export TABLETOP_EXPECTED_SANDBOX=workspace-write
 if [[ "$mode" == --*-full-access ]]; then
   TABLETOP_EXPECTED_SANDBOX=danger-full-access
-  TABLETOP_WORKFLOW="$(mktemp "$store/.full-access.XXXXXX")"
+fi
+if [[ "$TABLETOP_EXPECTED_SANDBOX" == danger-full-access || "$quiet" == true ]]; then
+  TABLETOP_WORKFLOW="$(mktemp "$store/.workflow.XXXXXX")"
   trap 'rm -f -- "$TABLETOP_WORKFLOW"' EXIT
-  python3 - "$root/WORKFLOW.md" "$TABLETOP_WORKFLOW" "$root/tools/symphony/local-simulator-test" <<'PYWORKFLOW'
+  python3 - "$root/WORKFLOW.md" "$TABLETOP_WORKFLOW" "$root/tools/symphony/local-simulator-test" "$TABLETOP_EXPECTED_SANDBOX" "$quiet" <<'PYWORKFLOW'
 import shlex
 import sys
 from pathlib import Path
 
 source = Path(sys.argv[1]).read_text()
-original = """  approval_policy: never
+if sys.argv[5] == "true":
+    terminal_dashboard = "observability:\n  dashboard_enabled: true\n"
+    if source.count(terminal_dashboard) != 1:
+        raise SystemExit("The expected terminal dashboard setting changed; refusing quiet launch.")
+    source = source.replace(terminal_dashboard, "observability:\n  dashboard_enabled: false\n")
+
+if sys.argv[4] == "danger-full-access":
+    original = """  approval_policy: never
   thread_sandbox: workspace-write
   turn_sandbox_policy:
     type: workspaceWrite
     networkAccess: false"""
-replacement = """  approval_policy: never
+    replacement = """  approval_policy: never
   thread_sandbox: danger-full-access
   turn_sandbox_policy:
     type: dangerFullAccess"""
-if source.count(original) != 1:
-    raise SystemExit("The expected sandbox settings changed; refusing full-access launch.")
-source = source.replace(original, replacement)
-source = source.replace(
-    "Keep Codex workspace-write and network-off settings in force.",
-    "This run is explicitly unsandboxed for simulator verification. Do not use external services or personal simulator devices.",
-)
-helper = shlex.quote(sys.argv[3])
-source += (
-    "\nLocal simulator testing in this full-access run: from the ticket checkout, "
-    f"use the trusted helper {helper} for native XCTest when the ticket needs it; the helper also accepts the design scratch directory and prints its coverage report path next to TestResults.xcresult. "
-    "It targets the preselected dedicated test iPhone when idle. If that phone is busy, the helper creates and removes its own temporary iPhone in the same default set. "
-    "If the helper cannot find the configured phone or test, report the blocker; do not manage simulator devices yourself. "
-    "Use the report path printed by the helper to verify the ticket's exact coverage requirement. "
-    "Keep local result folders named .symphony-local-ios-* out of Git. These are native local tests, not GitHub Actions.\n"
-)
+    if source.count(original) != 1:
+        raise SystemExit("The expected sandbox settings changed; refusing full-access launch.")
+    source = source.replace(original, replacement)
+    source = source.replace(
+        "Keep Codex workspace-write and network-off settings in force.",
+        "This run is explicitly unsandboxed for simulator verification. Do not use external services or personal simulator devices.",
+    )
+    helper = shlex.quote(sys.argv[3])
+    source += (
+        "\nLocal simulator testing in this full-access run: from the ticket checkout, "
+        f"use the trusted helper {helper} for native XCTest when the ticket needs it; the helper also accepts the design scratch directory and prints its coverage report path next to TestResults.xcresult. "
+        "It targets the preselected dedicated test iPhone when idle. If that phone is busy, the helper creates and removes its own temporary iPhone in the same default set. "
+        "If the helper cannot find the configured phone or test, report the blocker; do not manage simulator devices yourself. "
+        "Use the report path printed by the helper to verify the ticket's exact coverage requirement. "
+        "Keep local result folders named .symphony-local-ios-* out of Git. These are native local tests, not GitHub Actions.\n"
+    )
 Path(sys.argv[2]).write_text(source)
 PYWORKFLOW
   if [ "$mode" = --run-full-access ]; then
@@ -120,7 +143,11 @@ mix run --no-start -e '
   end'
 if [[ "$mode" == --check || "$mode" == --check-full-access ]]; then exit 0; fi
 # Set foreground operation only; no launch agent or persistent service.
-if [ "$mode" = --run-full-access ]; then
+if [[ "$quiet" == true ]]; then
+  printf '%s\n' 'Terminal dashboard disabled. Open http://127.0.0.1:4000/ with the default workflow. Stop with Ctrl-C.'
+fi
+# Keep the shell (and its cleanup trap) alive when a temporary workflow is in use.
+if [[ "$mode" == --run-full-access || "$quiet" == true ]]; then
   ./bin/symphony --i-understand-that-this-will-be-running-without-the-usual-guardrails \
     --logs-root "$store/logs" "$TABLETOP_WORKFLOW"
 else

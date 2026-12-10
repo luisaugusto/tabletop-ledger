@@ -329,7 +329,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   defp apply_report(tmp, plan, report, on_board, progress) do
     with :ok <- build_repair_commit(tmp, plan, report),
          :ok <- verify_before_publish(tmp, plan, report, on_board, progress),
-         {_, 0} <- git(tmp, ["push", @remote, "HEAD:refs/heads/#{plan.branch}"], true) do
+         :ok <- git_step(tmp, :push_failed, ["push", @remote, "HEAD:refs/heads/#{plan.branch}"], true) do
       {:ok, true}
     else
       {:error, _} = error -> error
@@ -431,14 +431,42 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
          true <- @scheme not in edits or safe_scheme?(Path.join(tmp, @scheme)),
          true <- plan.conflict or (edits != [] and report.ids != []),
          :ok <- stage(tmp, edits),
-         {"", 0} <- git(tmp, ["ls-files", "--unmerged"]),
-         {_, 0} <- git(tmp, ["diff", "--cached", "--check"]),
-         {_, 0} <- git(tmp, ["commit", "--no-gpg-sign", "-m", "Repair Tabletop Ledger PR ##{plan.pr}"]),
-         {_, 0} <- git(tmp, ["merge-base", "--is-ancestor", plan.head, "HEAD"]) do
+         :ok <- check_resolved_index(tmp),
+         :ok <- check_repair_diff(tmp, edits),
+         :ok <- git_step(tmp, :commit_failed,
+           ["commit", "--no-gpg-sign", "-m", "Repair Tabletop Ledger PR ##{plan.pr}"]),
+         :ok <- git_step(tmp, :history_check_failed, ["merge-base", "--is-ancestor", plan.head, "HEAD"]) do
       :ok
     else
       false -> {:error, :no_verified_patch}
+      {:error, _} = error -> error
       _ -> {:error, :publication_failed}
+    end
+  end
+
+  defp check_resolved_index(tmp) do
+    case git(tmp, ["ls-files", "--unmerged"]) do
+      {"", 0} -> :ok
+      {_, 0} -> {:error, :unmerged_index}
+      {_, _} -> {:error, :index_check_failed}
+    end
+  end
+
+  # The staged merge also contains untouched changes from the base branch.
+  # Validate the worker's paths without blaming it for inherited whitespace.
+  # An empty list must not fall back to checking the entire staged merge.
+  defp check_repair_diff(_tmp, []), do: :ok
+  defp check_repair_diff(tmp, edits) do
+    git_step(tmp, :repair_diff_check_failed, ["diff", "--cached", "--check", "--" | edits])
+  end
+
+  defp git_step(tmp, failure, args, auth \\ false) do
+    case git(tmp, args, auth) do
+      {_, 0} -> :ok
+      {_, code} ->
+        # Never copy Git output (which can include credentials or file contents) to logs or GitHub.
+        Logger.warning("Symphony PR repair Git step failed step=#{failure} exit=#{code}")
+        {:error, failure}
     end
   end
 
@@ -626,7 +654,13 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       :repair_worker_start_failed -> "sandboxed Codex session did not start"
       :repair_turn_failed -> "Codex repair turn failed"
       :missing_report -> "verified handoff missing"
-      :publication_failed -> "commit or push failed"
+      :publication_failed -> "could not inspect the repair checkout"
+      :unmerged_index -> "unresolved entries remain in the Git index"
+      :index_check_failed -> "could not inspect the Git index"
+      :repair_diff_check_failed -> "git diff --check rejected the edited files"
+      :commit_failed -> "Git could not create the repair commit"
+      :history_check_failed -> "Git could not confirm the repair preserves the PR history"
+      :push_failed -> "Git rejected the push to the PR branch"
       :staging_failed -> "staging failed"
       _ -> "worker failed"
     end

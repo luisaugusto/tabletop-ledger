@@ -59,6 +59,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   @detail """
   query($id:ID!) {
     node(id:$id) { ... on PullRequest {
+      commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(last:50) {
+        nodes { ... on CheckRun { name conclusion startedAt } }
+      } } } } }
       comments(last:50) { nodes { id databaseId body updatedAt author { __typename login ... on User { databaseId } ... on Bot { databaseId } } } }
       reviews(last:30,states:[COMMENTED,CHANGES_REQUESTED]) {
         nodes { id body submittedAt commit { oid } author { __typename login ... on User { databaseId } ... on Bot { databaseId } } }
@@ -205,13 +208,29 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       stopped = stop_record?(state, "stopped", [head, base, batch.pending_keys])
       if not stopped and (conflict or feedback != []) do
         {:ok, Map.merge(batch, %{pr: pr["number"], id: pr["id"], branch: pr["headRefName"], head: head, base: base,
-          conflict: conflict, state: state, issue: issue.native_ref["number"],
+          conflict: conflict, state: state, failed_checks: failed_checks(detail, head), issue: issue.native_ref["number"],
           capped: not owner and (state["bot_rounds"] || 0) >= 3 and feedback != []})}
       else
         :idle
       end
     else
       _ -> :unavailable
+    end
+  end
+
+  @known_checks ["Tests and 70% app coverage", "Unsigned iOS Simulator build", "Analyze (swift)"]
+  @doc false
+  def failed_checks(detail, head) do
+    case get_in(detail, ["commits", "nodes"]) do
+      [%{"commit" => %{"oid" => ^head, "statusCheckRollup" => %{"contexts" => %{"nodes" => nodes}}}}] when is_list(nodes) ->
+        Enum.filter(@known_checks, fn name ->
+          nodes
+          |> Enum.filter(&(is_map(&1) and &1["name"] == name))
+          |> Enum.max_by(&(&1["startedAt"] || ""), fn -> %{} end)
+          |> Map.get("conclusion")
+          |> then(&(&1 in ["FAILURE", "TIMED_OUT"]))
+        end)
+      _ -> []
     end
   end
 
@@ -407,6 +426,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       ignored: array of finding keys that are praise, status summaries, or already addressed (never for a requested change you could not verify);
       summary: one short plain-text sentence about what changed, tests, or what the owner needs to do.
     Do not ask for tokens, publish changes, post comments, or resolve threads yourself.
+    Failed CI check names on this exact PR head: #{Jason.encode!(plan.failed_checks)}.
+    These names are not logs. If the owner asks about failing CI and the exact failing test or
+    assertion is unavailable here, do not infer a product decision or claim a fix without evidence.
     Findings JSON: #{Jason.encode!(lines)}
     """
   end
@@ -544,9 +566,23 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
           do: :ok, else: {:error, :local_verification_failed}
       4 -> {:error, :unsafe_local_verification}
       6 -> {:error, :xcode_timeout}
-      7 -> {:error, :xcode_failed}
+      7 -> {:error, {:xcode_failed, compile_diagnostic(output)}}
       _ -> {:error, :local_verification_failed}
     end
+  end
+
+  @doc false
+  def compile_diagnostic(output) do
+    pattern = ~r/\ATABLETOP_REPAIR_DIAGNOSTIC ((?:GameJournal|Tests)\/(?:[A-Za-z0-9_-]+\/){0,6}[A-Za-z0-9_-]+[.]swift:[1-9][0-9]{0,5}) (inaccessible-setter|swift-compiler-error)\z/
+    Enum.find_value(String.split(output, "\n"), fn line ->
+      if byte_size(line) <= 300 do
+        case Regex.run(pattern, line) do
+          [_, location, "inaccessible-setter"] -> "Swift reported an inaccessible setter at `#{location}`."
+          [_, location, "swift-compiler-error"] -> "Swift reported a compiler error at `#{location}`."
+          _ -> nil
+        end
+      end
+    end)
   end
 
   @doc false
@@ -731,20 +767,47 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     end
   end
 
-  defp stop(plan, reason, handoff) do
-    {status, message} =
+  @doc false
+  def handoff_message(reason, plan) do
+    checks_url = @remote |> String.trim_trailing(".git")
+    checks_url = "#{checks_url}/pull/#{plan.pr}/checks"
+    result =
       case reason do
         :review_limit -> {"Human Input Required", "The automatic review limit was reached. Review the latest findings before asking for another repair."}
-        :input -> {"Human Input Required", "The repair needs a product or implementation choice. Clarify the intended result in the PR."}
+        :input ->
+          if plan.failed_checks != [] do
+            {"Human Input Required", "The worker stopped without a verified fix for the failed CI check.",
+             "Reply on the PR with the failing test name and assertion or a link to its job log, then return the card to In Review. No product decision is assumed."}
+          else
+            {"Human Input Required", "The worker requested input without a verified patch.",
+             "Reply on the PR with the expected behavior or a reproduction, then return the card to In Review."}
+          end
         :protected_conflict -> {"Human Input Required", "A merge conflict touches a file outside the automated app/test scope. Resolve it manually or confirm the intended change."}
         :tests -> {"Blocked", "Local verification did not pass. Review the conflict and required tests before retrying."}
         :unsafe_local_verification -> {"Human Input Required", "The candidate could not be safely exported for host Xcode verification, or uses protected project settings."}
         :xcode_timeout -> {"Blocked", "Host Xcode exceeded its 15-minute compile limit. Check private repair diagnostics on the Mac."}
-        :xcode_failed -> {"Blocked", "Host Xcode did not compile the app and test bundles. Check private repair diagnostics on the Mac."}
+        {:xcode_failed, diagnostic} ->
+          {"Blocked", Enum.join(Enum.reject(["Host Xcode could not compile the app and test bundles.", diagnostic], &is_nil/1), " "),
+           "Fix the compile error using the private repair diagnostics on the Mac, then return the card to In Review."}
         :local_verification_failed -> {"Blocked", "The host Xcode compile check did not pass. Nothing was pushed."}
         :no_verified_patch -> {"Human Input Required", "No verified changes could be safely published. Clarify which current findings need a code change."}
         _ -> {"Blocked", "The repair was not published (#{failure_label(reason)}). Check the linked PR and Symphony run before retrying."}
       end
+    {status, cause, next} =
+      case result do
+        {status, cause, next} -> {status, cause, next}
+        {status, cause} -> {status, cause, "Check the linked PR and return the card to In Review once the blocker is resolved."}
+      end
+    checks = case plan.failed_checks do
+      [] -> ""
+      names -> "\n\n**Failed checks on this PR head:** " <> Enum.join(names, ", ") <> "."
+    end
+    {status, "**What stopped:** #{cause}" <> checks <>
+      "\n\n**Next step:** #{next} [PR ##{plan.pr} checks](#{checks_url}). No repair push was confirmed in this attempt."}
+  end
+
+  defp stop(plan, reason, handoff) do
+    {status, message} = handoff_message(reason, plan)
     key = [plan.head, plan.base, plan.pending_keys]
     if not stop_record?(plan.state, "stopped", key) do
       queue_handoff(plan, next_state(plan, [], key), status, message, message, handoff)

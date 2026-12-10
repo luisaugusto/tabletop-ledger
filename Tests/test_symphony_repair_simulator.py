@@ -54,6 +54,23 @@ class RepairSimulatorTests(unittest.TestCase):
             self.assertEqual((report / "xcodebuild.log").read_text(), "compiler diagnostic")
             self.assertFalse((report / "TestResults.xcresult").exists())
 
+    def test_public_compile_location_never_copies_raw_diagnostics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "xcodebuild.log"
+            log.write_text(
+                "/private/another/Tests/Hidden.swift:4:2: error: secret\n"
+                f"{root}/Tests/../Hidden.swift:4:2: error: secret\n"
+                f"{root}/Tests/iOS/ApplicationTests.swift:323:33: error: "
+                "setter is inaccessible; raw secret text\n"
+            )
+            self.assertEqual(
+                helpers["repair_error_location"](root, log),
+                "TABLETOP_REPAIR_DIAGNOSTIC Tests/iOS/ApplicationTests.swift:323 inaccessible-setter",
+            )
+            log.write_text("/private/Tests/Hidden.swift:4:2: error: secret\n")
+            self.assertIsNone(helpers["repair_error_location"](root, log))
+
     def test_repair_waits_for_slot_but_manual_mode_does_not(self):
         with tempfile.TemporaryDirectory() as directory:
             lock_path = Path(directory) / "lock"

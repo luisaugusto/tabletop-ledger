@@ -59,15 +59,17 @@ failure to report missing coverage; it cannot turn a failed test job green.
 The shared scheme instruments the **GameJournal application target**. The iOS
 XCTest suite runs production persistence/statistics code and renders the actual
 SwiftUI history, player list, session details, editor, profiles, launch, and
-artwork with synthetic fixtures. It also renders the iCloud Sync page at the
-largest Dynamic Type size, tests CloudKit asset encoding and storage
-reconciliation, and checks the PNG exported from the recap preview.
+artwork with synthetic fixtures. Image comparisons check that changing records
+changes the rendered screens. Tests also cover the iCloud Sync page at the
+largest Dynamic Type size, CloudKit asset encoding and storage reconciliation,
+and the PNG exported from the recap preview.
 
-`SyncInteractionTests` taps through the Me settings flow and both confirmation
-alerts using an isolated test store and in-memory cloud transport.
-`SessionRecapUITests` opens a saved session from History, exercises the recap
-preview and native share sheet, and verifies saved journal bytes after dismissal.
-Both suites use synthetic scratch journals in Debug simulator builds.
+The UI suites use synthetic journals in Debug simulator builds.
+`SyncInteractionTests` exercises the Me sync settings and confirmation alerts
+using an in-memory cloud transport. `SessionRecapUITests` verifies the recap
+preview, native share sheet and saved journal bytes after dismissal.
+`SessionEditorUITests` checks title entry and suggestions, keyboard dismissal,
+and persistence across launches.
 
 `Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
 regression executables. The [two-device checklist](../docs/icloud-sync.md#two-device-checks)

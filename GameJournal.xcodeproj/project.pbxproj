@@ -43,7 +43,7 @@ E00000000000000000000012 = {isa = PBXBuildFile; fileRef = E000000000000000000000
 E00000000000000000000013 = {isa = PBXBuildFile; fileRef = E00000000000000000000003; };
 
 D00000000000000000000001 = {isa = PBXNativeTarget; buildConfigurationList = D00000000000000000000009; buildPhases = (D00000000000000000000006); buildRules = (); dependencies = (D00000000000000000000008); name = GameJournalTests; productName = GameJournalTests; productReference = D00000000000000000000003; productType = "com.apple.product-type.bundle.unit-test"; };
-D00000000000000000000002 = {isa = PBXGroup; children = (D00000000000000000000004,F00000000000000000000004,F00000000000000000000012,F00000000000000000000014,F00000000000000000000017); path = Tests/iOS; sourceTree = "<group>"; };
+D00000000000000000000002 = {isa = PBXGroup; children = (D00000000000000000000004,F00000000000000000000004,F00000000000000000000012,F00000000000000000000014,F00000000000000000000017,F00000000000000000000019); path = Tests/iOS; sourceTree = "<group>"; };
 D00000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = GameJournalTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 D00000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationTests.swift; sourceTree = "<group>"; };
 D00000000000000000000005 = {isa = PBXBuildFile; fileRef = D00000000000000000000004; };
@@ -58,7 +58,7 @@ F00000000000000000000001 = {isa = PBXNativeTarget; buildConfigurationList = F000
 F00000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = GameJournalUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 F00000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncInteractionTests.swift; sourceTree = "<group>"; };
 F00000000000000000000005 = {isa = PBXBuildFile; fileRef = F00000000000000000000004; };
-F00000000000000000000006 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (F00000000000000000000005,F00000000000000000000015,F00000000000000000000016); runOnlyForDeploymentPostprocessing = 0; };
+F00000000000000000000006 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (F00000000000000000000005,F00000000000000000000015,F00000000000000000000016,F0000000000000000000001A); runOnlyForDeploymentPostprocessing = 0; };
 F00000000000000000000007 = {isa = PBXContainerItemProxy; containerPortal = A00000000000000000000001; proxyType = 1; remoteGlobalIDString = A00000000000000000000005; remoteInfo = GameJournal; };
 F00000000000000000000008 = {isa = PBXTargetDependency; target = A00000000000000000000005; targetProxy = F00000000000000000000007; };
 F00000000000000000000009 = {isa = XCConfigurationList; buildConfigurations = (F00000000000000000000010,F00000000000000000000011); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
@@ -71,4 +71,6 @@ F00000000000000000000015 = {isa = PBXBuildFile; fileRef = F000000000000000000000
 F00000000000000000000016 = {isa = PBXBuildFile; fileRef = 00000000000000000000000C; };
 F00000000000000000000017 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestJournal.swift; sourceTree = "<group>"; };
 F00000000000000000000018 = {isa = PBXBuildFile; fileRef = F00000000000000000000017; };
+F00000000000000000000019 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/iOSUI/SessionEditorUITests.swift; sourceTree = SOURCE_ROOT; };
+F0000000000000000000001A = {isa = PBXBuildFile; fileRef = F00000000000000000000019; };
 }; rootObject = A00000000000000000000001; }

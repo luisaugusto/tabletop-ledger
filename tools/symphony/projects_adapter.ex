@@ -3,6 +3,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @behaviour SymphonyElixir.Tracker
   require Logger
   alias SymphonyElixir.{Config, Tracker.Issue}
+  alias SymphonyElixir.GitHubProjects.PRRepair
 
   @project """
   query($owner:String!, $number:Int!, $after:String) {
@@ -60,6 +61,13 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @human "Human Input Required"
   @input_marker "SYMPHONY_INPUT.md"
   @review_marker "SYMPHONY_REVIEW.md"
+  @ticket_runner_resource Path.expand("../../../priv/test-ticket", __DIR__)
+  @external_resource @ticket_runner_resource
+  @ticket_runner File.read!(@ticket_runner_resource)
+  @offline_inputs ~w(tools/symphony/projects_adapter.ex tools/symphony/projects_adapter_test.exs
+    tools/symphony/pr_repair.ex tools/symphony/pr_repair_smoke.ex tools/symphony/pr_repair_codex.py
+    tools/symphony/pr_repair_scheme.py tools/symphony/local-simulator-test)
+  @offline_installer_inputs ~w(tools/symphony/patch_runtime.py tools/symphony/run tools/symphony/test-ticket)
   @endpoint "https://api.github.com/graphql"
 
   @impl true
@@ -75,14 +83,40 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @impl true
   def fetch_issues_by_states(states) do
     with {:ok, _, issues} <- snapshot() do
-      # In Design and In Progress are only for reconciliation, not fresh claims or crash retries.
-      {:ok, Enum.filter(issues, &(&1.state in states and &1.state == @ready))}
+      ready = Enum.filter(issues, &(&1.state in states and &1.state == @ready))
+      repair = if @review in states, do: PRRepair.candidates(Enum.filter(issues, &(&1.state == @review))), else: []
+      {:ok, ready ++ repair}
     end
   end
 
   @impl true
   def fetch_issues_by_ids(ids) do
-    with {:ok, _, issues} <- snapshot(), do: {:ok, Enum.filter(issues, &(&1.id in ids))}
+    with {:ok, _, issues} <- snapshot() do
+      matched = Enum.filter(issues, &(&1.id in ids))
+      repairs = PRRepair.candidates(Enum.filter(matched, &(&1.state == @review))) |> Map.new(&{&1.id, &1})
+      {:ok, Enum.map(matched, fn
+        %Issue{state: @review} = issue -> Map.get(repairs, issue.id, %{issue | dispatchable: false})
+        issue -> issue
+      end)}
+    end
+  end
+
+  def in_review?(%Issue{id: id}) do
+    case snapshot() do
+      {:ok, _, issues} -> Enum.any?(issues, &(&1.id == id and &1.state == @review))
+      _ -> false
+    end
+  end
+
+  def repair_handoff(issue, status, note) when status in [@human, @blocked] do
+    with :ok <- change(issue.id, @review, status) do
+      case add_handoff_comment(issue, @comment_marker <> "\nSymphony PR repair: " <> note) do
+        :ok -> :ok
+        {:error, _} ->
+          Logger.warning("Symphony PR repair issue note not confirmed issue=#{issue.identifier}")
+          :ok
+      end
+    end
   end
 
   def claim(%Issue{id: id} = issue) do
@@ -121,18 +155,65 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
     end
   end
 
-  def design_decision(scratch, :ok) do
-    with {:ok, body} <- regular_file(Path.join(scratch, "DESIGN_RESULT"), 32) do
-      case String.trim(body) do
-        "implement" -> :implement
-        "review" -> :review
-        _ -> :blocked
-      end
-    else
-      _ -> :blocked
+  def design_decision(scratch, :ok) when is_binary(scratch) do
+    path = Path.join(scratch, "DESIGN_RESULT")
+
+    case regular_file(path, 32) do
+      {:ok, body} ->
+        if String.valid?(body) do
+          case String.trim(body) do
+            "implement" -> :implement
+            "review" -> :review
+            "blocked" -> {:blocked, :worker_reported_blocked}
+            _ -> {:blocked, :invalid_design_result}
+          end
+        else
+          {:blocked, :invalid_design_result}
+        end
+
+      {:error, _} ->
+        if File.lstat(path) == {:error, :enoent},
+          do: {:blocked, :missing_design_result},
+          else: {:blocked, :invalid_design_result}
     end
   end
-  def design_decision(_, _), do: :blocked
+
+  def design_decision(_, {:error, reason}), do: {:blocked, reason}
+  def design_decision(_, _), do: {:blocked, :unexpected_design_outcome}
+
+  @doc false
+  def design_failure_message(reason) do
+    # This text is public. Classify structured errors; never print app-server
+    # payloads, tool output, local paths, exception messages, or marker contents.
+    detail =
+      case reason do
+        :response_timeout -> "Codex did not answer an app-server request before the response timeout (`response_timeout`). Retry this ticket on its own; if it recurs, check Codex startup on the runner."
+        :turn_timeout -> "The Codex design turn timed out (`turn_timeout`). Check the design run for a long build or stalled command."
+        :worker_reported_blocked -> "The design worker explicitly reported a blocker. Check its local design run for the failed simulator or preview step."
+        :missing_design_result -> "Codex finished without writing `DESIGN_RESULT`. Check why the design run did not record an outcome."
+        :invalid_design_result -> "Codex wrote an invalid `DESIGN_RESULT`. It must contain exactly `implement`, `review`, or `blocked`."
+        :design_scratch_unavailable -> "Symphony could not open the design scratch workspace. Check its directory and permissions on the runner."
+        :design_scratch_checkout_failed -> "Symphony could not copy the app into the design scratch workspace. Check the local checkout and available disk space."
+        :stale_design_output -> "Symphony could not clear old design outputs. Check design scratch permissions before retrying."
+        :worker_exception -> "The design worker stopped with a runner exception. Check the runner logs before retrying."
+        {:response_error, %{"code" => code}} when is_integer(code) and code >= -32_768 and code <= 32_767 ->
+          "The Codex app server rejected a request (RPC code #{code}). Check the runner logs for details."
+        {:response_error, _} -> "The Codex app server rejected a request (`response_error`). Check the runner logs for details."
+        {:port_exit, status} when is_integer(status) and status in 0..255 ->
+          "The Codex app server exited (status #{status}). Check the runner logs for details."
+        {:invalid_thread_payload, _} -> "Codex returned an invalid thread response (`invalid_thread_payload`). Check the runner's Codex version and logs."
+        {:invalid_workspace_cwd, _, _} -> "Codex rejected the design workspace path. Check the runner's workspace configuration."
+        {:invalid_workspace_cwd, _, _, _} -> "Codex rejected the design workspace path. Check the runner's workspace configuration."
+        {:turn_failed, _} -> "Codex reported a failed design turn (`turn_failed`). Check the design run for details."
+        {:turn_cancelled, _} -> "The Codex design turn was canceled (`turn_cancelled`). Check the runner before retrying."
+        {:approval_required, _} -> "The design run requested an approval the runner could not handle. Review its local log before retrying."
+        {:turn_input_required, _} -> "The design run requested input the runner could not handle. Review its local log before retrying."
+        _ -> "The design run returned an unrecognized failure. Check the runner logs before retrying."
+      end
+
+    "**Symphony: Blocked during design**\n\n" <> detail <>
+      "\n\nAfter addressing it, move this issue back to **Ready**."
+  end
 
   def finish_design(%Issue{id: id, native_ref: %{"awaiting_design_feedback" => true}}, _, _) do
     case change(id, @design, @human) do
@@ -165,7 +246,10 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
           %Issue{} -> {:error, :card_status_changed}
           _ -> block_design(issue, "The design images could not be published. Check the local design workspace and retry.")
         end
-      :blocked -> block_design(issue, "Design triage or simulator capture did not complete. Check the local runner, then return this to Ready.")
+      {:blocked, reason} ->
+        message = design_failure_message(reason)
+        Logger.warning("Symphony design blocked issue=#{issue.identifier}: #{String.split(message, "\n\n") |> Enum.at(1)}")
+        block_design(issue, message)
     end
   end
 
@@ -247,7 +331,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
 
   defp publish_design(issue, scratch) do
     repo = Config.settings!().tracker.provider["repo"]
-    with {:ok, plan} <- pull_request_plan(issue, repo),
+    with {:ok, _plan} <- pull_request_plan(issue, repo),
          {:ok, images} <- design_images(scratch) do
       branch = "symphony/design/#{issue.identifier}/" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
       publish_design_images(repo, branch, images, &design_api(repo, &1, &2))
@@ -306,7 +390,8 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
           {:ok, url} -> {@review, result, url}
           {:error, reason} ->
             Logger.warning("Symphony PR publication not confirmed issue=#{issue.identifier} reason=#{inspect(reason)}")
-            {@blocked, :pull_request_failed, nil}
+            known = [:offline_adapter_tests_failed, :offline_adapter_tests_unavailable, :offline_installer_changed]
+            {@blocked, if(reason in known, do: reason, else: :pull_request_failed), nil}
         end
       else
         {status, result, nil}
@@ -342,10 +427,60 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
          true <- Path.basename(workspace) == issue.identifier,
          {head, 0} <- commit_git(workspace, ["symbolic-ref", "--short", "HEAD"]),
          true <- String.trim(head) == plan.head,
-         token when is_binary(token) and token != "" <- System.get_env("TABLETOP_PROJECT_TOKEN") do
+         token when is_binary(token) and token != "" <- System.get_env("TABLETOP_PROJECT_TOKEN"),
+         {candidate_head, 0} <- commit_git(workspace, ["rev-parse", "HEAD"]),
+         :ok <- verify_ticket_suite(workspace),
+         {^candidate_head, 0} <- commit_git(workspace, ["rev-parse", "HEAD"]),
+         {^head, 0} <- commit_git(workspace, ["symbolic-ref", "--short", "HEAD"]),
+         true <- deliverable?(workspace),
+         {:ok, _, latest} <- snapshot(),
+         %Issue{state: ^state} <- Enum.find(latest, &(&1.id == id)) do
       publish_pull_request(plan, &run_publish_command(workspace, token, &1, &2))
     else
+      {:error, reason} when reason in [:offline_adapter_tests_failed, :offline_adapter_tests_unavailable, :offline_installer_changed] ->
+        {:error, reason}
       _ -> {:error, :publication_preflight_failed}
+    end
+  end
+
+  @doc false
+  def ticket_suite_policy(paths) do
+    cond do
+      Enum.any?(paths, &(&1 in @offline_installer_inputs)) -> :installer_changed
+      Enum.any?(paths, &(&1 in @offline_inputs)) -> :offline
+      true -> :skip
+    end
+  end
+
+  @doc false
+  def verify_ticket_suite(workspace) do
+    with {:ok, base} <- File.read(Path.join(workspace, ".git/symphony-base")),
+         true <- String.match?(String.trim(base), ~r/\A[0-9a-f]{40}\z/),
+         {changes, 0} <- commit_git(workspace, ["diff", "--no-renames", "--name-only", "-z", String.trim(base), "HEAD"]) do
+      case ticket_suite_policy(String.split(changes, <<0>>, trim: true)) do
+        :skip -> :ok
+        :installer_changed -> {:error, :offline_installer_changed}
+        :offline -> run_ticket_suite(workspace)
+      end
+    else
+      _ -> {:error, :offline_adapter_tests_unavailable}
+    end
+  end
+
+  defp run_ticket_suite(workspace) do
+    case System.get_env("TABLETOP_TICKET_TEST_RUNTIME") do
+      runtime when is_binary(runtime) and runtime != "" ->
+        case System.cmd("/usr/bin/env",
+          ["-i", "HOME=" <> System.user_home!(), "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+           "TMPDIR=" <> System.tmp_dir!(), "/usr/bin/python3", "-c", @ticket_runner, "--runtime", runtime],
+          cd: workspace, stderr_to_stdout: true) do
+          {out, 0} ->
+            if String.contains?(out, "Pinned Symphony adapter suite passed offline."),
+              do: :ok, else: {:error, :offline_adapter_tests_failed}
+          {_, 2} -> {:error, :offline_adapter_tests_unavailable}
+          _ -> {:error, :offline_adapter_tests_failed}
+        end
+      _ -> {:error, :offline_adapter_tests_unavailable}
     end
   end
 
@@ -543,6 +678,9 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
     detail =
       case {status, result, category} do
         {@review, _, _} -> "A local commit and linked pull request are ready. Please review the diff and check results before merging."
+        {@blocked, :offline_adapter_tests_failed, _} -> "The host's offline adapter suite did not pass. No patch was pushed."
+        {@blocked, :offline_adapter_tests_unavailable, _} -> "The pinned host test inputs are unavailable or incomplete. Check the required files and restart after preparing the dependencies."
+        {@blocked, :offline_installer_changed, _} -> "The patch changes the Symphony launcher or installer. Verify it separately; the offline adapter suite does not cover those files."
         {@blocked, :pull_request_failed, _} -> "A verified local commit exists, but GitHub publication could not be confirmed. Check the runner for the blocked push or PR step."
         {@human, {:error, {:approval_required, _}}, _} -> "Codex requested an approval. Check the runner for the approval details and reply with how you want to proceed. No approval is granted by the runner."
         {@human, _, category} -> human_detail(category)

@@ -5,10 +5,15 @@ tracker:
     owner: luisaugusto
     number: 1
     repo: luisaugusto/tabletop-ledger
-  active_states: ["Ready", "In Design", "In Progress"]
+  active_states: ["Ready", "In Design", "In Progress", "In Review"]
   terminal_states: ["Done", "Canceled"]
 polling:
   interval_ms: 30000
+server:
+  host: "127.0.0.1"
+  port: 4000
+observability:
+  dashboard_enabled: true
 workspace:
   root: ~/Library/Application Support/TabletopSymphony/workspaces
 hooks:
@@ -30,6 +35,7 @@ codex:
   turn_sandbox_policy:
     type: workspaceWrite
     networkAccess: false
+  read_timeout_ms: 30000
   turn_timeout_ms: 1200000
   stall_timeout_ms: 180000
 ---

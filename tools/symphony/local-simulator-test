@@ -31,6 +31,12 @@ PRODUCT_BUNDLE_IDENTIFIER PRODUCT_NAME SDKROOT SWIFT_ACTIVE_COMPILATION_CONDITIO
 SWIFT_EMIT_LOC_STRINGS SWIFT_OPTIMIZATION_LEVEL SWIFT_VERSION TARGETED_DEVICE_FAMILY
 TEST_HOST TEST_TARGET_NAME
 """.split())
+# Permit the app's private CloudKit configuration, not arbitrary SDK
+# conditionals or build-setting expansions on the Mac host.
+REPAIR_APP_CLOUDKIT_SETTINGS = {
+    "ICLOUD_CONTAINER_IDENTIFIER": "iCloud.$(PRODUCT_BUNDLE_IDENTIFIER)",
+    "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": "",
+}
 REPAIR_FORBIDDEN = frozenset("""
 PBXShellScriptBuildPhase PBXBuildRule PBXLegacyTarget XCRemoteSwiftPackageReference
 XCLocalSwiftPackageReference XCSwiftPackageProductDependency
@@ -61,8 +67,14 @@ def repair_project_allowed(objects):
         settings = obj.get("buildSettings", {})
         if not isinstance(settings, dict):
             return False
-        if any(k not in REPAIR_BUILD_SETTINGS and not re.fullmatch(r"INFOPLIST_KEY_[A-Za-z0-9_]+", k) for k in settings):
-            return False
+        for key, value in settings.items():
+            if key in REPAIR_APP_CLOUDKIT_SETTINGS:
+                if (obj.get("isa") != "XCBuildConfiguration"
+                        or settings.get("PRODUCT_BUNDLE_IDENTIFIER") != "app.luis.GameJournal"
+                        or value != REPAIR_APP_CLOUDKIT_SETTINGS[key]):
+                    return False
+            elif key not in REPAIR_BUILD_SETTINGS and not re.fullmatch(r"INFOPLIST_KEY_[A-Za-z0-9_]+", key):
+                return False
         for key in ("INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS"):
             if key in settings and not (
                 isinstance(settings[key], str) and re.fullmatch(r"GameJournal/[A-Za-z0-9_.-]+", settings[key])

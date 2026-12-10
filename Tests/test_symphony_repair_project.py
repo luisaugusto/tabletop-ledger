@@ -15,6 +15,35 @@ class RepairProjectTests(unittest.TestCase):
             "file": {"isa": "PBXBuildFile", "fileRef": "swift-source"},
         }))
 
+    def cloudkit_config(self, **overrides):
+        settings = {
+            "PRODUCT_BUNDLE_IDENTIFIER": "app.luis.GameJournal",
+            "ICLOUD_CONTAINER_IDENTIFIER": "iCloud.$(PRODUCT_BUNDLE_IDENTIFIER)",
+            "CODE_SIGN_ENTITLEMENTS": "GameJournal/GameJournal.entitlements",
+            "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": "",
+        }
+        settings.update(overrides)
+        return {"config": {"isa": "XCBuildConfiguration", "buildSettings": settings}}
+
+    def test_accepts_app_cloudkit_settings_with_exact_values(self):
+        self.assertTrue(allowed(self.cloudkit_config()))
+
+    def test_rejects_other_cloudkit_values_or_targets(self):
+        variants = (
+            {"ICLOUD_CONTAINER_IDENTIFIER": "iCloud.com.other"},
+            {"ICLOUD_CONTAINER_IDENTIFIER": ["iCloud.$(PRODUCT_BUNDLE_IDENTIFIER)"]},
+            {"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": "../Other.entitlements"},
+            {"PRODUCT_BUNDLE_IDENTIFIER": "app.luis.GameJournal.UITests"},
+            {"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": ""},
+            {"SWIFT_EXEC[sdk=iphonesimulator*]": "/tmp/compiler"},
+        )
+        for override in variants:
+            with self.subTest(override=override):
+                self.assertFalse(allowed(self.cloudkit_config(**override)))
+        project = self.cloudkit_config()
+        project["config"]["isa"] = "PBXProject"
+        self.assertFalse(allowed(project))
+
     def test_refuses_alternate_project_roots(self):
         for key in ("projectDirPath", "projectRoot"):
             for value in ("/tmp/other-checkout", "../other-checkout", "different-directory"):

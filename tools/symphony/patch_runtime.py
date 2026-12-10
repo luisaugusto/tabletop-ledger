@@ -32,7 +32,7 @@ edit(lib / "codex/app_server.ex", 'defp start_port(workspace, worker_host, dynam
 edit(lib / "codex/app_server.ex", '  defp local_launch_command(dynamic_tool_binding) do', """  defp local_launch_command(dynamic_tool_binding, true) do
     [
       tracker_secret_unset_command(dynamic_tool_binding),
-      "exec python3 #{shell_escape(Path.join(List.to_string(:code.priv_dir(:symphony_elixir)), "pr_repair_codex.py"))}"
+      "exec python3 -c #{shell_escape(SymphonyElixir.GitHubProjects.PRRepair.codex_launcher_source())}"
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" && ")
@@ -65,14 +65,14 @@ edit(lib / "agent_runner.ex",
         try do
           case AppServer.run_turn(session, prompt, task, on_message: codex_message_handler(recipient, task)) do
             {:ok, _} -> :ok
-            {:error, _} -> {:error, :worker_failed}
+            {:error, _} -> {:error, :repair_turn_failed}
           end
         after
           AppServer.stop_session(session)
         end
       else
         {:error, {:invalid_workspace_cwd, _, _, _}} -> {:error, :repair_workspace_rejected}
-        {:error, _} -> {:error, :worker_failed}
+        {:error, _} -> {:error, :repair_worker_start_failed}
       end
     end, fn -> adapter.in_review?(issue) end,
     fn status, note -> adapter.repair_handoff(issue, status, note) end)
@@ -80,6 +80,12 @@ edit(lib / "agent_runner.ex",
   defp run_on_worker_host(%Issue{native_ref: %{"pr_repair" => _}}, _, _, _), do: {:error, :remote_repair_not_supported}
 
   defp run_on_worker_host(issue, codex_update_recipient, opts, worker_host) do""")
+shutil.copyfile(own / "pr_repair_smoke.ex", lib / "github_projects/pr_repair_smoke.ex")
+edit(lib / "cli.ex", "  def main(args) do", """  def main(["--repair-smoke", workflow]) do
+    System.halt(SymphonyElixir.GitHubProjects.PRRepairSmoke.run(workflow))
+  end
+
+  def main(args) do""")
 edit(lib / "tracker.ex", '    "github" => SymphonyElixir.GitHub.Adapter,',
      '    "github" => SymphonyElixir.GitHub.Adapter,\n    "github_projects" => SymphonyElixir.GitHubProjects.Adapter,')
 edit(lib / "agent_runner.ex", """          with :ok <- Workspace.run_before_run_hook(workspace, issue, worker_host) do

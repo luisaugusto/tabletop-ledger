@@ -3,7 +3,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 mode="${1:---check}"
 usage() {
-  printf 'Usage: %s [--build|--test|--check|--check-full-access|--run [--quiet]|--run-full-access [--quiet]|--publish-reviewed GH-N]\n' "$0" >&2
+  printf 'Usage: %s [--build|--test|--repair-smoke|--check|--check-full-access|--run [--quiet]|--run-full-access [--quiet]|--publish-reviewed GH-N]\n' "$0" >&2
   exit 2
 }
 quiet=false
@@ -13,7 +13,7 @@ case "$mode" in
     elif [[ $# != 1 ]]; then usage
     fi
     ;;
-  --build|--test|--check|--check-full-access) [[ $# -le 1 ]] || usage ;;
+  --build|--test|--repair-smoke|--check|--check-full-access) [[ $# -le 1 ]] || usage ;;
   --publish-reviewed) ;;
   *) usage ;;
 esac
@@ -21,7 +21,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 store="$HOME/Library/Application Support/TabletopSymphony"
 pin=be10a1b79df723d6d7612b5651c8522704dafb2e
 for tool in git elixir mix python3; do command -v "$tool" >/dev/null || { echo "Missing $tool"; exit 1; }; done
-fingerprint=$(cat "$root/tools/symphony/"{patch_runtime.py,projects_adapter.ex,projects_adapter_test.exs,pr_repair.ex,pr_repair_codex.py,pr_repair_scheme.py} | shasum -a 256 | cut -c1-16)
+fingerprint=$(cat "$root/tools/symphony/"{patch_runtime.py,projects_adapter.ex,projects_adapter_test.exs,pr_repair.ex,pr_repair_codex.py,pr_repair_scheme.py,pr_repair_smoke.ex} | shasum -a 256 | cut -c1-16)
 runtime="$store/runtime-$pin-$fingerprint"
 mkdir -p "$store"
 if [ ! -f "$runtime/.tabletop-ready" ]; then
@@ -39,6 +39,9 @@ if [ ! -f "$runtime/.tabletop-ready" ]; then
 fi
 cd "$runtime/elixir"
 if [ "$mode" = --build ]; then exit 0; fi
+if [ "$mode" = --repair-smoke ]; then
+  exec ./bin/symphony --repair-smoke "$root/WORKFLOW.md"
+fi
 if [ "$mode" = --test ]; then
   mix test test/github_projects_adapter_test.exs
   exit

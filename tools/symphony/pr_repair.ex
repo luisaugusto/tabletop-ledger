@@ -9,7 +9,15 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   @reply_marker "<!-- tabletop-symphony-pr-repair:v1 -->"
   @output "SYMPHONY_PR_REPAIR.json"
   @scheme "GameJournal.xcodeproj/xcshareddata/xcschemes/GameJournal.xcscheme"
-  @stop_version 2
+  @stop_version 3
+  # escripts expose archive entries as virtual paths, not files Python can
+  # open. Embed these fixed scripts at compilation; neither comes from the PR.
+  @launcher_file Path.expand("../../../priv/pr_repair_codex.py", __DIR__)
+  @scheme_file Path.expand("../../../priv/pr_repair_scheme.py", __DIR__)
+  @external_resource @launcher_file
+  @external_resource @scheme_file
+  @launcher File.read!(@launcher_file)
+  @scheme_guard File.read!(@scheme_file)
   @sha ~r/\A[0-9a-f]{40}\z/
   @index """
   query {
@@ -364,9 +372,11 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   end
 
   @doc false
+  def codex_launcher_source, do: @launcher
+
+  @doc false
   def safe_scheme?(path) do
-    script = Path.join(List.to_string(:code.priv_dir(:symphony_elixir)), "pr_repair_scheme.py")
-    case System.cmd("python3", [script, path], stderr_to_stdout: true) do
+    case System.cmd("python3", ["-c", @scheme_guard, path], stderr_to_stdout: true) do
       {"", 0} -> true
       _ -> false
     end
@@ -511,6 +521,8 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       :checkout_failed -> "branch checkout failed"
       :scratch_failed -> "scratch checkout unavailable"
       :repair_workspace_rejected -> "scratch checkout rejected by the workspace guard"
+      :repair_worker_start_failed -> "sandboxed Codex session did not start"
+      :repair_turn_failed -> "Codex repair turn failed"
       :missing_report -> "verified handoff missing"
       :publication_failed -> "commit or push failed"
       :staging_failed -> "staging failed"

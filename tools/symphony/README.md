@@ -215,3 +215,8 @@ needs a choice, it leaves a PR comment and moves the card to **Blocked** or
 move it back to **In Review** to retry the existing PR, not to **Ready**.
 State saved beside the workspaces deduplicates feedback and caps consecutive
 bot-only repair rounds. The original ticket checkout is never modified.
+
+To check the repair worker in the same packaged executable used by the
+runner, run `tools/symphony/run --repair-smoke` on the Mac. It validates
+a safe and a rejected scheme and starts a sandboxed Codex session in a
+temporary directory without running a turn or contacting the GitHub tracker.

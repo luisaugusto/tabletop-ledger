@@ -16,6 +16,44 @@ def edit(file, old, new):
 lib = root / "lib/symphony_elixir"
 (lib / "github_projects").mkdir(exist_ok=True)
 shutil.copyfile(own / "projects_adapter.ex", lib / "github_projects/adapter.ex")
+shutil.copyfile(own / "pr_repair.ex", lib / "github_projects/pr_repair.ex")
+edit(lib / "codex/app_server.ex",
+     'session_policies(expanded_workspace, worker_host),',
+     'selected_session_policies(expanded_workspace, worker_host, Keyword.get(opts, :pr_repair, false)),')
+edit(lib / "codex/app_server.ex",
+     'auto_approve_requests: session_policies.approval_policy == "never",',
+     'auto_approve_requests: not Keyword.get(opts, :pr_repair, false) and session_policies.approval_policy == "never",')
+edit(lib / "codex/app_server.ex", '  defp session_policies(workspace, nil) do', """  defp selected_session_policies(workspace, nil, true) do
+    {:ok, %{approval_policy: "never", thread_sandbox: "workspace-write",
+      turn_sandbox_policy: %{"type" => "workspaceWrite", "writableRoots" => [workspace],
+        "networkAccess" => false, "excludeTmpdirEnvVar" => true, "excludeSlashTmp" => true}}}
+  end
+  defp selected_session_policies(_workspace, _remote, true), do: {:error, :remote_repair_not_supported}
+  defp selected_session_policies(workspace, host, false), do: session_policies(workspace, host)
+
+  defp session_policies(workspace, nil) do""")
+edit(lib / "agent_runner.ex",
+     '  defp run_on_worker_host(issue, codex_update_recipient, opts, worker_host) do',
+     """  defp run_on_worker_host(%Issue{native_ref: %{"pr_repair" => _}} = issue, recipient, _opts, nil) do
+    adapter = SymphonyElixir.GitHubProjects.Adapter
+    repair = SymphonyElixir.GitHubProjects.PRRepair
+    repair.run(issue, fn workspace, task, prompt ->
+      with {:ok, session} <- AppServer.start_session(workspace, pr_repair: true) do
+        try do
+          case AppServer.run_turn(session, prompt, task, on_message: codex_message_handler(recipient, task)) do
+            {:ok, _} -> :ok
+            {:error, _} -> {:error, :worker_failed}
+          end
+        after
+          AppServer.stop_session(session)
+        end
+      end
+    end, fn -> adapter.in_review?(issue) end,
+    fn status, note -> adapter.repair_handoff(issue, status, note) end)
+  end
+  defp run_on_worker_host(%Issue{native_ref: %{"pr_repair" => _}}, _, _, _), do: {:error, :remote_repair_not_supported}
+
+  defp run_on_worker_host(issue, codex_update_recipient, opts, worker_host) do""")
 edit(lib / "tracker.ex", '    "github" => SymphonyElixir.GitHub.Adapter,',
      '    "github" => SymphonyElixir.GitHub.Adapter,\n    "github_projects" => SymphonyElixir.GitHubProjects.Adapter,')
 edit(lib / "agent_runner.ex", """          with :ok <- Workspace.run_before_run_hook(workspace, issue, worker_host) do

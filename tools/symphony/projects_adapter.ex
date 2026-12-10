@@ -3,6 +3,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @behaviour SymphonyElixir.Tracker
   require Logger
   alias SymphonyElixir.{Config, Tracker.Issue}
+  alias SymphonyElixir.GitHubProjects.PRRepair
 
   @project """
   query($owner:String!, $number:Int!, $after:String) {
@@ -75,14 +76,35 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @impl true
   def fetch_issues_by_states(states) do
     with {:ok, _, issues} <- snapshot() do
-      # In Design and In Progress are only for reconciliation, not fresh claims or crash retries.
-      {:ok, Enum.filter(issues, &(&1.state in states and &1.state == @ready))}
+      ready = Enum.filter(issues, &(&1.state in states and &1.state == @ready))
+      repair = if @review in states, do: PRRepair.candidates(Enum.filter(issues, &(&1.state == @review))), else: []
+      {:ok, ready ++ repair}
     end
   end
 
   @impl true
   def fetch_issues_by_ids(ids) do
-    with {:ok, _, issues} <- snapshot(), do: {:ok, Enum.filter(issues, &(&1.id in ids))}
+    with {:ok, _, issues} <- snapshot() do
+      matched = Enum.filter(issues, &(&1.id in ids))
+      repairs = PRRepair.candidates(Enum.filter(matched, &(&1.state == @review))) |> Map.new(&{&1.id, &1})
+      {:ok, Enum.map(matched, fn
+        %Issue{state: @review} = issue -> Map.get(repairs, issue.id, %{issue | dispatchable: false})
+        issue -> issue
+      end)}
+    end
+  end
+
+  def in_review?(%Issue{id: id}) do
+    case snapshot() do
+      {:ok, _, issues} -> Enum.any?(issues, &(&1.id == id and &1.state == @review))
+      _ -> false
+    end
+  end
+
+  def repair_handoff(issue, status, note) when status in [@human, @blocked] do
+    with :ok <- change(issue.id, @review, status) do
+      add_handoff_comment(issue, @comment_marker <> "\nSymphony PR repair: " <> note)
+    end
   end
 
   def claim(%Issue{id: id} = issue) do

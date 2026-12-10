@@ -5,7 +5,7 @@ tracker:
     owner: luisaugusto
     number: 1
     repo: luisaugusto/tabletop-ledger
-  active_states: ["Ready", "In Design", "In Progress"]
+  active_states: ["Ready", "In Design", "In Progress", "In Review"]
   terminal_states: ["Done", "Canceled"]
 polling:
   interval_ms: 30000

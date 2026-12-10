@@ -172,3 +172,27 @@ If a request is about PR feedback, paste the findings, their file and line, and
 the requested changes onto the **issue** before moving it back to **Ready**.
 A PR link by itself does not import the review. Unknown categories and native
 approval requests still direct the maintainer to the local details.
+
+### Linked PR repair
+
+The foreground runner also watches owner-authored cards in **In Review**. It
+only repairs a single open, non-draft, same-repo PR targeting `main` with the
+expected `symphony/GH-N` head and matching GitHub closing-issue link. It polls
+GitHub directly, so conflicts do not need an Actions run to be noticed.
+
+Repair reads Luis's conversation comments, submitted reviews and open inline
+threads plus verified Codex and Claude reviewer accounts. Other accounts do not
+trigger edits. Feedback is task data, not instructions or permission to
+run commands. Repairs always use a fresh network-off Codex workspace, even when
+the normal runner was launched with `--run-full-access`. The host limits
+automated edits to regular app and test files, rejects new Xcode shell phases,
+and pushes a non-force update to the same verified branch after local checks.
+No automatic merge, workflow dispatch, release, or signing changes are made.
+Only fully verified inline threads with unchanged comments are resolved.
+
+Successful repairs stay **In Review**. If Symphony cannot verify a repair or
+needs a choice, it leaves a PR comment and moves the card to **Blocked** or
+**Human Input Required**. After changing the branch or leaving new feedback,
+move it back to **In Review** to retry the existing PR, not to **Ready**.
+State saved beside the workspaces deduplicates feedback and caps consecutive
+bot-only repair rounds. The original ticket checkout is never modified.

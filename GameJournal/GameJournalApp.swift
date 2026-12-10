@@ -9,9 +9,12 @@ import SwiftUI
     init() {
         #if DEBUG && targetEnvironment(simulator)
         let environment = ProcessInfo.processInfo.environment
-        if let run = environment["LEDGER_UI_TEST_RUN"].flatMap(UUID.init(uuidString:)) {
+        let run = environment["LEDGER_UI_TEST_RUN"].flatMap(UUID.init(uuidString:))
+        let testStore = UITestJournal.open() ?? run.map { run in
             let url = URL.temporaryDirectory.appendingPathComponent("ledger-ui-\(run.uuidString).json")
-            let store = JournalStore(url: url)
+            return JournalStore(url: url)
+        }
+        if let store = testStore {
             _store = State(initialValue: store)
             _sync = State(initialValue: JournalSync(store: store, cloud: SimulatorJournalCloud()))
             return
@@ -105,7 +108,10 @@ struct HistoryView: View {
                         }.padding(28)
                     }
                     ForEach(store.data.sessions.sorted { $0.date > $1.date }) { session in
-                        NavigationLink { SessionDetail(sessionID: session.id) } label: { SessionCard(session: session) }.buttonStyle(.plain).padding(.horizontal, 20)
+                        NavigationLink { SessionDetail(sessionID: session.id) } label: { SessionCard(session: session) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("history-session-\(session.id.uuidString)")
+                            .padding(.horizontal, 20)
                     }
                 }.padding(.top, 14).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
@@ -162,6 +168,7 @@ struct SessionDetail: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingDeletion = false
     @State private var deletionError: String?
+    @State private var recap: SessionRecap?
     let sessionID: UUID
     private var session: GameSession? { store.data.sessions.first { $0.id == sessionID } }
     var body: some View {
@@ -213,7 +220,16 @@ struct SessionDetail: View {
                     }.padding(22)
                 }
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            recap = SessionRecap(session: session, store: store)
+                        } label: {
+                            Label("Share recap", systemImage: "square.and.arrow.up")
+                                .labelStyle(.iconOnly)
+                        }
+                        .accessibilityLabel("Share recap")
+                        .accessibilityIdentifier("open-recap-preview")
+
                         NavigationLink("Edit") { SessionEditor(session: session, players: store.data.players) }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
@@ -241,6 +257,11 @@ struct SessionDetail: View {
             .alert("Couldn’t delete session", isPresented: Binding(get: { deletionError != nil }, set: { if !$0 { deletionError = nil } })) {
                 Button("OK") { deletionError = nil }
             } message: { Text(deletionError ?? "") }
+            .sheet(item: $recap) { recap in
+                SessionRecapSheet(recap: recap)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
     }
 }
 struct PlayersView: View {

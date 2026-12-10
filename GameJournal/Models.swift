@@ -25,6 +25,29 @@ struct JournalData: Codable {
     var sessions: [GameSession] = []
     var sync: JournalSyncMetadata?
 }
+
+struct JournalSyncMetadata: Codable {
+    var account: String?
+    var enabled = false
+    var versions: [String: JournalVersion] = [:]
+}
+
+struct JournalVersion: Codable, Comparable {
+    let revision: Int64
+    let edit: UUID
+    var deleted = false
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.deleted != rhs.deleted { return rhs.deleted }
+        if lhs.revision != rhs.revision { return lhs.revision < rhs.revision }
+        return lhs.edit.uuidString < rhs.edit.uuidString
+    }
+
+    static func next(after previous: Self?, deleted: Bool = false) -> Self {
+        Self(revision: (previous?.revision ?? 0) + 1, edit: UUID(), deleted: deleted)
+    }
+}
+
 struct PlayerStats {
     var played: Int
     var wins: Int

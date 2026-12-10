@@ -66,18 +66,25 @@ The shared scheme instruments the **GameJournal application target**. The iOS
 XCTest suite runs production persistence/statistics code and renders the actual
 SwiftUI history, player list, session details, editor, profiles, launch, and
 artwork with synthetic fixtures. It also renders the iCloud Sync page at the
-largest Dynamic Type size and tests CloudKit asset encoding and storage
-reconciliation. `SyncInteractionTests` taps through the actual Me settings flow
-and both confirmation alerts in the simulator using an isolated test store and
-in-memory cloud transport. `Tests/main.swift` and `Tests/StoreTests.swift` also
-run as separate Foundation regression executables. The [two-device checklist](../docs/icloud-sync.md#two-device-checks)
+largest Dynamic Type size, tests CloudKit asset encoding and storage
+reconciliation, and checks the PNG exported from the recap preview.
+
+`SyncInteractionTests` taps through the Me settings flow and both confirmation
+alerts using an isolated test store and in-memory cloud transport.
+`SessionRecapUITests` opens a saved session from History, exercises the recap
+preview and native share sheet, and verifies saved journal bytes after dismissal.
+Both suites use synthetic scratch journals in Debug simulator builds.
+
+`Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
+regression executables. The [two-device checklist](../docs/icloud-sync.md#two-device-checks)
 covers live CloudKit and provisioning verification.
 
 `xccov view --report --json` exports the result bundle. The gate inventories
 **every `GameJournal/**/*.swift` file**, including newly added files. Every one
 must have a unique valid coverage entry with positive executable line counts.
 An unbuilt or missing production file, empty report, malformed counts, duplicate
-entry, or inconsistent fraction fails the job. All production Swift files count.
+entry, or inconsistent fraction fails the job. The threshold applies to the
+aggregate across all production Swift files.
 
 Only executable application lines are in the denominator. `Tests/`, generated
 build/toolchain sources, and third-party files outside the application source

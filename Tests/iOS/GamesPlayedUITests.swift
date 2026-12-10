@@ -110,7 +110,12 @@ final class GamesPlayedUITests: XCTestCase {
         app.buttons["game-session"].tap()
 
         let detail = app.navigationBars["Session"]
-        detail.buttons["Edit"].tap()
+        let actions = app.buttons["session-actions"]
+        XCTAssertTrue(actions.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        actions.tap()
+        let edit = app.buttons["Edit"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        edit.tap()
         let name = app.textFields["e.g. Everdell"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()

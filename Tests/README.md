@@ -33,27 +33,21 @@ a supervised disposable test environment, or hosted CI.
 
 ### Symphony local verification
 
-In a Symphony ticket checkout on the configured Mac, run the Foundation and
-Python checks above, then invoke the trusted host helper supplied with the ticket
-from the checkout.
+For a normal Symphony ticket, run the relevant Python and Foundation checks above.
+Compile the app and XCTest bundles for a generic Simulator destination.
 
 ```sh
-'/Users/luisaugusto/Development/tabletop-ledger-main/tools/symphony/local-simulator-test'
+xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/symphony \
+  CODE_SIGNING_ALLOWED=NO build-for-testing
 ```
 
-The helper uses the configured dedicated test iPhone in the default simulator
-set. If that phone is busy, it creates a temporary iPhone in the same set and
-deletes only that temporary device afterward. Do not manage simulator devices
-manually. The helper keeps DerivedData and results in a fresh
-`.symphony-local-ios-*` directory inside the checkout, excluded from Git. Use the
-coverage report path printed by the helper with the same gate:
-
-```sh
-python3 scripts/ci/coverage_gate.py '.symphony-local-ios-<run>/coverage.json' \
-  --summary '.symphony-local-ios-<run>/coverage.md'
-```
-
-These are native local XCTest and coverage checks, not a GitHub Actions run.
+The PR checks run the full native suite and enforce 70% app coverage. Report
+XCTest results from a test run. For an optional targeted run during debugging or
+screenshot capture in the full-access workflow, invoke the trusted host helper
+supplied with the ticket from the checkout and pass
+`--only-testing <target>/<class>/<method>`. The helper uses its dedicated iPhone
+or an owned temporary iPhone if that phone is busy.
 
 A repeat run refuses to reuse `build/ci/TestResults.xcresult`; move that bundle
 aside first. Reports from an earlier run are cleared before testing. Any compiler

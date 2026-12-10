@@ -26,7 +26,7 @@ final class SessionRecapUITests: XCTestCase {
         let name = app.textFields["e.g. Everdell"]
         XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 8))
         name.tap()
-        name.typeText(title)
+        name.typeText(title + "\n")
         saveSession(in: app)
 
         assertSessionDetail(title, in: app)
@@ -103,7 +103,9 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(image.label, "\(summary) Session photo excluded")
         attachPreview(app, named: "forest-photo-off")
 
-        includePhoto.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        let photoSwitch = includePhoto.switches.firstMatch
+        let toggleControl = photoSwitch.exists ? photoSwitch : includePhoto
+        toggleControl.tap()
         XCTAssertEqual(includePhoto.value as? String, "1")
         XCTAssertEqual(image.label, "\(summary) Session photo included")
         attachPreview(app, named: "forest-photo-on")
@@ -207,12 +209,13 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func saveSession(in app: XCUIApplication) {
-        let editor = app.scrollViews.firstMatch
-        let save = app.buttons["Save session"]
+        let editor = app.scrollViews["session-editor-scroll"]
+        XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let save = editor.buttons["Save session"]
         for _ in 0..<4 where !save.isHittable {
             editor.swipeUp()
         }
-        XCTAssertTrue(save.isHittable)
+        XCTAssertTrue(save.isHittable, "Expected Save session to be reachable by scrolling the editor")
         save.tap()
     }
 

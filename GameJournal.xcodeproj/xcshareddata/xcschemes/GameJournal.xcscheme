@@ -7,18 +7,21 @@
       </BuildActionEntry>
     </BuildActionEntries>
   </BuildAction>
-  <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES" codeCoverageEnabled="YES" onlyGenerateCoverageForSpecifiedTargets="YES">
+  <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="NO" codeCoverageEnabled="YES" onlyGenerateCoverageForSpecifiedTargets="YES">
     <Testables>
       <TestableReference skipped="NO" parallelizable="NO">
         <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="D00000000000000000000001" BuildableName="GameJournalTests.xctest" BlueprintName="GameJournalTests" ReferencedContainer="container:GameJournal.xcodeproj"/>
       </TestableReference>
       <TestableReference skipped="NO" parallelizable="NO">
-        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="E00000000000000000000010" BuildableName="GameJournalUITests.xctest" BlueprintName="GameJournalUITests" ReferencedContainer="container:GameJournal.xcodeproj"/>
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="E00000000000000000000001" BuildableName="GameJournalUITests.xctest" BlueprintName="GameJournalUITests" ReferencedContainer="container:GameJournal.xcodeproj"/>
       </TestableReference>
     </Testables>
     <CodeCoverageTargets>
       <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A00000000000000000000005" BuildableName="GameJournal.app" BlueprintName="GameJournal" ReferencedContainer="container:GameJournal.xcodeproj"/>
     </CodeCoverageTargets>
+    <EnvironmentVariables>
+      <EnvironmentVariable key="TABLETOP_LEDGER_TEST_JOURNAL" value="temporary" isEnabled="YES"/>
+    </EnvironmentVariables>
   </TestAction>
   <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugDocumentVersioning="YES" debugServiceExtension="internal" allowLocationSimulation="YES">
     <BuildableProductRunnable runnableDebuggingMode="0">

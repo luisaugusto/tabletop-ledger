@@ -16,12 +16,25 @@ private extension EnvironmentValues {
 
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [UUID] = []
-    @State private var store: JournalStore = {
+    @State private var store = makeStore()
+
+    @MainActor private static func makeStore() -> JournalStore {
         #if DEBUG && targetEnvironment(simulator)
-        if let fixture = UITestJournal.open() { return fixture }
+        if ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] != nil,
+           let fixture = UITestJournal.open() {
+            return fixture
+        }
+        #endif
+        #if DEBUG
+        if let testJournal = ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_JOURNAL"] {
+            // UI tests reuse this ID across launches to verify persistence in isolation.
+            let id = UUID(uuidString: testJournal) ?? UUID()
+            return JournalStore(url: .temporaryDirectory.appending(path: "test-journal-\(id).json"))
+        }
         #endif
         return JournalStore()
-    }()
+    }
+
     var body: some Scene {
         WindowGroup {
             LaunchExperience {
@@ -266,17 +279,20 @@ struct PlayersView: View {
     var body: some View {
         NavigationStack {
             List(store.data.players.filter { !$0.isMe }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { player in
-                NavigationLink { PlayerDetail(player: player) } label: {
+                NavigationLink(value: player) {
                     HStack { Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(Theme.forest); VStack(alignment: .leading) { Text(player.name).font(.headline); Text("\(PlayerStats.calculate(player.id, sessions: store.data.sessions).played) games together").font(.caption).foregroundStyle(.secondary) } }
                 }.listRowBackground(Color.white.opacity(0.55))
             }.scrollContentBackground(.hidden).background(Theme.cream).navigationTitle("Players")
                 .overlay { if store.data.players.count <= 1 { ContentUnavailableView("Your gaming circle", systemImage: "person.2", description: Text("Add players while logging a session. They’ll appear here automatically.")) } }
+                .navigationDestination(for: Player.self) { PlayerDetail(player: $0) }
+                .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
         }
     }
 }
 struct PlayerDetail: View {
     @Environment(JournalStore.self) var store
     var player: Player
+    var showsTotalSessionCount = false
     @State private var editing: GameSession?
     var body: some View {
         ScrollView {
@@ -292,8 +308,24 @@ struct PlayerDetail: View {
                     Text(myWins + theirWins == 0 ? "No head-to-head results yet" : "Your head-to-head win rate: \(Int((Double(myWins) / Double(myWins + theirWins) * 100).rounded()))%") .font(.subheadline.bold())
                     Text("Shared wins and sessions without a winner are excluded. Team membership is not tracked in v1.").font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Session history").font(.title2.bold())
-                ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { s in NavigationLink { SessionDetail(sessionID: s.id) } label: { SessionCard(session: s) }.buttonStyle(.plain) }
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Session history").font(.title2.bold())
+                    if showsTotalSessionCount {
+                        let count = store.data.sessions.count
+                        let countText: LocalizedStringKey = count == 1 ? "\(count) session" : "\(count) sessions"
+                        let countLabel: LocalizedStringKey = count == 1 ? "\(count) logged session" : "\(count) logged sessions"
+                        Text(countText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(Text(countLabel))
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { session in
+                    NavigationLink(value: session.id) { SessionCard(session: session) }
+                        .buttonStyle(.plain)
+                }
             }.padding(20)
         }.background(Theme.cream).navigationTitle(player.name)
     }
@@ -305,7 +337,8 @@ struct ProfileView: View {
     @State private var error: String?
     var body: some View {
         NavigationStack {
-            PlayerDetail(player: store.me).toolbar { Button("Edit name") { name = store.me.name; renaming = true } }
+            PlayerDetail(player: store.me, showsTotalSessionCount: true).toolbar { Button("Edit name") { name = store.me.name; renaming = true } }
+                .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
                 .alert("Your name", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Save") { let clean = name.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty { do { try store.renameMe(clean) } catch { self.error = error.localizedDescription } } } }
                 .alert("Couldn’t save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         }

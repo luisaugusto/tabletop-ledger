@@ -53,14 +53,24 @@ unset OPENAI_API_KEY
 export TABLETOP_PROJECT_TOKEN
 TABLETOP_PROJECT_TOKEN="$(gh auth token --hostname github.com)"
 export TABLETOP_WORKFLOW="$root/WORKFLOW.md"
+# Prepare the test dependency beams from this trusted checkout, never from a ticket.
+if [[ "$mode" == --run || "$mode" == --run-full-access ]]; then
+  if [[ ! -f "$runtime/.tabletop-ticket-tests-ready" ]]; then
+    if MIX_ENV=test mix deps.compile; then
+      touch "$runtime/.tabletop-ticket-tests-ready"
+    else
+      echo "Could not prepare optional offline adapter tests; normal runner access is unchanged." >&2
+    fi
+  fi
+fi
 export TABLETOP_EXPECTED_SANDBOX=workspace-write
 if [[ "$mode" == --*-full-access ]]; then
   TABLETOP_EXPECTED_SANDBOX=danger-full-access
 fi
-if [[ "$TABLETOP_EXPECTED_SANDBOX" == danger-full-access || "$quiet" == true ]]; then
+if [[ "$mode" == --run || "$mode" == --run-full-access || "$TABLETOP_EXPECTED_SANDBOX" == danger-full-access || "$quiet" == true ]]; then
   TABLETOP_WORKFLOW="$(mktemp "$store/.workflow.XXXXXX")"
   trap 'rm -f -- "$TABLETOP_WORKFLOW"' EXIT
-  python3 - "$root/WORKFLOW.md" "$TABLETOP_WORKFLOW" "$root/tools/symphony/local-simulator-test" "$TABLETOP_EXPECTED_SANDBOX" "$quiet" <<'PYWORKFLOW'
+  python3 - "$root/WORKFLOW.md" "$TABLETOP_WORKFLOW" "$root/tools/symphony/local-simulator-test" "$TABLETOP_EXPECTED_SANDBOX" "$quiet" "$root/tools/symphony/test-ticket" "$runtime/elixir" <<'PYWORKFLOW'
 import shlex
 import sys
 from pathlib import Path
@@ -97,6 +107,18 @@ if sys.argv[4] == "danger-full-access":
         "If the helper cannot find the configured phone or test, report the blocker; do not manage simulator devices yourself. "
         "Use the report path printed by the helper to verify the ticket's exact coverage requirement. "
         "Keep local result folders named .symphony-local-ios-* out of Git. These are native local tests, not GitHub Actions.\n"
+    )
+if Path(sys.argv[7]).parent.joinpath(".tabletop-ticket-tests-ready").is_file():
+    command = f"{shlex.quote(sys.argv[6])} --runtime {shlex.quote(sys.argv[7])}"
+    source += (
+        "\nFor Symphony adapter/test-source tickets whose acceptance calls for tools/symphony/run --test, "
+        f"run the trusted offline equivalent from the ticket root: {command}. "
+        "The host has prepared pinned test dependencies in advance. The helper alone may read that cache, "
+        "and compiles the candidate adapter and its tests only in an isolated throwaway directory. "
+        "It cannot fetch dependencies or test changes to the patch installer itself. Never invoke the "
+        "normal tools/symphony/run --test from a ticket: it may download or write outside the checkout. "
+        "If the offline suite passes, it satisfies the requested pinned adapter checks, even if a ticket "
+        "names the normal developer command. Do not add its scratch directory to Git.\n"
     )
 Path(sys.argv[2]).write_text(source)
 PYWORKFLOW
@@ -150,7 +172,7 @@ if [[ "$quiet" == true ]]; then
   printf '%s\n' 'Terminal dashboard disabled. Open http://127.0.0.1:4000/ with the default workflow. Stop with Ctrl-C.'
 fi
 # Keep the shell (and its cleanup trap) alive when a temporary workflow is in use.
-if [[ "$mode" == --run-full-access || "$quiet" == true ]]; then
+if [[ -n "${TABLETOP_WORKFLOW:-}" && "$TABLETOP_WORKFLOW" != "$root/WORKFLOW.md" ]]; then
   ./bin/symphony --i-understand-that-this-will-be-running-without-the-usual-guardrails \
     --logs-root "$store/logs" "$TABLETOP_WORKFLOW"
 else

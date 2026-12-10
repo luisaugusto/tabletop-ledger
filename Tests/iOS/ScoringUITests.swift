@@ -18,8 +18,9 @@ final class ScoringUITests: XCTestCase {
         reopen(app)
         openSession("Synthetic trail game", in: app)
         XCTAssertTrue(app.staticTexts["18"].exists)
-        openEditor(in: app)
-        XCTAssertEqual(app.textFields["Score for Me"].value as? String, "18")
+        let persistedScore = app.textFields["Score for Me"]
+        openEditor(in: app, readyWhen: persistedScore)
+        XCTAssertEqual(persistedScore.value as? String, "18")
     }
 
     func testLegacySessionCanEditAndRoundTripBothScoringFormats() {
@@ -195,14 +196,18 @@ final class ScoringUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Session"].exists, file: file, line: line)
     }
 
-    private func openEditor(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    private func openEditor(in app: XCUIApplication, readyWhen field: XCUIElement? = nil,
+                            file: StaticString = #filePath, line: UInt = #line) {
         let menu = app.buttons["session-actions"]
         XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 12), file: file, line: line)
         menu.tap()
         let edit = app.buttons["Edit"]
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8), file: file, line: line)
         edit.tap()
-        XCTAssertTrue(app.navigationBars["Edit session"].waitForExistence(timeout: 8), file: file, line: line)
+        // Watch the editor content directly when the caller needs a particular field.
+        // The navigation bar can still be transitioning after the menu closes.
+        let editor = field ?? app.navigationBars["Edit session"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 12), "Expected the session editor to open", file: file, line: line)
     }
 
     private func openCategories(_ button: String, in app: XCUIApplication) {

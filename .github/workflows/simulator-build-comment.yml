@@ -1,0 +1,34 @@
+name: Simulator build PR comment
+
+on:
+  workflow_run:
+    workflows: ["PR tests"]
+    types: [completed]
+
+# The checkout and script come from the default branch, never the PR.
+# Do not download or execute any artifact or cache in this write-capable workflow.
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: simulator-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  queue: max
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci/simulator_build_comment.py
+          sparse-checkout-cone-mode: false
+      - name: Link the simulator artifact on its PR
+        run: python3 -B scripts/ci/simulator_build_comment.py
+        env:
+          GH_TOKEN: ${{ github.token }}

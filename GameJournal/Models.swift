@@ -36,6 +36,10 @@ struct GameSession: Identifiable, Codable, Hashable {
         }
         return titles
     }
+
+    func playAgainDraft() -> GameSession {
+        GameSession(game: game, entries: entries.map { Entry(playerID: $0.playerID) })
+    }
 }
 struct JournalData: Codable {
     var players: [Player] = [Player(name: "Me", isMe: true)]

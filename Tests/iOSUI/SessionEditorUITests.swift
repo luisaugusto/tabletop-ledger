@@ -52,7 +52,13 @@ final class SessionEditorUITests: XCTestCase {
         discardChanges(in: app)
 
         app.staticTexts["Atlas of Glass"].tap()
-        app.buttons["Edit"].tap()
+        let sessionActions = app.buttons["session-actions"]
+        XCTAssertTrue(sessionActions.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        sessionActions.tap()
+        let edit = app.buttons["Edit"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        edit.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
         XCTAssertEqual(title.value as? String, "Atlas of Glass")
         title.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["Atlas of Glass"].waitForExistence(timeout: 5))

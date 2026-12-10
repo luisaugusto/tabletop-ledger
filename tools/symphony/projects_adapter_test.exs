@@ -489,9 +489,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
   test "old stop receipts cannot suppress retries after the workspace fix" do
     stop = [@head, @previous, ["finding"]]
     refute PRRepair.stop_record?(%{"stopped" => stop}, "stopped", stop)
-    refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 2}, "stopped", stop)
-    assert PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 3}, "stopped", stop)
-    refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 3}, "stopped", [@previous, @head, []])
+    refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 3}, "stopped", stop)
+    assert PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 4}, "stopped", stop)
+    refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 4}, "stopped", [@previous, @head, []])
   end
 
   test "shared scheme permits an ordinary test target but refuses execution and external references" do
@@ -516,5 +516,13 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     assert check.(String.replace(scheme, "</TestAction>", fixture <> "</TestAction>"))
     refute check.(String.replace(scheme, "</TestAction>", String.replace(fixture, "TABLETOP_LEDGER_TEST_JOURNAL", "PATH") <> "</TestAction>"))
     refute check.(scheme <> "<")
+  end
+
+  test "host verification stages ordinary files only and refuses links or unmerged entries" do
+    regular = "100644 abc 0\tGameJournal/Foo.swift\0"
+    executable = "100755 abc 0\tTests/script.py\0"
+    assert {:ok, ["GameJournal/Foo.swift"]} = PRRepair.verification_files(regular <> executable)
+    assert {:error, :unsafe_local_verification} = PRRepair.verification_files(regular <> "120000 abc 0\tTests/link.swift\0")
+    assert {:error, :unsafe_local_verification} = PRRepair.verification_files("100644 abc 1\tTests/conflict.swift\0")
   end
 end

@@ -125,7 +125,6 @@ struct HistoryView: View {
 }
 struct StatsCard: View {
     @Environment(JournalStore.self) var store
-    @Environment(\.dynamicTypeSize) private var textSize
     var player: Player
     var linksToGames = false
 
@@ -133,62 +132,44 @@ struct StatsCard: View {
         let stats = PlayerStats.calculate(player.id, sessions: store.data.sessions)
         let friends = Set(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }
             .flatMap { $0.entries.map(\.playerID) }).subtracting([player.id]).count
-        let playedWith = metric("person.2", "\(friends)", "Played with")
-        let winRate = metric("trophy", stats.rate, "Win rate")
+        let gamesPlayed = metric("dice.fill", "\(stats.played)", "Games played")
 
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading) { Text(player.isMe ? "Your stats" : "\(player.name)’s stats").font(.headline); Text("All time").font(.caption).opacity(0.8) }
-            if linksToGames {
-                let layout = textSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(spacing: 12))
-                    : AnyLayout(HStackLayout(spacing: 4))
-                layout {
-                    let shape = RoundedRectangle(cornerRadius: 12)
+            HStack(spacing: 0) {
+                if linksToGames {
                     NavigationLink(value: ProfileRoute.gamesPlayed) {
-                        metric("dice.fill", "\(stats.played)", "Games played", showsChevron: true)
-                            .background(.white.opacity(0.12), in: shape)
-                            .overlay(shape.strokeBorder(Theme.cream.opacity(0.32)))
-                            .contentShape(shape)
+                        gamesPlayed.contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Games played")
                     .accessibilityValue("\(stats.played)")
                     .accessibilityIdentifier("profile.games-played")
-                    playedWith
-                    winRate
+                } else {
+                    gamesPlayed
                 }
-            } else {
-                HStack(spacing: 0) {
-                    metric("dice.fill", "\(stats.played)", "Games played")
-                    Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
-                    playedWith
-                    Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
-                    winRate
-                }
+                Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
+                metric("person.2", "\(friends)", "Played with")
+                Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
+                metric("trophy", stats.rate, "Win rate")
             }
         }.padding(20).foregroundStyle(Theme.cream).background(LinearGradient(colors: [Theme.forest, Theme.forest.opacity(0.9)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 22))
     }
 
-    private func metric(_ icon: String, _ value: String, _ label: String, showsChevron: Bool = false) -> some View {
-        VStack(spacing: linksToGames ? 5 : 7) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.title2)
-                    .foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53))
-                if showsChevron {
-                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-                }
-            }
-            .accessibilityHidden(true)
-            Text(value).font(.title2.bold()).monospacedDigit()
+    private func metric(_ icon: String, _ value: String, _ label: String) -> some View {
+        VStack(spacing: 7) {
+            Image(systemName: icon)
+                .font(.title2)
+                .foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53))
+                .accessibilityHidden(true)
+            Text(value).font(.title2.bold())
             Text(label)
                 .font(.caption)
-                .lineLimit(linksToGames && textSize.isAccessibilitySize ? nil : 1)
+                .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
         .multilineTextAlignment(.center)
-        .padding(.vertical, linksToGames ? 8 : 0)
     }
 }
 struct SessionCard: View {

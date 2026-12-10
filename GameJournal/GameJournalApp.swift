@@ -17,6 +17,7 @@ private extension EnvironmentValues {
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [UUID] = []
     @State private var store = makeStore()
+    private let boardGameGeek = BoardGameGeekCatalog.configured()
 
     @MainActor private static func makeStore() -> JournalStore {
         #if DEBUG && targetEnvironment(simulator)
@@ -54,6 +55,7 @@ private extension EnvironmentValues {
                     selectedTab = .history
                 }
             }.environment(store).tint(Theme.forest).preferredColorScheme(.light)
+                .environment(\.boardGameGeekCatalog, boardGameGeek)
                 .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
         }
     }

@@ -44,3 +44,17 @@ assert(GameSession.recentTitles(in: history, matching: "hillstar") == ["Hillstar
 assert(GameSession.recentTitles(in: history, matching: "unplayed game").isEmpty)
 assert(GameSession.recentTitles(in: [], matching: "").isEmpty)
 print("PASS: recent title substring and empty-query matching, original spelling, stable date order, deduplication, limit, empty and unmatched history")
+
+let endpoint = "https://catalog.invalid/search"
+let client = BoardGameGeekClient(endpoint: endpoint)!
+let query = "Paper & Rain? 紙"
+let request = try client.searchRequest(for: query)
+let payload = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: String]
+assert(request.url?.absoluteString == endpoint && request.httpMethod == "POST")
+assert(request.allHTTPHeaderFields == ["Content-Type": "application/json"])
+assert(payload == ["query": query])
+for invalidEndpoint in ["", "http://catalog.invalid/search", "https://user@catalog.invalid/search",
+                        "https://catalog.invalid/search?token=placeholder", "https://catalog.invalid/search#fragment"] {
+    assert(BoardGameGeekClient(endpoint: invalidEndpoint) == nil)
+}
+print("PASS: catalog proxy request uses HTTPS and sends only the title, without authentication or URL parameters")

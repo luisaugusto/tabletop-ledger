@@ -18,7 +18,8 @@ To install a reviewed PR on an iPhone with TestFlight, see [iPhone PR previews](
 - Read-only session detail screens with an Edit action. Unsaved changes are discarded only after confirmation.
 - Optional photo-library selection and camera capture. Images are resized to a maximum 1600 pixels and JPEG-encoded, stripping source metadata. Camera permission is requested only when you tap Take photo.
 - Player profiles and histories, multiple-winner-aware win rates, and head-to-head counts.
-- Local atomic JSON persistence, including photo data. No network upload, accounts, or analytics. New players are added to the internal list only when their session is saved.
+- Local atomic JSON persistence, including photo data. New players are added to the internal list only when their session is saved.
+- Recent-title suggestions and optional BoardGameGeek search. Catalog lookup sends only the game title. [BoardGameGeek setup and rollout](docs/boardgamegeek.md)
 
 ## Statistics
 
@@ -28,7 +29,7 @@ Every selected winner receives one win. Win-rate denominators include only sessi
 
 - Xcode Debug iPhone Simulator builds and model regression tests pass. Simulator resources use local ad-hoc signing.
 - Foundation tests passed: ties/multiple winners, losses, no-result exclusion, zero denominator, Codable round-trip, photo-byte round-trip, atomic disk write/read.
-- Run core tests: `swiftc GameJournal/Models.swift Tests/main.swift -o /tmp/gamejournal-tests && /tmp/gamejournal-tests`.
+- Run core tests with `bash scripts/ci/foundation-tests.sh`.
 - Simulator launch verified on iPhone 18 Pro / iOS 27.2: installed, launched, and visually checked the rendered home screen. The earlier CoreSimulator version mismatch is no longer blocking launch. Session detail/edit navigation, saving, cancellation, and launch animation have been checked in the simulator. Broader device testing remains pending.
 
 ## TestFlight
@@ -37,7 +38,7 @@ The [production TestFlight workflow guide](docs/testflight.md) covers the daily 
 
 ## Intentionally not done yet
 
-- iCloud syncing, a backend, user accounts, game lookup/autofill, team management, monetization.
+- iCloud syncing, user accounts, team management, monetization.
 - Public App Store release and privacy-policy/support pages.
 - End-to-end device validation of camera, Photos picker, keyboard behavior, accessibility/Dynamic Type, and relaunch persistence.
 - Session deletion/export and player merging. Existing records can be edited.

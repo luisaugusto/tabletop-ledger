@@ -13,12 +13,17 @@ struct Entry: Identifiable, Codable, Hashable {
 }
 struct GameSession: Identifiable, Codable, Hashable {
     var id = UUID()
-    var game: String = ""
+    var game: String = "" {
+        didSet {
+            if game != oldValue { boardGameGeekID = nil }
+        }
+    }
     var date = Date()
     var entries: [Entry] = []
     var rating = 0
     var notes = ""
     var photo: Data? = nil
+    var boardGameGeekID: Int? = nil
 
     static func recentTitles(in sessions: [GameSession], matching query: String) -> [String] {
         let foldedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -38,7 +43,8 @@ struct GameSession: Identifiable, Codable, Hashable {
     }
 
     func playAgainDraft() -> GameSession {
-        GameSession(game: game, entries: entries.map { Entry(playerID: $0.playerID) })
+        GameSession(game: game, entries: entries.map { Entry(playerID: $0.playerID) },
+                    boardGameGeekID: boardGameGeekID)
     }
 }
 struct JournalData: Codable {

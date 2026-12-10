@@ -20,6 +20,7 @@ shutil.copyfile(own / "pr_repair.ex", lib / "github_projects/pr_repair.ex")
 (root / "priv").mkdir(exist_ok=True)
 shutil.copyfile(own / "pr_repair_codex.py", root / "priv/pr_repair_codex.py")
 shutil.copyfile(own / "pr_repair_scheme.py", root / "priv/pr_repair_scheme.py")
+shutil.copyfile(own / "local-simulator-test", root / "priv/local-simulator-test")
 edit(lib / "codex/app_server.ex",
      'start_port(expanded_workspace, worker_host, dynamic_tool_binding) do',
      'start_port(expanded_workspace, worker_host, dynamic_tool_binding, Keyword.get(opts, :pr_repair, false)) do')

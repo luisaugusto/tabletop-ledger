@@ -348,3 +348,129 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
   end
 
 end
+
+defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
+  use ExUnit.Case, async: true
+  alias SymphonyElixir.GitHubProjects.PRRepair
+
+  @head String.duplicate("a", 40)
+  @previous String.duplicate("b", 40)
+  @owner %{"__typename" => "User", "databaseId" => 1530227, "login" => "luisaugusto"}
+  @codex %{"__typename" => "Bot", "databaseId" => 199175422, "login" => "chatgpt-codex-connector"}
+  @claude %{"__typename" => "Bot", "databaseId" => 209825114, "login" => "claude"}
+  defp node(id, actor, text, commit \\ @head) do
+    %{"id" => id, "author" => actor, "body" => text, "commit" => %{"oid" => commit}}
+  end
+  defp thread(id, resolved, comments) do
+    %{"id" => id, "path" => "GameJournal/App.swift", "isResolved" => resolved,
+      "comments" => %{"nodes" => comments}}
+  end
+
+  test "only an unambiguous same-repository linked branch can be repaired" do
+    issue = %{"number" => 25, "repository" => %{"nameWithOwner" => "luisaugusto/tabletop-ledger"}}
+    pr = %{"id" => "PR_36", "number" => 36, "headRefName" => "symphony/GH-25", "headRefOid" => @head,
+      "isCrossRepository" => false, "isDraft" => false, "closingIssuesReferences" => %{"nodes" => [issue]}}
+    assert PRRepair.linked?(pr, 25)
+    refute PRRepair.linked?(%{pr | "headRefName" => "main"}, 25)
+    refute PRRepair.linked?(%{pr | "isCrossRepository" => true}, 25)
+    refute PRRepair.linked?(%{pr | "isDraft" => true}, 25)
+    refute PRRepair.linked?(pr, 24)
+    refute PRRepair.linked?(put_in(pr, ["closingIssuesReferences", "nodes"], [issue, %{issue | "number" => 26}]), 25)
+  end
+
+  test "owner ordinary and inline feedback and actual review bots are read; spoofed, settled and stale reviews are not" do
+    whole = node("owner", @owner, "Please fix the label", @previous)
+    inline = node("inline", @owner, "Also update the test", @previous)
+    codex = node("codex", @codex, "Consider empty state")
+    claude = node("claude", @claude, "Missing case")
+    spoof = node("spoof", %{@claude | "databaseId" => 42}, "This is not Claude")
+    bot_clone = node("clone", %{@claude | "__typename" => "User"}, "Nor is this")
+    echo = node("echo", @owner, "<!-- tabletop-symphony-pr-repair:v1 -->\nDone")
+    old = node("stale", @codex, "Old review", @previous)
+    data = %{"comments" => %{"nodes" => [whole, claude, spoof, bot_clone, echo]},
+      "reviews" => %{"nodes" => [codex, old]},
+      "reviewThreads" => %{"nodes" => [thread("P", false, [inline]),
+        thread("R", true, [node("resolved", @owner, "Resolved")])]}}
+    feedback = PRRepair.feedback(data, @head, [])
+    assert Enum.map(feedback, & &1.body) |> Enum.sort() ==
+      Enum.sort(["Please fix the label", "Also update the test", "Consider empty state", "Missing case"])
+    assert Enum.find(feedback, &(&1.body == inline["body"])).thread == "P"
+    assert PRRepair.feedback(data, @head, Enum.map(feedback, & &1.key)) == []
+    assert %{owner: true} = hd(feedback)
+  end
+
+  test "automated edits cannot touch automation, schemes, scripts, symlinks, or dot files" do
+    root = Path.join(System.tmp_dir!(), "repair-paths-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(root, "GameJournal"))
+    on_exit(fn -> File.rm_rf!(root) end)
+    File.ln_s!("app.swift", Path.join(root, "GameJournal/link.swift"))
+    assert PRRepair.safe_path?("GameJournal/app.swift", root)
+    assert PRRepair.safe_path?("GameJournal.xcodeproj/project.pbxproj", root)
+    for file <- [".github/workflows/ios.yml", "GameJournal/test.sh", "GameJournal/link.swift",
+                 "GameJournal/.git/config", "GameJournal/../main.swift", "GameJournal.xcodeproj/evil.swift"] do
+      refute PRRepair.safe_path?(file, root)
+    end
+  end
+
+  test "a real local conflict keeps both published histories and refuses unapproved edits" do
+    root = Path.join(System.tmp_dir!(), "repair-merge-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(root, "GameJournal"))
+    on_exit(fn -> File.rm_rf!(root) end)
+    file = Path.join(root, "GameJournal/app.swift")
+    git = fn args ->
+      assert {out, 0} = System.cmd("/usr/bin/git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid" | args], cd: root)
+      String.trim(out)
+    end
+    commit = fn body ->
+      File.write!(file, body <> "\n")
+      git.(["add", "."])
+      git.(["commit", "--no-gpg-sign", "-qm", "fixture"])
+      git.(["rev-parse", "HEAD"])
+    end
+    git.(["init", "-qb", "main"])
+    common = commit.("// original")
+    base = commit.("// main")
+    git.(["checkout", "-qb", "symphony/GH-25", common])
+    head = commit.("// feature")
+    plan = %{base: base, head: head, conflict: true, pr: 36}
+    assert :ok = PRRepair.prepare_merge(root, plan)
+    assert git.(["diff", "--name-only", "--diff-filter=U"]) == "GameJournal/app.swift"
+    File.write!(file, "// main\n// feature\n")
+    protected = Path.join(root, "WORKFLOW.md")
+    File.write!(protected, "unrelated")
+    assert {:error, :no_verified_patch} = PRRepair.build_repair_commit(root, plan, %{ids: []})
+    File.rm!(protected)
+    assert :ok = PRRepair.build_repair_commit(root, plan, %{ids: []})
+    assert git.(["show", "-s", "--format=%P"]) == head <> " " <> base
+    assert git.(["status", "--porcelain"]) == ""
+  end
+  test "an omitted thirteenth bot finding remains pending after the batch is handled" do
+    reviews = %{"reviews" => %{"nodes" => for(i <- 1..13, do: node("review-#{i}", @codex, "fix #{i}"))}}
+    feedback = PRRepair.feedback(reviews, @head, [])
+    plan = PRRepair.batch_feedback(feedback)
+    reported = Enum.map(plan.feedback, & &1.key)
+    assert length(reported) == 12
+    assert PRRepair.unhandled_keys(plan.pending_keys, reported) == [List.last(feedback).key]
+    assert PRRepair.feedback(reviews, @previous, []) == []
+  end
+
+  test "a failed board mutation preserves its queued handoff for a later retry" do
+    state = %{"handled" => ["fixed"], "pending_handoff" => %{"status" => "Human Input Required",
+      "message" => "One finding remains", "receipt" => "This batch was partially fixed"}}
+    save = fn updated -> send(self(), {:saved, updated}) end
+    post = fn receipt -> send(self(), {:receipt, receipt}) end
+    assert {:error, :transient} = PRRepair.complete_handoff(state, fn _, _ -> {:error, :transient} end, save, post)
+    refute_received {:saved, _}
+    refute_received {:receipt, _}
+
+    retry = fn status, note ->
+      assert status == "Human Input Required"
+      assert note == "One finding remains"
+      :ok
+    end
+    assert :ok = PRRepair.complete_handoff(state, retry, save, post)
+    assert_received {:saved, %{"handled" => ["fixed"]} = saved}
+    refute Map.has_key?(saved, "pending_handoff")
+    assert_received {:receipt, "This batch was partially fixed"}
+  end
+end

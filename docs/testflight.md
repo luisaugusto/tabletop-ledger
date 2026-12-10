@@ -34,6 +34,21 @@ In App Store Connect, open an editable iOS App Store version matching `MARKETING
 
 The run summary gives the marketing version, build number, source commit, and App Store Connect link. **Uploaded** means Apple processing or App Store availability still needs confirmation. **Ready to select** means Apple processed the standard build, export compliance is confirmed, and the matching iOS App Store version is editable. Open that version's **Build** picker and verify the reported version and build number. The owner selects the build, manages the listing, submits it for review, and controls release.
 
+## Daily App Store version bump
+
+**App Store version bump** checks `main` at 16:13 UTC daily. It can also run on demand from `main`. It reads the iOS App Store version for `app.luis.GameJournal` whose version string matches `main`. Approved versions awaiting release, processing for distribution, and released versions can advance the patch. For example, approval of `1.0.1` opens a PR that sets the app's Debug and Release `MARKETING_VERSION` to `1.0.2`.
+
+The workflow serializes runs, checks for an open PR with the same bump, and rechecks `main` before opening a PR. If a run creates the branch and stops before opening the PR, a later run can reuse the branch after verifying its contents. The PR goes through the regular review and test checks.
+
+Create these GitHub environments with deployments restricted to `main`.
+
+| Environment | Configuration |
+| --- | --- |
+| `app-store-version-check` | Set `ASC_KEY_ID`, `ASC_ISSUER_ID`, and `ASC_PRIVATE_KEY` to a dedicated App Store Connect team API key with the least privilege needed to list apps and read their App Store versions. |
+| `app-store-version-pr` | Set the `VERSION_PR_APP_ID` variable and the `VERSION_PR_APP_PRIVATE_KEY` secret for a GitHub App installed on this repository with Contents and Pull requests write access. |
+
+The built-in GitHub token has read-only permissions. Only the PR job mints a short-lived installation token for the repository so the bot's PR can run the normal `pull_request` checks. App Store Connect credentials are available only to the lookup step.
+
 ## Confirm delivery
 
 After configuring the environment, dispatch **Production TestFlight** from `main` and check the run summary for the version, build number, and App Store Connect build ID. In App Store Connect, open **Tabletop Ledger → TestFlight → iOS Builds** and select that version and build. Check the processing status, export compliance, **What to Test**, and access for the configured internal group. An upload can succeed while Apple is still processing. If the wait times out, check Apple's status and processing email, then rerun to resume. If the workflow reports an unconfirmed declaration, inspect **Export Compliance** for that build, resolve any missing declaration through App Store Connect, and rerun. A rejected build leaves the previous checkpoint available. A second dispatch with identical shipping inputs should report a skip before signing and archiving and confirm that the current internal group has access.

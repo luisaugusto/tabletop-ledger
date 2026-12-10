@@ -22,10 +22,12 @@ store="$HOME/Library/Application Support/TabletopSymphony"
 pin=be10a1b79df723d6d7612b5651c8522704dafb2e
 for tool in git elixir mix python3; do command -v "$tool" >/dev/null || { echo "Missing $tool"; exit 1; }; done
 fingerprint=$(cat "$root/tools/symphony/"{patch_runtime.py,projects_adapter.ex,projects_adapter_test.exs,pr_repair.ex,pr_repair_codex.py,pr_repair_scheme.py,pr_repair_smoke.ex} | shasum -a 256 | cut -c1-16)
-ticket_source_hash=$(shasum -a 256 < "$root/tools/symphony/test-ticket" | cut -d ' ' -f1)
-fingerprint=$(printf '%s:%s' "$fingerprint" "$ticket_source_hash" | shasum -a 256 | cut -c1-16)
 runtime="$store/runtime-$pin-$fingerprint"
 mkdir -p "$store"
+# The embedded verifier is an additional runtime build input.
+ticket_source_hash=$(shasum -a 256 < "$root/tools/symphony/test-ticket" | cut -d ' ' -f1)
+ticket_fingerprint=$(printf '%s:%s' "$fingerprint" "$ticket_source_hash" | shasum -a 256 | cut -c1-16)
+runtime="$store/runtime-$pin-$ticket_fingerprint"
 if [ ! -f "$runtime/.tabletop-ready" ]; then
   stage="$(mktemp -d "$store/.build.XXXXXX")"
   trap 'rm -rf "$stage"' EXIT

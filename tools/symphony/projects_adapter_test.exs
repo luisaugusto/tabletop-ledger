@@ -438,6 +438,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     end
     git.(["init", "-qb", "main"])
     common = commit.("// original")
+    File.mkdir_p!(Path.join(root, ".github/workflows"))
+    inherited = Path.join(root, ".github/workflows/fixture.yml")
+    File.write!(inherited, "name: Published on main\n\n")
     base = commit.("// main")
     git.(["checkout", "-qb", "symphony/GH-25", common])
     head = commit.("// feature")
@@ -449,7 +452,15 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     File.write!(protected, "unrelated")
     assert {:error, :no_verified_patch} = PRRepair.build_repair_commit(root, plan, %{ids: []})
     File.rm!(protected)
+    File.write!(file, "// main\n// feature" <> " " <> "\n")
+    assert {:error, :repair_diff_check_failed} = PRRepair.build_repair_commit(root, plan, %{ids: []})
+
+    # Recreate the original merge index for a separate clean candidate.
+    git.(["merge", "--abort"])
+    assert :ok = PRRepair.prepare_merge(root, plan)
+    File.write!(file, "// main\n// feature\n")
     assert :ok = PRRepair.build_repair_commit(root, plan, %{ids: []})
+    assert File.read!(inherited) == "name: Published on main\n\n"
     assert git.(["show", "-s", "--format=%P"]) == head <> " " <> base
     assert git.(["status", "--porcelain"]) == ""
   end

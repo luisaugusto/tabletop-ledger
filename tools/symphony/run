@@ -56,7 +56,7 @@ export TABLETOP_WORKFLOW="$root/WORKFLOW.md"
 # Prepare the test dependency beams from this trusted checkout, never from a ticket.
 if [[ "$mode" == --run || "$mode" == --run-full-access ]]; then
   if [[ ! -f "$runtime/.tabletop-ticket-tests-ready" ]]; then
-    if MIX_ENV=test mix deps.compile; then
+    if MIX_ENV=test mix deps.get --check-locked && MIX_ENV=test mix deps.compile; then
       touch "$runtime/.tabletop-ticket-tests-ready"
     else
       echo "Could not prepare optional offline adapter tests; normal runner access is unchanged." >&2

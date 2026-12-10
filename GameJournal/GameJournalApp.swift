@@ -1,20 +1,40 @@
 import SwiftUI
 
+private struct ReturnToHistoryKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
+}
+
+private extension EnvironmentValues {
+    var returnToHistory: () -> Void {
+        get { self[ReturnToHistoryKey.self] }
+        set { self[ReturnToHistoryKey.self] = newValue }
+    }
+}
+
 @main struct GameJournalApp: App {
     private enum Tab: Hashable { case history, players, profile }
 
     @State private var store = GameJournalApp.makeStore()
     @State private var selectedTab: Tab = .history
+    @State private var historyPath: [UUID] = []
 
     var body: some Scene {
         WindowGroup {
             LaunchExperience {
                 TabView(selection: $selectedTab) {
-                    HistoryView().tabItem { Label("History", systemImage: "calendar") }.tag(Tab.history)
-                    PlayersView().tabItem { Label("Players", systemImage: "person.2") }.tag(Tab.players)
+                    HistoryView(path: $historyPath)
+                        .tabItem { Label("History", systemImage: "calendar") }
+                        .tag(Tab.history)
+                    PlayersView()
+                        .tabItem { Label("Players", systemImage: "person.2") }
+                        .tag(Tab.players)
                     ProfileView { selectedTab = .players }
                         .tabItem { Label("Me", systemImage: "person.crop.circle") }
                         .tag(Tab.profile)
+                }
+                .environment(\.returnToHistory) {
+                    historyPath.removeAll()
+                    selectedTab = .history
                 }
             }.environment(store).tint(Theme.forest).preferredColorScheme(.light)
                 .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
@@ -30,9 +50,10 @@ import SwiftUI
 }
 struct HistoryView: View {
     @Environment(JournalStore.self) var store
+    @Binding var path: [UUID]
     @State private var editing: GameSession?
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 0) {
                     GeometryReader { proxy in
@@ -53,7 +74,7 @@ struct HistoryView: View {
                         }.padding(28)
                     }
                     ForEach(store.data.sessions.sorted { $0.date > $1.date }) { session in
-                        NavigationLink { SessionDetail(sessionID: session.id) } label: { SessionCard(session: session) }
+                        NavigationLink(value: session.id) { SessionCard(session: session) }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("history-session-\(session.id.uuidString)")
                             .padding(.horizontal, 20)
@@ -64,6 +85,7 @@ struct HistoryView: View {
                     .padding(.top, -26)
                 }
             }.coordinateSpace(name: "journalScroll").scrollBounceBehavior(.always).background(Theme.cream).toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
                 .safeAreaInset(edge: .bottom) { Button { editing = GameSession(entries: [Entry(playerID: store.me.id)]) } label: { Label("Log game", systemImage: "plus").font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity).frame(minHeight: 44).background(Theme.rust, in: RoundedRectangle(cornerRadius: 14)) }.padding(.horizontal, 20).padding(.vertical, 6).background(Theme.cream.opacity(0.96)) }
                 .sheet(item: $editing) { draft in NavigationStack { SessionEditor(session: draft, players: store.data.players) } }
         }
@@ -142,8 +164,23 @@ struct SessionCard: View {
     }
 }
 struct SessionDetail: View {
+    private enum Sheet: Identifiable {
+        case replay(GameSession)
+        case recap(SessionRecap)
+
+        var id: UUID {
+            switch self {
+            case .replay(let draft): draft.id
+            case .recap(let recap): recap.id
+            }
+        }
+    }
+
     @Environment(JournalStore.self) private var store
-    @State private var recap: SessionRecap?
+    @Environment(\.returnToHistory) private var returnToHistory
+    @State private var sheet: Sheet?
+    @State private var showingEditor = false
+    @State private var replaySaved = false
     let sessionID: UUID
     private var session: GameSession? { store.data.sessions.first { $0.id == sessionID } }
     var body: some View {
@@ -195,17 +232,25 @@ struct SessionDetail: View {
                     }.padding(22)
                 }
                 .toolbar {
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button {
-                            recap = SessionRecap(session: session, store: store)
-                        } label: {
-                            Label("Share recap", systemImage: "square.and.arrow.up")
-                                .labelStyle(.iconOnly)
-                        }
-                        .accessibilityLabel("Share recap")
-                        .accessibilityIdentifier("open-recap-preview")
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button("Play Again", systemImage: "arrow.clockwise") {
+                                sheet = .replay(session.playAgainDraft())
+                            }
+                            .accessibilityHint("Opens a new session with the same game and players")
 
-                        NavigationLink("Edit") { SessionEditor(session: session, players: store.data.players) }
+                            Button("Share recap", systemImage: "square.and.arrow.up") {
+                                sheet = .recap(SessionRecap(session: session, store: store))
+                            }
+
+                            Button("Edit", systemImage: "pencil") {
+                                showingEditor = true
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                        }
+                        .accessibilityLabel("Session actions")
+                        .accessibilityIdentifier("session-actions")
                     }
                 }
             } else {
@@ -213,11 +258,31 @@ struct SessionDetail: View {
             }
         }.background(Theme.cream).navigationTitle("Session").navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
-            .sheet(item: $recap) { recap in
-                SessionRecapSheet(recap: recap)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
+            .navigationDestination(isPresented: $showingEditor) {
+                if let session {
+                    SessionEditor(session: session, players: store.data.players)
+                }
             }
+            .sheet(item: $sheet, onDismiss: returnToHistoryAfterReplay) { sheet in
+                switch sheet {
+                case .replay(let draft):
+                    NavigationStack {
+                        SessionEditor(session: draft, players: store.data.players) {
+                            replaySaved = true
+                        }
+                    }
+                case .recap(let recap):
+                    SessionRecapSheet(recap: recap)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                }
+            }
+    }
+
+    private func returnToHistoryAfterReplay() {
+        guard replaySaved else { return }
+        replaySaved = false
+        returnToHistory()
     }
 }
 struct PlayersView: View {

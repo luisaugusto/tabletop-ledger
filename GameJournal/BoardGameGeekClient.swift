@@ -51,12 +51,31 @@ struct BoardGameGeekClient: Sendable {
         return request
     }
 
-    func search(_ query: String) async throws -> [BoardGameGeekMatch] {
-        let request = try searchRequest(for: query)
-        let (data, response) = try await Self.session.data(for: request, delegate: RejectRedirects())
-        guard let response = response as? HTTPURLResponse, response.statusCode == 200 else {
-            throw URLError(.badServerResponse)
+    func search(
+        _ query: String,
+        send: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
+            try await BoardGameGeekClient.session.data(for: request, delegate: RejectRedirects())
         }
-        return try JSONDecoder().decode(SearchResponse.self, from: data).results
+    ) async throws -> [BoardGameGeekMatch] {
+        let request = try searchRequest(for: query)
+        while true {
+            try Task.checkCancellation()
+            let (data, response) = try await send(request)
+            try Task.checkCancellation()
+            guard let response = response as? HTTPURLResponse else {
+                throw URLError(.badServerResponse)
+            }
+            if response.statusCode == 200 {
+                return try JSONDecoder().decode(SearchResponse.self, from: data).results
+            }
+            // The proxy sends a positive delay in whole seconds.
+            guard response.statusCode == 429,
+                  let retryAfter = response.value(forHTTPHeaderField: "Retry-After"),
+                  let seconds = Int(retryAfter.trimmingCharacters(in: .whitespaces)),
+                  seconds > 0 else {
+                throw URLError(.badServerResponse)
+            }
+            try await Task.sleep(for: .seconds(seconds))
+        }
     }
 }

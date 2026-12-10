@@ -13,7 +13,7 @@
         <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="D00000000000000000000001" BuildableName="GameJournalTests.xctest" BlueprintName="GameJournalTests" ReferencedContainer="container:GameJournal.xcodeproj"/>
       </TestableReference>
       <TestableReference skipped="NO" parallelizable="NO">
-        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="E00000000000000000000010" BuildableName="GameJournalUITests.xctest" BlueprintName="GameJournalUITests" ReferencedContainer="container:GameJournal.xcodeproj"/>
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="E00000000000000000000001" BuildableName="GameJournalUITests.xctest" BlueprintName="GameJournalUITests" ReferencedContainer="container:GameJournal.xcodeproj"/>
       </TestableReference>
     </Testables>
     <CodeCoverageTargets>

@@ -34,6 +34,13 @@ def repair_project_allowed(objects):
             return False
         if obj.get("isa") in REPAIR_FORBIDDEN or obj.get("baseConfigurationReference") or obj.get("packageReferences"):
             return False
+        if obj.get("isa") == "PBXProject":
+            if obj.get("projectDirPath", "") != "" or obj.get("projectRoot", "") != "" or obj.get("projectReferences"):
+                return False
+        # Per-file settings can change compiler behavior without appearing
+        # in XCBuildConfiguration. This project needs none.
+        if obj.get("isa") == "PBXBuildFile" and obj.get("settings", {}) != {}:
+            return False
         if obj.get("sourceTree", "<group>") not in ("<group>", "BUILT_PRODUCTS_DIR", "SOURCE_ROOT"):
             return False
         if "path" in obj:

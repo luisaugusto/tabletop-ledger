@@ -399,13 +399,15 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     assert %{owner: true} = hd(feedback)
   end
 
-  test "automated edits cannot touch automation, schemes, scripts, symlinks, or dot files" do
+  test "automated edits allow the one shared scheme but not automation, scripts, symlinks, or dot files" do
     root = Path.join(System.tmp_dir!(), "repair-paths-#{System.unique_integer([:positive])}")
     File.mkdir_p!(Path.join(root, "GameJournal"))
     on_exit(fn -> File.rm_rf!(root) end)
     File.ln_s!("app.swift", Path.join(root, "GameJournal/link.swift"))
     assert PRRepair.safe_path?("GameJournal/app.swift", root)
     assert PRRepair.safe_path?("GameJournal.xcodeproj/project.pbxproj", root)
+    assert PRRepair.safe_path?("GameJournal.xcodeproj/xcshareddata/xcschemes/GameJournal.xcscheme", root)
+    refute PRRepair.safe_path?("GameJournal.xcodeproj/xcshareddata/xcschemes/Other.xcscheme", root)
     for file <- [".github/workflows/ios.yml", "GameJournal/test.sh", "GameJournal/link.swift",
                  "GameJournal/.git/config", "GameJournal/../main.swift", "GameJournal.xcodeproj/evil.swift"] do
       refute PRRepair.safe_path?(file, root)
@@ -489,5 +491,29 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     refute PRRepair.stop_record?(%{"stopped" => stop}, "stopped", stop)
     assert PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 2}, "stopped", stop)
     refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 2}, "stopped", [@previous, @head, []])
+  end
+
+  test "shared scheme permits an ordinary test target but refuses execution and external references" do
+    path = Path.join(System.tmp_dir!(), "repair-scheme-#{System.unique_integer([:positive])}.xcscheme")
+    on_exit(fn -> File.rm(path) end)
+    scheme = """
+    <Scheme version="1.7"><TestAction buildConfiguration="Debug">
+    <Testables><TestableReference skipped="NO">
+    <BuildableReference BlueprintIdentifier="E00000000000000000000010" ReferencedContainer="container:GameJournal.xcodeproj"/>
+    </TestableReference></Testables></TestAction></Scheme>
+    """
+    check = fn xml ->
+      File.write!(path, xml)
+      PRRepair.safe_scheme?(path)
+    end
+    assert check.(scheme)
+    refute check.(String.replace(scheme, "<Testables>", "<PreActions><ExecutionAction/></PreActions><Testables>"))
+    refute check.(String.replace(scheme, "container:GameJournal.xcodeproj", "container:../Other.xcodeproj"))
+    refute check.(String.replace(scheme, "<TestAction ", "<TestAction customWorkingDirectory=\"/tmp\" "))
+    refute check.("<!DOCTYPE Scheme SYSTEM \"file:///tmp/scheme.dtd\">" <> scheme)
+    fixture = ~s(<EnvironmentVariables><EnvironmentVariable key="TABLETOP_LEDGER_TEST_JOURNAL" value="temporary" isEnabled="YES"/></EnvironmentVariables>)
+    assert check.(String.replace(scheme, "</TestAction>", fixture <> "</TestAction>"))
+    refute check.(String.replace(scheme, "</TestAction>", String.replace(fixture, "TABLETOP_LEDGER_TEST_JOURNAL", "PATH") <> "</TestAction>"))
+    refute check.(scheme <> "<")
   end
 end

@@ -58,7 +58,10 @@ struct SessionEditor: View {
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { discard = true } } }
                 .interactiveDismissDisabled()
-                .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) { Button("Discard changes", role: .destructive) { dismiss() }; Button("Keep editing", role: .cancel) {} }
+                .alert("Discard unsaved changes?", isPresented: $discard) {
+                    Button("Discard changes", role: .destructive) { dismiss() }
+                    Button("Keep editing", role: .cancel) {}
+                }
                 .alert("Couldn’t complete that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
                 .sheet(isPresented: $showCamera) { CameraPicker { image in if let image { session.photo = resized(image) }; showCamera = false } }
                 .task(id: photoItem) {

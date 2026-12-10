@@ -12,10 +12,11 @@ private extension EnvironmentValues {
 }
 
 @main struct GameJournalApp: App {
-    private enum Tab: Hashable { case history, players, profile }
+    private enum Tab: String, Hashable { case history, players, profile }
 
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [UUID] = []
+    @State private var logGameDraft: GameSession?
     @State private var store = makeStore()
 
     @MainActor private static func makeStore() -> JournalStore {
@@ -40,14 +41,20 @@ private extension EnvironmentValues {
             LaunchExperience {
                 TabView(selection: $selectedTab) {
                     HistoryView(path: $historyPath)
-                        .tabItem { Label("History", systemImage: "calendar") }
+                        .toolbar(.hidden, for: .tabBar)
                         .tag(Tab.history)
                     PlayersView()
-                        .tabItem { Label("Players", systemImage: "person.2") }
+                        .toolbar(.hidden, for: .tabBar)
                         .tag(Tab.players)
                     ProfileView()
-                        .tabItem { Label("Me", systemImage: "person.crop.circle") }
+                        .toolbar(.hidden, for: .tabBar)
                         .tag(Tab.profile)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) { tabBar }
+                .sheet(item: $logGameDraft) { draft in
+                    NavigationStack {
+                        SessionEditor(session: draft, players: store.data.players)
+                    }
                 }
                 .environment(\.returnToHistory) {
                     historyPath.removeAll()
@@ -57,11 +64,73 @@ private extension EnvironmentValues {
                 .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
         }
     }
+
+    private var tabBar: some View {
+        VStack(spacing: 4) {
+            Button {
+                logGameDraft = GameSession(entries: [Entry(playerID: store.me.id)])
+            } label: {
+                Label("Log Game", systemImage: "plus")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(Theme.rust, in: Capsule())
+                    .contentShape(Rectangle())
+                    .shadow(color: Theme.ink.opacity(0.16), radius: 6, y: 3)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Log Game")
+
+            HStack(spacing: 0) {
+                tabButton(.history, title: "History", icon: "calendar")
+                tabButton(.players, title: "Players", icon: "person.2")
+                tabButton(.profile, title: "Me", icon: "person.crop.circle")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
+        .background {
+            Color(red: 0.99, green: 0.975, blue: 0.945)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(Theme.forest.opacity(0.17)).frame(height: 1)
+                }
+                .ignoresSafeArea(edges: .bottom)
+                .accessibilityHidden(true)
+                .padding(.top, 24)
+        }
+    }
+
+    private func tabButton(_ tab: Tab, title: LocalizedStringKey, icon: String) -> some View {
+        let isSelected = selectedTab == tab
+        return Button {
+            selectedTab = tab
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 19, weight: isSelected ? .semibold : .medium))
+                    .frame(width: 52, height: 27)
+                    .background(isSelected ? Theme.sage : .clear, in: Capsule())
+                Text(title)
+                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(.horizontal, 4)
+            }
+            .foregroundStyle(isSelected ? Theme.forest : Theme.forest.opacity(0.78))
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("tab-\(tab.rawValue)")
+    }
 }
 struct HistoryView: View {
     @Environment(JournalStore.self) var store
     @Binding var path: [UUID]
-    @State private var editing: GameSession?
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
@@ -96,8 +165,6 @@ struct HistoryView: View {
                 }
             }.coordinateSpace(name: "journalScroll").scrollBounceBehavior(.always).background(Theme.cream).toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
-                .safeAreaInset(edge: .bottom) { Button { editing = GameSession(entries: [Entry(playerID: store.me.id)]) } label: { Label("Log game", systemImage: "plus").font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity).frame(minHeight: 44).background(Theme.rust, in: RoundedRectangle(cornerRadius: 14)) }.padding(.horizontal, 20).padding(.vertical, 6).background(Theme.cream.opacity(0.96)) }
-                .sheet(item: $editing) { draft in NavigationStack { SessionEditor(session: draft, players: store.data.players) } }
         }
     }
 }

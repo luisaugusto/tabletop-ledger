@@ -11,6 +11,13 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
         "state" => "OPEN", "repository" => %{"nameWithOwner" => @scope["repo"]}, "author" => %{"login" => @scope["owner"]}}}
   end
 
+  test "routes adapter edits and deletions through host verification" do
+    assert Adapter.ticket_suite_policy(["tools/symphony/projects_adapter.ex"]) == :offline
+    assert Adapter.ticket_suite_policy(["tools/symphony/projects_adapter_test.exs"]) == :offline
+    assert Adapter.ticket_suite_policy(["tools/symphony/run", "tools/symphony/projects_adapter.ex"]) == :installer_changed
+    assert Adapter.ticket_suite_policy(["GameJournal/GameJournalApp.swift"]) == :skip
+  end
+
   test "uses the board item ID and actual status" do
     assert %Issue{id: "PVTI_A", identifier: "GH-12", state: "Ready", dispatchable: true} = Adapter.normalize(record(), @scope)
     assert %Issue{state: "Backlog"} = Adapter.normalize(record("Backlog"), @scope)

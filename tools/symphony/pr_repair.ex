@@ -36,6 +36,26 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     }
   }
   """
+  @ready_index """
+  query($issue:Int!, $branch:String!) {
+    repository(owner:"luisaugusto",name:"tabletop-ledger") {
+      ref(qualifiedName:"refs/heads/main") { target { oid } }
+      issue(number:$issue) {
+        closedByPullRequestsReferences(first:20,includeClosedPrs:false) {
+          pageInfo { hasNextPage }
+          nodes { id state }
+        }
+      }
+      pullRequests(first:20,states:OPEN,headRefName:$branch) {
+        pageInfo { hasNextPage }
+        nodes {
+          id number state headRefName headRefOid baseRefName isCrossRepository isDraft mergeable
+          closingIssuesReferences(first:2) { pageInfo { hasNextPage } nodes { number repository { nameWithOwner } } }
+        }
+      }
+    }
+  }
+  """
   @detail """
   query($id:ID!) {
     node(id:$id) { ... on PullRequest {
@@ -72,6 +92,86 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       end)
     else
       _ -> []
+    end
+  end
+
+  def ready_pr(%Issue{identifier: identifier, native_ref: %{"number" => number}})
+      when is_integer(number) and number > 0 do
+    branch = "symphony/GH-#{number}"
+    if identifier == "GH-#{number}" do
+      case query(@ready_index, %{issue: number, branch: branch}) do
+        {:ok, response} -> classify_ready_pr(response, number)
+        _ -> {:error, :pr_lookup_failed}
+      end
+    else
+      {:error, :pr_lookup_failed}
+    end
+  end
+  def ready_pr(_), do: {:error, :pr_lookup_failed}
+
+  @doc false
+  def classify_ready_pr(%{"repository" => %{
+        "ref" => %{"target" => %{"oid" => base}},
+        "issue" => %{"closedByPullRequestsReferences" => %{"nodes" => links,
+          "pageInfo" => %{"hasNextPage" => false}}},
+        "pullRequests" => %{"nodes" => branches, "pageInfo" => %{"hasNextPage" => false}}
+      }}, number) when is_list(links) and is_list(branches) do
+    if valid_sha?(base) and Enum.all?(links, &match?(%{"id" => id, "state" => "OPEN"} when is_binary(id), &1)) do
+      case {links, branches} do
+        {[], []} -> :no_pr
+        {[%{"id" => id}], [%{"id" => id, "baseRefName" => "main", "state" => "OPEN", "mergeable" => mergeable,
+            "closingIssuesReferences" => %{"pageInfo" => %{"hasNextPage" => false}}} = pr]} ->
+          cond do
+            not linked?(pr, number) -> {:error, :unconfirmed_existing_pr}
+            mergeable not in ["MERGEABLE", "CONFLICTING"] -> {:error, :unknown_mergeability}
+            true -> {:ok, %{pr: pr["number"], head: pr["headRefOid"], branch: pr["headRefName"], base: base, node: pr}}
+          end
+        _ -> {:error, :unconfirmed_existing_pr}
+      end
+    else
+      {:error, :pr_lookup_failed}
+    end
+  end
+  def classify_ready_pr(_, _), do: {:error, :pr_lookup_failed}
+
+  @doc false
+  def ready_workspace(workspace, plan, ancestor? \\ &published_ancestor?/2) do
+    case File.lstat(workspace) do
+      {:error, :enoent} -> :ok
+      {:ok, %{type: :directory}} ->
+        with {:ok, %{type: :directory}} <- File.lstat(Path.join(workspace, ".git")),
+             {"", 0} <- git(workspace, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"]),
+             {raw, 0} <- git(workspace, ["rev-parse", "--verify", "HEAD"]),
+             local = String.trim(raw),
+             true <- valid_sha?(local),
+             true <- local == plan.head or ancestor?.(local, plan) do
+          :ok
+        else
+          _ -> {:error, :unpublished_workspace}
+        end
+      _ -> {:error, :unpublished_workspace}
+    end
+  end
+
+  defp published_ancestor?(local, plan) do
+    scratch = scratch_path(Config.local_workspace_root())
+    case File.mkdir(scratch) do
+      :ok ->
+        try do
+          with {_, 0} <- git(scratch, ["init", "-q"]),
+               {_, 0} <- git(scratch, ["fetch", "--no-tags", @remote,
+                 "refs/heads/#{plan.branch}:refs/repair/published"]),
+               {actual, 0} <- git(scratch, ["rev-parse", "refs/repair/published"]),
+               true <- String.trim(actual) == plan.head,
+               {_, 0} <- git(scratch, ["merge-base", "--is-ancestor", local, plan.head]) do
+            true
+          else
+            _ -> false
+          end
+        after
+          File.rm_rf(scratch)
+        end
+      _ -> false
     end
   end
 
@@ -150,7 +250,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   def run(%Issue{} = issue, agent, on_board, handoff, progress) do
     requested = issue.native_ref["pr_repair"]
     with true <- on_board.(),
-         %Issue{native_ref: %{"pr_repair" => plan}} <- List.first(candidates([issue])),
+         {:ok, plan} <- repair_candidate(issue, requested),
          true <- plan.pr == requested.pr and plan.head == requested.head do
       cond do
         Map.get(plan, :retry_handoff, false) -> deliver_handoff(plan, plan.state, handoff)
@@ -161,6 +261,24 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       _ -> :ok
     end
   end
+
+  defp repair_candidate(issue, %{ready_retry: true} = requested) do
+    with {:ok, %{pr: pr, head: head, base: base, node: node}} <- ready_pr(issue),
+         true <- pr == requested.pr and head == requested.head do
+      state = ready_retry_state(load_state(pr))
+      pending_feedback(issue, node, base, state)
+    end
+  end
+
+  defp repair_candidate(issue, _) do
+    case List.first(candidates([issue])) do
+      %Issue{native_ref: %{"pr_repair" => plan}} -> {:ok, plan}
+      _ -> :idle
+    end
+  end
+
+  @doc false
+  def ready_retry_state(state), do: Map.drop(state, ["stopped", "conflict", "pending_handoff"])
 
   defp work(plan, issue, agent, on_board, handoff, progress) do
     root = Config.local_workspace_root()

@@ -1,26 +1,23 @@
 # Offline tests for Symphony adapter tickets
 
-A normal Symphony launch builds the pinned test dependencies alongside the
-trusted runtime. The generated workflow tells adapter/test-source workers
-which trusted `test-ticket` command to run from their ticket root. A passing
-offline run satisfies an acceptance criterion that names
-`tools/symphony/run --test` for the same adapter suite.
+A trusted Symphony launch prepares pinned test dependencies. Workers editing
+adapter/test sources do the normal coding handoff and leave the pinned suite
+pending. Before pushing, the **host** launches the fixed offline verifier
+outside the worker's sandbox, so macOS never needs to nest Seatbelt sandboxes.
+The candidate tests still execute in their own sandbox, not with host access.
 
-The helper uses a fresh directory under the ticket checkout, copies the
-trusted runtime and its test dependencies, and overlays only the adapter and
-test inputs it supports. It does not run the ticket's launcher or patch
-installer, change shared caches, or fetch dependencies. It runs Mix in a
-dedicated macOS sandbox with a clean environment, no network, no reads of
-the rest of the user's home, and writes limited to its temporary directory
-plus the specific Xcode tool lookup cache used by Apple's Git shim.
-The directory is removed when the helper exits. The expected warning about
-Mix's TCP event subscription does not prevent tests from running.
+The verifier copies the trusted runtime to a disposable ticket directory and
+overlays the required adapter and test inputs. Missing files fail verification;
+the trusted baseline cannot replace a deleted candidate file. The verifier does
+not run the ticket's launcher or installer. Mix runs with a clean environment,
+no network, no reads of the rest of the user's home, and writes limited to the
+temporary directory and Apple's source-tool lookup cache. The scratch directory
+is removed on exit. A passing run satisfies the adapter acceptance check that
+names `tools/symphony/run --test`.
 
-Changes to the upstream pin, patch installer, dependency setup, and actual
-launcher behavior need their own host-side verification. If test dependency
-preparation fails, Symphony can still run ordinary tickets, but the offline
-adapter check isn't available until a later trusted launch succeeds.
+Changes to the upstream pin, patch installer, dependency setup, or launcher
+need separate human verification. If pinned dependencies could not be staged,
+the runner can continue ordinary tasks but will not publish adapter changes.
 
-To retry a blocked adapter ticket after installing this update, restart
-Symphony from the updated main checkout, then move the ticket back to
-**Ready**. Confirm the worker's test result and linked PR as usual.
+To retry #47 after merging, pull main, restart Symphony, and move the issue to
+**Ready**. The host runs the offline suite automatically before opening the PR.

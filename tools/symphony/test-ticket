@@ -35,15 +35,12 @@ def stage_suite(runtime, candidate, suite):
                     ignore=shutil.ignore_patterns("symphony_elixir"))
     for name, dest in OVERLAYS.items():
         source = candidate / name
-        # The verifier can test an older ticket built before a newer optional
-        # file existed; the approved runtime supplies that baseline.
-        if not source.exists() and not source.is_symlink():
-            continue
         if source.is_symlink() or not source.is_file() or source.stat().st_size > 1_048_576:
-            raise ValueError(f"Invalid adapter test input: {name}")
+            raise ValueError(f"Missing or invalid required adapter test input: {name}")
         target = suite / dest
-        if target.exists():
-            shutil.copyfile(source, target)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(f"Trusted runtime lacks required adapter test slot: {dest}")
+        shutil.copyfile(source, target)
 
 
 def main():

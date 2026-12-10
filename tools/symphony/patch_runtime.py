@@ -139,3 +139,5 @@ edit(lib / "agent_runner.ex", '  defp codex_message_handler(recipient, issue) do
 
   defp codex_message_handler(recipient, issue) do""")
 shutil.copyfile(own / "projects_adapter_test.exs", root / "test/github_projects_adapter_test.exs")
+
+shutil.copyfile(own / "test-ticket", root / "priv/test-ticket")

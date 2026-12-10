@@ -61,6 +61,13 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @human "Human Input Required"
   @input_marker "SYMPHONY_INPUT.md"
   @review_marker "SYMPHONY_REVIEW.md"
+  @ticket_runner_resource Path.expand("../../../priv/test-ticket", __DIR__)
+  @external_resource @ticket_runner_resource
+  @ticket_runner File.read!(@ticket_runner_resource)
+  @offline_inputs ~w(tools/symphony/projects_adapter.ex tools/symphony/projects_adapter_test.exs
+    tools/symphony/pr_repair.ex tools/symphony/pr_repair_smoke.ex tools/symphony/pr_repair_codex.py
+    tools/symphony/pr_repair_scheme.py tools/symphony/local-simulator-test)
+  @offline_installer_inputs ~w(tools/symphony/patch_runtime.py tools/symphony/run tools/symphony/test-ticket)
   @endpoint "https://api.github.com/graphql"
 
   @impl true
@@ -383,7 +390,8 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
           {:ok, url} -> {@review, result, url}
           {:error, reason} ->
             Logger.warning("Symphony PR publication not confirmed issue=#{issue.identifier} reason=#{inspect(reason)}")
-            {@blocked, :pull_request_failed, nil}
+            known = [:offline_adapter_tests_failed, :offline_adapter_tests_unavailable, :offline_installer_changed]
+            {@blocked, if(reason in known, do: reason, else: :pull_request_failed), nil}
         end
       else
         {status, result, nil}
@@ -419,10 +427,60 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
          true <- Path.basename(workspace) == issue.identifier,
          {head, 0} <- commit_git(workspace, ["symbolic-ref", "--short", "HEAD"]),
          true <- String.trim(head) == plan.head,
-         token when is_binary(token) and token != "" <- System.get_env("TABLETOP_PROJECT_TOKEN") do
+         token when is_binary(token) and token != "" <- System.get_env("TABLETOP_PROJECT_TOKEN"),
+         {candidate_head, 0} <- commit_git(workspace, ["rev-parse", "HEAD"]),
+         :ok <- verify_ticket_suite(workspace),
+         {^candidate_head, 0} <- commit_git(workspace, ["rev-parse", "HEAD"]),
+         {^head, 0} <- commit_git(workspace, ["symbolic-ref", "--short", "HEAD"]),
+         true <- deliverable?(workspace),
+         {:ok, _, latest} <- snapshot(),
+         %Issue{state: ^state} <- Enum.find(latest, &(&1.id == id)) do
       publish_pull_request(plan, &run_publish_command(workspace, token, &1, &2))
     else
+      {:error, reason} when reason in [:offline_adapter_tests_failed, :offline_adapter_tests_unavailable, :offline_installer_changed] ->
+        {:error, reason}
       _ -> {:error, :publication_preflight_failed}
+    end
+  end
+
+  @doc false
+  def ticket_suite_policy(paths) do
+    cond do
+      Enum.any?(paths, &(&1 in @offline_installer_inputs)) -> :installer_changed
+      Enum.any?(paths, &(&1 in @offline_inputs)) -> :offline
+      true -> :skip
+    end
+  end
+
+  @doc false
+  def verify_ticket_suite(workspace) do
+    with {:ok, base} <- File.read(Path.join(workspace, ".git/symphony-base")),
+         true <- String.match?(String.trim(base), ~r/\A[0-9a-f]{40}\z/),
+         {changes, 0} <- commit_git(workspace, ["diff", "--no-renames", "--name-only", "-z", String.trim(base), "HEAD"]) do
+      case ticket_suite_policy(String.split(changes, <<0>>, trim: true)) do
+        :skip -> :ok
+        :installer_changed -> {:error, :offline_installer_changed}
+        :offline -> run_ticket_suite(workspace)
+      end
+    else
+      _ -> {:error, :offline_adapter_tests_unavailable}
+    end
+  end
+
+  defp run_ticket_suite(workspace) do
+    case System.get_env("TABLETOP_TICKET_TEST_RUNTIME") do
+      runtime when is_binary(runtime) and runtime != "" ->
+        case System.cmd("/usr/bin/env",
+          ["-i", "HOME=" <> System.user_home!(), "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+           "TMPDIR=" <> System.tmp_dir!(), "/usr/bin/python3", "-c", @ticket_runner, "--runtime", runtime],
+          cd: workspace, stderr_to_stdout: true) do
+          {out, 0} ->
+            if String.contains?(out, "Pinned Symphony adapter suite passed offline."),
+              do: :ok, else: {:error, :offline_adapter_tests_failed}
+          {_, 2} -> {:error, :offline_adapter_tests_unavailable}
+          _ -> {:error, :offline_adapter_tests_failed}
+        end
+      _ -> {:error, :offline_adapter_tests_unavailable}
     end
   end
 
@@ -620,6 +678,9 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
     detail =
       case {status, result, category} do
         {@review, _, _} -> "A local commit and linked pull request are ready. Please review the diff and check results before merging."
+        {@blocked, :offline_adapter_tests_failed, _} -> "The host's offline adapter suite did not pass. No patch was pushed."
+        {@blocked, :offline_adapter_tests_unavailable, _} -> "The pinned host test inputs are unavailable or incomplete. Check the required files and restart after preparing the dependencies."
+        {@blocked, :offline_installer_changed, _} -> "The patch changes the Symphony launcher or installer. Verify it separately; the offline adapter suite does not cover those files."
         {@blocked, :pull_request_failed, _} -> "A verified local commit exists, but GitHub publication could not be confirmed. Check the runner for the blocked push or PR step."
         {@human, {:error, {:approval_required, _}}, _} -> "Codex requested an approval. Check the runner for the approval details and reply with how you want to proceed. No approval is granted by the runner."
         {@human, _, category} -> human_detail(category)

@@ -17,6 +17,7 @@ private extension EnvironmentValues {
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [UUID] = []
     @State private var store = GameJournalApp.makeStore()
+
     var body: some Scene {
         WindowGroup {
             let journal = LaunchExperience {
@@ -51,22 +52,28 @@ private extension EnvironmentValues {
         }
     }
 
-    private static func makeStore() -> JournalStore {
-        #if DEBUG && targetEnvironment(simulator)
+    @MainActor private static func makeStore() -> JournalStore {
+        #if DEBUG
         let environment = ProcessInfo.processInfo.environment
+        #if targetEnvironment(simulator)
         if environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] != nil,
            let store = UITestJournal.open() {
             return store
         }
+        #endif
         if let fixture = environment["TABLETOP_LEDGER_TEST_JOURNAL"] {
-            let store = JournalStore(url: URL.temporaryDirectory.appending(path: "test-\(UUID()).json"))
-            if fixture != "empty" {
+            // A journal UUID lets UI tests reopen the same scratch file after relaunching.
+            let journalID = UUID(uuidString: fixture)
+            let store = JournalStore(url: .temporaryDirectory.appending(path: "test-journal-\(journalID ?? UUID()).json"))
+            #if targetEnvironment(simulator)
+            if journalID == nil, fixture != "empty", fixture != "temporary" {
                 do {
                     store.data = try JSONDecoder().decode(JournalData.self, from: Data(fixture.utf8))
                 } catch {
                     store.error = "The test journal could not be opened."
                 }
             }
+            #endif
             return store
         }
         #endif
@@ -342,6 +349,7 @@ struct PlayerDetail: View {
     @Environment(JournalStore.self) var store
     var player: Player
     var linksToGames = false
+    var showsTotalSessionCount = false
     @State private var editing: GameSession?
     var body: some View {
         ScrollView {
@@ -357,7 +365,20 @@ struct PlayerDetail: View {
                     Text(myWins + theirWins == 0 ? "No head-to-head results yet" : "Your head-to-head win rate: \(Int((Double(myWins) / Double(myWins + theirWins) * 100).rounded()))%") .font(.subheadline.bold())
                     Text("Shared wins and sessions without a winner are excluded. Team membership is not tracked in v1.").font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Session history").font(.title2.bold())
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Session history").font(.title2.bold())
+                    if showsTotalSessionCount {
+                        let count = store.data.sessions.count
+                        let countText: LocalizedStringKey = count == 1 ? "\(count) session" : "\(count) sessions"
+                        let countLabel: LocalizedStringKey = count == 1 ? "\(count) logged session" : "\(count) logged sessions"
+                        Text(countText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(Text(countLabel))
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
                 ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { s in NavigationLink { SessionDetail(sessionID: s.id) } label: { SessionCard(session: s) }.buttonStyle(.plain) }
             }.padding(20)
         }.background(Theme.cream).navigationTitle(player.name)
@@ -370,7 +391,7 @@ struct ProfileView: View {
     @State private var error: String?
     var body: some View {
         NavigationStack {
-            PlayerDetail(player: store.me, linksToGames: true)
+            PlayerDetail(player: store.me, linksToGames: true, showsTotalSessionCount: true)
                 .navigationDestination(for: ProfileRoute.self) { route in
                     switch route {
                     case .gamesPlayed: GamesPlayedView()

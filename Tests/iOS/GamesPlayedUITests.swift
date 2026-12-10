@@ -116,7 +116,7 @@ final class GamesPlayedUITests: XCTestCase {
         let edit = app.buttons["Edit"]
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
         edit.tap()
-        let name = app.textFields["e.g. Everdell"]
+        let name = app.textFields["Game name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
         name.typeText(" Relay")

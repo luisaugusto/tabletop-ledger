@@ -43,7 +43,7 @@ def request(url, token, payload=None, method=None):
         with urlopen(req, timeout=30) as response:
             return response.read()
     except HTTPError as error:
-        raise RuntimeError(f"{req.method} {url.split('?')[0]} returned HTTP {error.code}.") from None
+        raise RuntimeError(f"{req.get_method()} {url.split('?')[0]} returned HTTP {error.code}.") from None
 
 
 def b64(value):
@@ -73,9 +73,12 @@ class AppStore:
         self.key = private_key
         self.header = b64(json.dumps({"alg": "ES256", "kid": key_id, "typ": "JWT"}).encode())
         self.issuer = issuer
-        apps = list(self.list("apps", {"filter[bundleId]": APP}))
-        if len(apps) != 1 or apps[0]["attributes"]["bundleId"] != APP:
-            raise ValueError(f"App Store Connect must contain exactly one app for {APP}.")
+        # The API's bundle filter can also return apps with suffixed IDs
+        # (such as Ledger Preview). Never choose one of those for production.
+        apps = [app for app in self.list("apps", {"filter[bundleId]": APP})
+                if app["attributes"]["bundleId"] == APP]
+        if len(apps) != 1:
+            raise ValueError(f"Expected exactly one App Store Connect app with bundle ID {APP}; found {len(apps)}.")
         self.app = apps[0]["id"]
 
     def token(self):

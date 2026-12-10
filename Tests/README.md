@@ -65,8 +65,10 @@ recap preview.
 The UI test target uses isolated synthetic journals supplied at launch in Debug
 simulator builds. It taps through Me, Games Played, session history, and Session,
 edits a title, verifies both empty states, and attaches screenshots to the result
-bundle. It also opens a saved session from History, exercises the recap preview
-and native share sheet, and verifies saved journal bytes after dismissal.
+bundle. It types and saves titles, taps suggestions in both editor entry points,
+checks keyboard dismissal, and relaunches to verify the saved sessions. It also
+opens a saved session from History, exercises the recap preview and native share
+sheet, and verifies saved journal bytes after dismissal.
 
 `Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
 regression executables.

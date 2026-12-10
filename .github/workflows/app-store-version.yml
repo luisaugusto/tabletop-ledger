@@ -1,0 +1,62 @@
+name: App Store version bump
+
+on:
+  schedule:
+    - cron: '13 16 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: app-store-version-bump
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'luisaugusto/tabletop-ledger' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 10
+    environment: app-store-version-check
+    outputs:
+      approved: ${{ steps.check.outputs.approved }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Check the current iOS version in App Store Connect
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: python3 -B scripts/ci/app_store_version.py check
+
+  propose:
+    needs: check
+    if: needs.check.outputs.approved != ''
+    runs-on: macos-26
+    timeout-minutes: 10
+    environment: app-store-version-pr
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Mint a repository-scoped PR token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.VERSION_PR_APP_ID }}
+          private-key: ${{ secrets.VERSION_PR_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open the patch version pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_PR_TOKEN: ${{ steps.app.outputs.token }}
+          APPROVED_VERSION: ${{ needs.check.outputs.approved }}
+        run: python3 -B scripts/ci/app_store_version.py propose

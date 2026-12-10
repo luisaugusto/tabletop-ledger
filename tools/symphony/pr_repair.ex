@@ -147,7 +147,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   end
   defp finding(_, _, _, _, _), do: nil
 
-  def run(%Issue{} = issue, agent, on_board, handoff) do
+  def run(%Issue{} = issue, agent, on_board, handoff, progress) do
     requested = issue.native_ref["pr_repair"]
     with true <- on_board.(),
          %Issue{native_ref: %{"pr_repair" => plan}} <- List.first(candidates([issue])),
@@ -155,14 +155,14 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       cond do
         Map.get(plan, :retry_handoff, false) -> deliver_handoff(plan, plan.state, handoff)
         plan.capped -> stop(plan, :review_limit, handoff)
-        true -> work(plan, issue, agent, on_board, handoff)
+        true -> work(plan, issue, agent, on_board, handoff, progress)
       end
     else
       _ -> :ok
     end
   end
 
-  defp work(plan, issue, agent, on_board, handoff) do
+  defp work(plan, issue, agent, on_board, handoff, progress) do
     root = Config.local_workspace_root()
     tmp = scratch_path(root)
     with :ok <- File.mkdir_p(root), :ok <- File.mkdir(tmp) do
@@ -177,7 +177,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
                true <- on_board.(),
                :ok <- fresh?(tmp, plan),
                true <- current_pr?(plan),
-               {:ok, pushed} <- apply_report(tmp, plan, report, on_board) do
+               {:ok, pushed} <- apply_report(tmp, plan, report, on_board, progress) do
             {:ok, report, pushed}
           else
             false -> {:error, :superseded}
@@ -317,7 +317,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     end
   end
 
-  defp apply_report(tmp, %{conflict: false} = plan, %{ids: []} = report, _on_board) do
+  defp apply_report(tmp, %{conflict: false} = plan, %{ids: []} = report, _on_board, _progress) do
     with true <- Enum.all?(plan.feedback, &(&1.key in report.ignored)),
          {"", 0} <- git(tmp, ["status", "--porcelain"]) do
       {:ok, false}
@@ -326,9 +326,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     end
   end
 
-  defp apply_report(tmp, plan, report, on_board) do
+  defp apply_report(tmp, plan, report, on_board, progress) do
     with :ok <- build_repair_commit(tmp, plan, report),
-         :ok <- verify_before_publish(tmp, plan, report, on_board),
+         :ok <- verify_before_publish(tmp, plan, report, on_board, progress),
          {_, 0} <- git(tmp, ["push", @remote, "HEAD:refs/heads/#{plan.branch}"], true) do
       {:ok, true}
     else
@@ -337,9 +337,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     end
   end
 
-  defp verify_before_publish(_, _, %{host_verify: false}, _), do: :ok
-  defp verify_before_publish(tmp, plan, %{host_verify: true}, on_board) do
-    with :ok <- verify_local_candidate(tmp),
+  defp verify_before_publish(_, _, %{host_verify: false}, _, _), do: :ok
+  defp verify_before_publish(tmp, plan, %{host_verify: true}, on_board, progress) do
+    with :ok <- verify_local_candidate(tmp, progress),
          true <- on_board.(),
          :ok <- fresh?(tmp, plan),
          true <- current_pr?(plan) do
@@ -351,7 +351,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   end
 
   @doc false
-  def verify_local_candidate(tmp) do
+  def verify_local_candidate(tmp, progress) do
     # The only inputs to the fixed host test command are regular app/project/test
     # files from the staged candidate. Never run in the agent's working directory.
     scratch = scratch_path(Config.local_workspace_root())
@@ -363,7 +363,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
                true <- @scheme in files,
                {_, 0} <- git(tmp, ["checkout-index", "--prefix=" <> scratch <> "/", "--" | files]),
                true <- safe_scheme?(Path.join(scratch, @scheme)),
-               :ok <- run_host_simulator(scratch) do
+               :ok <- await_host_test(Task.async(fn -> run_host_simulator(scratch) end), progress, 15_000) do
             :ok
           else
             {:error, _} = error -> error
@@ -388,6 +388,16 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
         _ -> {:halt, {:error, :unsafe_local_verification}}
       end
     end)
+  end
+
+  @doc false
+  def await_host_test(task, progress, interval_ms) do
+    progress.()
+    case Task.yield(task, interval_ms) do
+      {:ok, result} -> result
+      {:exit, _} -> {:error, :local_verification_failed}
+      nil -> await_host_test(task, progress, interval_ms)
+    end
   end
 
   defp run_host_simulator(scratch) do

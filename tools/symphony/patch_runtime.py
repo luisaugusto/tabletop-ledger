@@ -76,7 +76,11 @@ edit(lib / "agent_runner.ex",
         {:error, _} -> {:error, :repair_worker_start_failed}
       end
     end, fn -> adapter.in_review?(issue) end,
-    fn status, note -> adapter.repair_handoff(issue, status, note) end)
+    fn status, note -> adapter.repair_handoff(issue, status, note) end,
+    fn ->
+      send_codex_update(recipient, issue, %{event: :local_verification, timestamp: DateTime.utc_now(),
+        payload: "Running local Xcode and Simulator tests"})
+    end)
   end
   defp run_on_worker_host(%Issue{native_ref: %{"pr_repair" => _}}, _, _, _), do: {:error, :remote_repair_not_supported}
 

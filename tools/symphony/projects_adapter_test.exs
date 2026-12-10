@@ -525,4 +525,17 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     assert {:error, :unsafe_local_verification} = PRRepair.verification_files(regular <> "120000 abc 0\tTests/link.swift\0")
     assert {:error, :unsafe_local_verification} = PRRepair.verification_files("100644 abc 1\tTests/conflict.swift\0")
   end
+
+  test "long native tests send progress while awaiting the same task" do
+    caller = self()
+    task = Task.async(fn ->
+      receive do
+        :finish -> :ok
+      end
+    end)
+    heartbeat = fn -> send(caller, :repair_verification_running) end
+    send(task.pid, :finish)
+    assert :ok = PRRepair.await_host_test(task, heartbeat, 1)
+    assert_received :repair_verification_running
+  end
 end

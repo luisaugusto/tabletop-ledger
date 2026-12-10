@@ -41,10 +41,30 @@ struct GameSession: Identifiable, Codable, Hashable {
         GameSession(game: game, entries: entries.map { Entry(playerID: $0.playerID) })
     }
 }
+enum SessionFilter {
+    case gameTitle(String)
+}
 struct JournalData: Codable {
     var players: [Player] = [Player(name: "Me", isMe: true)]
     var sessions: [GameSession] = []
     var sync: JournalSyncMetadata?
+
+    func sessionsNewestFirst(matching filter: SessionFilter? = nil) -> [GameSession] {
+        let matches: [GameSession]
+        switch filter {
+        case .gameTitle(let title):
+            let key = Self.gameTitleKey(title)
+            matches = sessions.filter { Self.gameTitleKey($0.game) == key }
+        case nil:
+            matches = sessions
+        }
+        return matches.sorted { $0.date > $1.date }
+    }
+
+    private static func gameTitleKey(_ title: String) -> String {
+        title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+    }
 }
 
 struct JournalSyncMetadata: Codable {

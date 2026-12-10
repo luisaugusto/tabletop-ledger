@@ -193,6 +193,24 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNotEqual(emptyPlayers, try render(PlayersView().environment(store)))
     }
 
+    func testAllSessionsRendersEmptyJournalAndUpdatesTotalWithActiveFilter() throws {
+        let store = JournalStore(url: try scratch().appendingPathComponent("synthetic.json"))
+        let empty = try render(NavigationStack { AllSessionsView() }.environment(store))
+        let guest = Player(name: "Synthetic guest")
+        let first = GameSession(game: "Synthetic first game", entries: [Entry(playerID: guest.id)])
+        try store.save(first, players: [guest])
+        XCTAssertNotEqual(empty, try render(NavigationStack { AllSessionsView() }.environment(store)))
+
+        try withHostedWindow(NavigationStack {
+            AllSessionsView(initialFilter: .gameTitle(first.game))
+        }.environment(store)) { window in
+            let single = try snapshot(window)
+            let unrelated = GameSession(game: "Synthetic other game", entries: [Entry(playerID: guest.id)])
+            try store.save(unrelated, players: [])
+            XCTAssertNotEqual(single, try snapshot(window), "Adding a record outside the filter updates the total.")
+        }
+    }
+
     func testSessionDetailsAndEditorRenderRecordedAndEmptyFields() throws {
         let (store, _, session) = try fixture()
         let detail = try render(NavigationStack { SessionDetail(sessionID: session.id) }.environment(store))

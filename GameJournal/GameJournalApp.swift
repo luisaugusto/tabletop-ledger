@@ -16,12 +16,25 @@ private extension EnvironmentValues {
 
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [UUID] = []
-    @State private var store: JournalStore = {
+    @State private var store = makeStore()
+
+    @MainActor private static func makeStore() -> JournalStore {
         #if DEBUG && targetEnvironment(simulator)
-        if let fixture = UITestJournal.open() { return fixture }
+        if ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] != nil,
+           let fixture = UITestJournal.open() {
+            return fixture
+        }
+        #endif
+        #if DEBUG
+        if let testJournal = ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_JOURNAL"] {
+            // UI tests reuse this ID across launches to verify persistence in isolation.
+            let id = UUID(uuidString: testJournal) ?? UUID()
+            return JournalStore(url: .temporaryDirectory.appending(path: "test-journal-\(id).json"))
+        }
         #endif
         return JournalStore()
-    }()
+    }
+
     var body: some Scene {
         WindowGroup {
             LaunchExperience {

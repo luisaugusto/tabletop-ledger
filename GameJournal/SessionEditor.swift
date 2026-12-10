@@ -13,7 +13,7 @@ struct SessionEditor: View {
     @State private var error: String?
     @State private var importing = false
     @State private var discard = false
-    var onSave: () -> Void = {}
+    var onSave: (UUID) -> Void = { _ in }
 
     var body: some View {
             ScrollView {
@@ -87,7 +87,7 @@ struct SessionEditor: View {
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
         do {
             try store.save(session, players: players.filter { p in session.entries.contains { $0.playerID == p.id } })
-            onSave()
+            onSave(session.id)
             dismiss()
         } catch {
             self.error = "Your session was not saved. \(error.localizedDescription)"

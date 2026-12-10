@@ -474,6 +474,40 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     assert PRRepair.feedback(reviews, @previous, []) == []
   end
 
+  test "repair comments explain failed CI without inventing a product choice" do
+    name = "Tests and 70% app coverage"
+    nodes = [
+      %{"name" => name, "conclusion" => "SUCCESS", "startedAt" => "2026-12-10T19:00:00Z"},
+      %{"name" => name, "conclusion" => "FAILURE", "startedAt" => "2026-12-10T20:00:00Z"},
+      %{"name" => "@unknown", "conclusion" => "FAILURE"},
+      %{"name" => "Analyze (swift)", "conclusion" => "CANCELLED"}
+    ]
+    detail = %{"commits" => %{"nodes" => [%{"commit" => %{"oid" => @head,
+      "statusCheckRollup" => %{"contexts" => %{"nodes" => nodes}}}}]}}
+    assert PRRepair.failed_checks(detail, @previous) == []
+    assert PRRepair.failed_checks(detail, @head) == [name]
+    assert PRRepair.failed_checks(put_in(detail, ["commits", "nodes"],
+       [%{"commit" => %{"oid" => @head, "statusCheckRollup" => nil}}]), @head) == []
+    assert {"Human Input Required", message} = PRRepair.handoff_message(:input, %{pr: 57, failed_checks: [name]})
+    assert message =~ name
+    assert message =~ "/pull/57/checks"
+    assert message =~ "failing test name and assertion"
+    refute message =~ "@unknown"
+  end
+
+  test "local compile handoff carries a context line but no raw Mac log" do
+    output = "/Users/private diagnostic secret\n" <>
+      "TABLETOP_REPAIR_DIAGNOSTIC /Users/private.swift:20 swift-compiler-error\n" <>
+      "TABLETOP_REPAIR_DIAGNOSTIC Tests/iOS/ApplicationTests.swift:323 inaccessible-setter"
+    diagnostic = PRRepair.compile_diagnostic(output)
+    assert {"Blocked", message} =
+      PRRepair.handoff_message({:xcode_failed, diagnostic}, %{pr: 37, failed_checks: []})
+    assert message =~ "Tests/iOS/ApplicationTests.swift:323"
+    assert message =~ "inaccessible setter"
+    refute message =~ "secret"
+    refute message =~ "/Users/"
+  end
+
   test "a failed board mutation preserves its queued handoff for a later retry" do
     state = %{"handled" => ["fixed"], "pending_handoff" => %{"status" => "Human Input Required",
       "message" => "One finding remains", "receipt" => "This batch was partially fixed"}}

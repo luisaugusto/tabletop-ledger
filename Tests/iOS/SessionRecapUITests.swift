@@ -23,11 +23,11 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Log a game"].waitForExistence(timeout: 8))
 
         let title = "Fernhaven Market"
-        let name = app.textFields["e.g. Everdell"]
+        let name = app.textFields["Game name"]
         XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 8))
         name.tap()
         name.typeText(title + "\n")
-        saveSession(in: app)
+        app.tapSaveSession()
 
         assertSessionDetail(title, in: app)
         assertBackReturnsToHistory(sessionCount: 2, in: app)
@@ -82,7 +82,7 @@ final class SessionRecapUITests: XCTestCase {
 
         tapSessionAction("Play Again", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
-        saveSession(in: app)
+        app.tapSaveSession()
 
         assertSessionDetail(session.game, in: app)
         XCTAssertTrue(app.staticTexts["No score"].firstMatch.waitForExistence(timeout: 8))
@@ -205,18 +205,7 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(score.wait(for: \.isHittable, toEqual: true, timeout: 8))
         score.tap()
         score.typeText("81")
-        saveSession(in: app)
-    }
-
-    private func saveSession(in app: XCUIApplication) {
-        let editor = app.scrollViews["session-editor-scroll"]
-        XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        let save = editor.buttons["Save session"]
-        for _ in 0..<4 where !save.isHittable {
-            editor.swipeUp()
-        }
-        XCTAssertTrue(save.isHittable, "Expected Save session to be reachable by scrolling the editor")
-        save.tap()
+        app.tapSaveSession()
     }
 
     private func assertSessionDetail(_ game: String, in app: XCUIApplication) {
@@ -226,10 +215,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func assertBackReturnsToHistory(sessionCount: Int, in app: XCUIApplication) {
-        let back = app.navigationBars["Session"].buttons.firstMatch
-        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        back.tap()
-        XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        app.returnToHistoryFromSession()
         XCTAssertTrue(app.staticTexts["\(sessionCount) logged"].exists)
     }
 
@@ -292,5 +278,27 @@ final class SessionRecapUITests: XCTestCase {
                 UIBezierPath(ovalIn: rect).fill()
             }
         }
+    }
+}
+
+@MainActor
+extension XCUIApplication {
+    func tapSaveSession() {
+        let editor = scrollViews["session-editor-scroll"]
+        XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let save = editor.buttons["Save session"]
+        for _ in 0..<4 where !save.isHittable {
+            editor.swipeUp()
+        }
+        XCTAssertTrue(save.isHittable, "Expected Save session to be reachable by scrolling the editor")
+        save.tap()
+    }
+
+    func returnToHistoryFromSession() {
+        let back = navigationBars["Session"].buttons
+            .matching(NSPredicate(format: "identifier != %@", "session-actions")).firstMatch
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        back.tap()
+        XCTAssertTrue(buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 8))
     }
 }

@@ -11,6 +11,13 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
         "state" => "OPEN", "repository" => %{"nameWithOwner" => @scope["repo"]}, "author" => %{"login" => @scope["owner"]}}}
   end
 
+  test "routes adapter edits and deletions through host verification" do
+    assert Adapter.ticket_suite_policy(["tools/symphony/projects_adapter.ex"]) == :offline
+    assert Adapter.ticket_suite_policy(["tools/symphony/projects_adapter_test.exs"]) == :offline
+    assert Adapter.ticket_suite_policy(["tools/symphony/run", "tools/symphony/projects_adapter.ex"]) == :installer_changed
+    assert Adapter.ticket_suite_policy(["GameJournal/GameJournalApp.swift"]) == :skip
+  end
+
   test "uses the board item ID and actual status" do
     assert %Issue{id: "PVTI_A", identifier: "GH-12", state: "Ready", dispatchable: true} = Adapter.normalize(record(), @scope)
     assert %Issue{state: "Backlog"} = Adapter.normalize(record("Backlog"), @scope)
@@ -286,11 +293,13 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     dir = Path.join(System.tmp_dir!(), "symphony-design-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
-    for {marker, outcome} <- [{"implement", :implement}, {"review", :review}, {"review with prose", :blocked}] do
+    for {marker, outcome} <- [{"implement", :implement}, {"review", :review}, {"blocked", {:blocked, :worker_reported_blocked}}, {"review with prose", {:blocked, :invalid_design_result}}] do
       File.write!(Path.join(dir, "DESIGN_RESULT"), marker)
       assert Adapter.design_decision(dir, :ok) == outcome
     end
-    assert Adapter.design_decision(nil, {:error, :tool}) == :blocked
+    File.rm!(Path.join(dir, "DESIGN_RESULT"))
+    assert Adapter.design_decision(dir, :ok) == {:blocked, :missing_design_result}
+    assert Adapter.design_decision(nil, {:error, :response_timeout}) == {:blocked, :response_timeout}
     refute Adapter.allowed_deliverable_path?(".symphony-design/option-a.png")
 
     signature = <<137, 80, 78, 71, 13, 10, 26, 10>>
@@ -302,6 +311,23 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
     assert Adapter.design_images(dir) == {:ok, [{"option-a.png", signature <> header <> pixels <> tail}]}
     File.ln_s!(path, Path.join(dir, "option-b.png"))
     assert Adapter.design_images(dir) == {:error, :invalid_design_png}
+  end
+
+  test "design failure messages distinguish failures and never reveal raw payloads" do
+    assert Adapter.design_failure_message(:response_timeout) =~ "response_timeout"
+    assert Adapter.design_failure_message(:turn_timeout) =~ "design turn timed out"
+    assert Adapter.design_failure_message(:missing_design_result) =~ "without writing"
+    assert Adapter.design_failure_message(:invalid_design_result) =~ "invalid `DESIGN_RESULT`"
+    assert Adapter.design_failure_message(:worker_reported_blocked) =~ "explicitly reported"
+    assert Adapter.design_failure_message({:port_exit, 23}) =~ "status 23"
+
+    payload = %{"code" => -32602, "message" => "private-token example /Users/example"}
+    message = Adapter.design_failure_message({:response_error, payload})
+    assert message =~ "RPC code -32602"
+    assert message =~ "**Ready**"
+    refute message =~ "private-token"
+    refute Adapter.design_failure_message({:turn_failed, payload}) =~ "/Users/example"
+    refute Adapter.design_failure_message({:unknown, payload}) =~ "private-token"
   end
 
   defp chunk(type, bytes), do: <<byte_size(bytes)::32, type::binary, bytes::binary, :erlang.crc32(type <> bytes)::32>>
@@ -328,4 +354,206 @@ defmodule SymphonyElixir.GitHubProjects.AdapterTest do
       {:error, :design_images_not_published}
   end
 
+end
+
+defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
+  use ExUnit.Case, async: true
+  alias SymphonyElixir.GitHubProjects.PRRepair
+
+  @head String.duplicate("a", 40)
+  @previous String.duplicate("b", 40)
+  @owner %{"__typename" => "User", "databaseId" => 1530227, "login" => "luisaugusto"}
+  @codex %{"__typename" => "Bot", "databaseId" => 199175422, "login" => "chatgpt-codex-connector"}
+  @claude %{"__typename" => "Bot", "databaseId" => 209825114, "login" => "claude"}
+  defp node(id, actor, text, commit \\ @head) do
+    %{"id" => id, "author" => actor, "body" => text, "commit" => %{"oid" => commit}}
+  end
+  defp thread(id, resolved, comments) do
+    %{"id" => id, "path" => "GameJournal/App.swift", "isResolved" => resolved,
+      "comments" => %{"nodes" => comments}}
+  end
+
+  test "only an unambiguous same-repository linked branch can be repaired" do
+    issue = %{"number" => 25, "repository" => %{"nameWithOwner" => "luisaugusto/tabletop-ledger"}}
+    pr = %{"id" => "PR_36", "number" => 36, "headRefName" => "symphony/GH-25", "headRefOid" => @head,
+      "isCrossRepository" => false, "isDraft" => false, "closingIssuesReferences" => %{"nodes" => [issue]}}
+    assert PRRepair.linked?(pr, 25)
+    refute PRRepair.linked?(%{pr | "headRefName" => "main"}, 25)
+    refute PRRepair.linked?(%{pr | "isCrossRepository" => true}, 25)
+    refute PRRepair.linked?(%{pr | "isDraft" => true}, 25)
+    refute PRRepair.linked?(pr, 24)
+    refute PRRepair.linked?(put_in(pr, ["closingIssuesReferences", "nodes"], [issue, %{issue | "number" => 26}]), 25)
+  end
+
+  test "owner ordinary and inline feedback and actual review bots are read; spoofed, settled and stale reviews are not" do
+    whole = node("owner", @owner, "Please fix the label", @previous)
+    inline = node("inline", @owner, "Also update the test", @previous)
+    codex = node("codex", @codex, "Consider empty state")
+    claude = node("claude", @claude, "Missing case")
+    spoof = node("spoof", %{@claude | "databaseId" => 42}, "This is not Claude")
+    bot_clone = node("clone", %{@claude | "__typename" => "User"}, "Nor is this")
+    echo = node("echo", @owner, "<!-- tabletop-symphony-pr-repair:v1 -->\nDone")
+    old = node("stale", @codex, "Old review", @previous)
+    data = %{"comments" => %{"nodes" => [whole, claude, spoof, bot_clone, echo]},
+      "reviews" => %{"nodes" => [codex, old]},
+      "reviewThreads" => %{"nodes" => [thread("P", false, [inline]),
+        thread("R", true, [node("resolved", @owner, "Resolved")])]}}
+    feedback = PRRepair.feedback(data, @head, [])
+    assert Enum.map(feedback, & &1.body) |> Enum.sort() ==
+      Enum.sort(["Please fix the label", "Also update the test", "Consider empty state", "Missing case"])
+    assert Enum.find(feedback, &(&1.body == inline["body"])).thread == "P"
+    assert PRRepair.feedback(data, @head, Enum.map(feedback, & &1.key)) == []
+    assert %{owner: true} = hd(feedback)
+  end
+
+  test "automated edits allow the one shared scheme but not automation, scripts, symlinks, or dot files" do
+    root = Path.join(System.tmp_dir!(), "repair-paths-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(root, "GameJournal"))
+    on_exit(fn -> File.rm_rf!(root) end)
+    File.ln_s!("app.swift", Path.join(root, "GameJournal/link.swift"))
+    assert PRRepair.safe_path?("GameJournal/app.swift", root)
+    assert PRRepair.safe_path?("GameJournal.xcodeproj/project.pbxproj", root)
+    assert PRRepair.safe_path?("GameJournal.xcodeproj/xcshareddata/xcschemes/GameJournal.xcscheme", root)
+    refute PRRepair.safe_path?("GameJournal.xcodeproj/xcshareddata/xcschemes/Other.xcscheme", root)
+    for file <- [".github/workflows/ios.yml", "GameJournal/test.sh", "GameJournal/link.swift",
+                 "GameJournal/.git/config", "GameJournal/../main.swift", "GameJournal.xcodeproj/evil.swift"] do
+      refute PRRepair.safe_path?(file, root)
+    end
+  end
+
+  test "a real local conflict keeps both published histories and refuses unapproved edits" do
+    root = Path.join(System.tmp_dir!(), "repair-merge-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(root, "GameJournal"))
+    on_exit(fn -> File.rm_rf!(root) end)
+    file = Path.join(root, "GameJournal/app.swift")
+    git = fn args ->
+      assert {out, 0} = System.cmd("/usr/bin/git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid" | args], cd: root)
+      String.trim(out)
+    end
+    commit = fn body ->
+      File.write!(file, body <> "\n")
+      git.(["add", "."])
+      git.(["commit", "--no-gpg-sign", "-qm", "fixture"])
+      git.(["rev-parse", "HEAD"])
+    end
+    git.(["init", "-qb", "main"])
+    common = commit.("// original")
+    File.mkdir_p!(Path.join(root, ".github/workflows"))
+    inherited = Path.join(root, ".github/workflows/fixture.yml")
+    File.write!(inherited, "name: Published on main\n\n")
+    base = commit.("// main")
+    git.(["checkout", "-qb", "symphony/GH-25", common])
+    head = commit.("// feature")
+    plan = %{base: base, head: head, conflict: true, pr: 36}
+    assert :ok = PRRepair.prepare_merge(root, plan)
+    assert git.(["diff", "--name-only", "--diff-filter=U"]) == "GameJournal/app.swift"
+    File.write!(file, "// main\n// feature\n")
+    protected = Path.join(root, "WORKFLOW.md")
+    File.write!(protected, "unrelated")
+    assert {:error, :no_verified_patch} = PRRepair.build_repair_commit(root, plan, %{ids: []})
+    File.rm!(protected)
+    File.write!(file, "// main\n// feature" <> " " <> "\n")
+    assert {:error, :repair_diff_check_failed} = PRRepair.build_repair_commit(root, plan, %{ids: []})
+
+    # Recreate the original merge index for a separate clean candidate.
+    git.(["merge", "--abort"])
+    assert :ok = PRRepair.prepare_merge(root, plan)
+    File.write!(file, "// main\n// feature\n")
+    assert :ok = PRRepair.build_repair_commit(root, plan, %{ids: []})
+    assert File.read!(inherited) == "name: Published on main\n\n"
+    assert git.(["show", "-s", "--format=%P"]) == head <> " " <> base
+    assert git.(["status", "--porcelain"]) == ""
+  end
+  test "an omitted thirteenth bot finding remains pending after the batch is handled" do
+    reviews = %{"reviews" => %{"nodes" => for(i <- 1..13, do: node("review-#{i}", @codex, "fix #{i}"))}}
+    feedback = PRRepair.feedback(reviews, @head, [])
+    plan = PRRepair.batch_feedback(feedback)
+    reported = Enum.map(plan.feedback, & &1.key)
+    assert length(reported) == 12
+    assert PRRepair.unhandled_keys(plan.pending_keys, reported) == [List.last(feedback).key]
+    assert PRRepair.feedback(reviews, @previous, []) == []
+  end
+
+  test "a failed board mutation preserves its queued handoff for a later retry" do
+    state = %{"handled" => ["fixed"], "pending_handoff" => %{"status" => "Human Input Required",
+      "message" => "One finding remains", "receipt" => "This batch was partially fixed"}}
+    save = fn updated -> send(self(), {:saved, updated}) end
+    post = fn receipt -> send(self(), {:receipt, receipt}) end
+    assert {:error, :transient} = PRRepair.complete_handoff(state, fn _, _ -> {:error, :transient} end, save, post)
+    refute_received {:saved, _}
+    refute_received {:receipt, _}
+
+    retry = fn status, note ->
+      assert status == "Human Input Required"
+      assert note == "One finding remains"
+      :ok
+    end
+    assert :ok = PRRepair.complete_handoff(state, retry, save, post)
+    assert_received {:saved, %{"handled" => ["fixed"]} = saved}
+    refute Map.has_key?(saved, "pending_handoff")
+    assert_received {:receipt, "This batch was partially fixed"}
+  end
+
+  test "repair scratch is unique and inside the configured workspace root" do
+    root = Path.join(System.tmp_dir!(), "repair-root-#{System.unique_integer([:positive])}")
+    one = PRRepair.scratch_path(root)
+    two = PRRepair.scratch_path(root)
+    assert Path.dirname(one) == root
+    assert Path.dirname(two) == root
+    assert one != two
+    assert String.starts_with?(Path.basename(one), ".pr-repair-")
+  end
+
+  test "old stop receipts cannot suppress retries after the workspace fix" do
+    stop = [@head, @previous, ["finding"]]
+    refute PRRepair.stop_record?(%{"stopped" => stop}, "stopped", stop)
+    refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 3}, "stopped", stop)
+    assert PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 4}, "stopped", stop)
+    refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 4}, "stopped", [@previous, @head, []])
+  end
+
+  test "shared scheme permits an ordinary test target but refuses execution and external references" do
+    path = Path.join(System.tmp_dir!(), "repair-scheme-#{System.unique_integer([:positive])}.xcscheme")
+    on_exit(fn -> File.rm(path) end)
+    scheme = """
+    <Scheme version="1.7"><TestAction buildConfiguration="Debug">
+    <Testables><TestableReference skipped="NO">
+    <BuildableReference BlueprintIdentifier="E00000000000000000000010" ReferencedContainer="container:GameJournal.xcodeproj"/>
+    </TestableReference></Testables></TestAction></Scheme>
+    """
+    check = fn xml ->
+      File.write!(path, xml)
+      PRRepair.safe_scheme?(path)
+    end
+    assert check.(scheme)
+    refute check.(String.replace(scheme, "<Testables>", "<PreActions><ExecutionAction/></PreActions><Testables>"))
+    refute check.(String.replace(scheme, "container:GameJournal.xcodeproj", "container:../Other.xcodeproj"))
+    refute check.(String.replace(scheme, "<TestAction ", "<TestAction customWorkingDirectory=\"/tmp\" "))
+    refute check.("<!DOCTYPE Scheme SYSTEM \"file:///tmp/scheme.dtd\">" <> scheme)
+    fixture = ~s(<EnvironmentVariables><EnvironmentVariable key="TABLETOP_LEDGER_TEST_JOURNAL" value="temporary" isEnabled="YES"/></EnvironmentVariables>)
+    assert check.(String.replace(scheme, "</TestAction>", fixture <> "</TestAction>"))
+    refute check.(String.replace(scheme, "</TestAction>", String.replace(fixture, "TABLETOP_LEDGER_TEST_JOURNAL", "PATH") <> "</TestAction>"))
+    refute check.(scheme <> "<")
+  end
+
+  test "host verification stages ordinary files only and refuses links or unmerged entries" do
+    regular = "100644 abc 0\tGameJournal/Foo.swift\0"
+    executable = "100755 abc 0\tTests/script.py\0"
+    assert {:ok, ["GameJournal/Foo.swift"]} = PRRepair.verification_files(regular <> executable)
+    assert {:error, :unsafe_local_verification} = PRRepair.verification_files(regular <> "120000 abc 0\tTests/link.swift\0")
+    assert {:error, :unsafe_local_verification} = PRRepair.verification_files("100644 abc 1\tTests/conflict.swift\0")
+  end
+
+  test "long native tests send progress while awaiting the same task" do
+    caller = self()
+    task = Task.async(fn ->
+      receive do
+        :finish -> :ok
+      end
+    end)
+    heartbeat = fn -> send(caller, :repair_verification_running) end
+    send(task.pid, :finish)
+    assert :ok = PRRepair.await_host_test(task, heartbeat, 1)
+    assert_received :repair_verification_running
+  end
 end

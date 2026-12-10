@@ -220,3 +220,13 @@ To check the repair worker in the same packaged executable used by the
 runner, run `tools/symphony/run --repair-smoke` on the Mac. It validates
 a safe and a rejected scheme and starts a sandboxed Codex session in a
 temporary directory without running a turn or contacting the GitHub tracker.
+
+With `--run-full-access` the PR repair still edits in a network-off
+Codex sandbox, but reports a candidate for the host to verify. The host exports
+regular app, project, and test files to a fresh directory and runs the fixed local
+Xcode helper with a clean environment. It refuses scripted or external build
+configuration, requires actual passing XCTest results, then rechecks the PR head
+and board status before pushing. The helper runs as your Mac user and the candidate's
+tests execute on a dedicated or temporary iPhone Simulator, so use this mode
+only for your trusted repository. It neither signs a release nor merges a PR.
+`--run` does not enable host Simulator verification.

@@ -20,6 +20,7 @@ shutil.copyfile(own / "pr_repair.ex", lib / "github_projects/pr_repair.ex")
 (root / "priv").mkdir(exist_ok=True)
 shutil.copyfile(own / "pr_repair_codex.py", root / "priv/pr_repair_codex.py")
 shutil.copyfile(own / "pr_repair_scheme.py", root / "priv/pr_repair_scheme.py")
+shutil.copyfile(own / "local-simulator-test", root / "priv/local-simulator-test")
 edit(lib / "codex/app_server.ex",
      'start_port(expanded_workspace, worker_host, dynamic_tool_binding) do',
      'start_port(expanded_workspace, worker_host, dynamic_tool_binding, Keyword.get(opts, :pr_repair, false)) do')
@@ -75,7 +76,11 @@ edit(lib / "agent_runner.ex",
         {:error, _} -> {:error, :repair_worker_start_failed}
       end
     end, fn -> adapter.in_review?(issue) end,
-    fn status, note -> adapter.repair_handoff(issue, status, note) end)
+    fn status, note -> adapter.repair_handoff(issue, status, note) end,
+    fn ->
+      send_codex_update(recipient, issue, %{event: :local_verification, timestamp: DateTime.utc_now(),
+        payload: "Running local Xcode and Simulator tests"})
+    end)
   end
   defp run_on_worker_host(%Issue{native_ref: %{"pr_repair" => _}}, _, _, _), do: {:error, :remote_repair_not_supported}
 

@@ -19,6 +19,27 @@ struct GameSession: Identifiable, Codable, Hashable {
     var rating = 0
     var notes = ""
     var photo: Data? = nil
+
+    static func recentTitles(in sessions: [GameSession], matching query: String) -> [String] {
+        let foldedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: .caseInsensitive, locale: nil)
+        var seen: Set<String> = []
+        var titles: [String] = []
+        // Stable sorting keeps the saved order when sessions share a date.
+        for session in sessions.sorted(by: { $0.date > $1.date }) {
+            let title = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
+                .folding(options: .caseInsensitive, locale: nil)
+            guard !title.isEmpty, foldedQuery.isEmpty || title.contains(foldedQuery),
+                  seen.insert(title).inserted else { continue }
+            titles.append(session.game)
+            if titles.count == 3 { break }
+        }
+        return titles
+    }
+
+    func playAgainDraft() -> GameSession {
+        GameSession(game: game, entries: entries.map { Entry(playerID: $0.playerID) })
+    }
 }
 struct JournalData: Codable {
     var players: [Player] = [Player(name: "Me", isMe: true)]

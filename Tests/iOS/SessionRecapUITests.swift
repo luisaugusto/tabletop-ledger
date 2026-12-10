@@ -14,6 +14,41 @@ final class SessionRecapUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testSessionActionsMenuOpensEditor() throws {
+        let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
+        let app = try launch(journalWith: session)
+        openSavedSession(session, in: app)
+
+        tapSessionAction("Edit", in: app)
+
+        XCTAssertTrue(app.navigationBars["Edit session"].waitForExistence(timeout: 8))
+    }
+
+    func testDiscardingPlayAgainKeepsDetailAndSavingReturnsToHistory() throws {
+        let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
+        let app = try launch(journalWith: session)
+        openSavedSession(session, in: app)
+
+        tapSessionAction("Play Again", in: app)
+        let editor = app.navigationBars["Log a game"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.buttons["Cancel"].tap()
+        app.buttons["Discard changes"].tap()
+
+        tapSessionAction("Play Again", in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        let save = app.buttons["Save session"]
+        for _ in 0..<4 where !save.isHittable { app.swipeUp() }
+        XCTAssertTrue(save.isHittable)
+        save.tap()
+
+        XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 8),
+                      "Expected History after saving a replay")
+        XCTAssertTrue(app.staticTexts["2 logged"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(identifier: "history-session-\(session.id.uuidString)").firstMatch.exists)
+    }
+
     func testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "72", "65", " \t "],
                                   winners: [0, 1], photo: boardPhoto())
@@ -49,10 +84,8 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(image.label, "\(summary) Session photo included")
 
         app.buttons["close-recap-preview"].tap()
-        let openRecap = app.buttons["open-recap-preview"]
-        XCTAssertTrue(openRecap.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        XCTAssertTrue(app.staticTexts[session.game].exists)
-        openRecap.tap()
+        XCTAssertTrue(app.staticTexts[session.game].waitForExistence(timeout: 8))
+        tapSessionAction("Share recap", in: app)
         XCTAssertTrue(includePhoto.waitForExistence(timeout: 8))
         XCTAssertEqual(includePhoto.value as? String, "0")
         XCTAssertEqual(image.label, "\(summary) Session photo excluded")
@@ -63,7 +96,7 @@ final class SessionRecapUITests: XCTestCase {
         app.launchEnvironment["TABLETOP_LEDGER_VERIFY_JOURNAL"] = "1"
         app.launch()
         openSavedSession(session, in: app)
-        XCTAssertTrue(app.buttons["open-recap-preview"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["session-actions"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts[session.notes].exists)
     }
 
@@ -124,13 +157,19 @@ final class SessionRecapUITests: XCTestCase {
 
     private func openPreview(for session: GameSession, in app: XCUIApplication) {
         openSavedSession(session, in: app)
-        let openRecap = app.buttons["open-recap-preview"]
-        XCTAssertTrue(openRecap.wait(for: \.isHittable, toEqual: true, timeout: 12), "Expected Share recap in session detail")
-        XCTAssertTrue(app.buttons["Edit"].exists)
-        openRecap.tap()
+        tapSessionAction("Share recap", in: app)
         XCTAssertTrue(app.images["recap-preview-image"].waitForExistence(timeout: 12), "Expected the rendered recap preview")
         let share = app.buttons["share-recap-image"]
         XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 12), "Expected Share image in the recap preview")
+    }
+
+    private func tapSessionAction(_ title: String, in app: XCUIApplication) {
+        let menu = app.buttons["session-actions"]
+        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 12), "Expected the session actions menu")
+        menu.tap()
+        let action = app.buttons[title]
+        XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected \(title) in session actions")
+        action.tap()
     }
 
     private func attachPreview(_ app: XCUIApplication, named name: String) {

@@ -18,8 +18,9 @@ final class ApplicationTests: XCTestCase {
         return url
     }
 
-    private func fixture() throws -> (JournalStore, Player, GameSession) {
-        let store = JournalStore(url: try scratch().appendingPathComponent("synthetic.json"))
+    private func fixture(journalURL: URL? = nil) throws -> (JournalStore, Player, GameSession) {
+        let url = try journalURL ?? scratch().appendingPathComponent("synthetic.json")
+        let store = JournalStore(url: url)
         let alex = Player(name: "Synthetic Alex")
         let bea = Player(name: "Synthetic Bea")
         let photo = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { context in
@@ -39,10 +40,9 @@ final class ApplicationTests: XCTestCase {
         return (store, alex, session)
     }
 
-    /// Render the actual SwiftUI hierarchy, including Canvas and lazy children,
-    /// rather than merely constructing a body. Pixel comparisons check that the
-    /// screens respond to meaningful data differences without a fragile golden.
-    private func render<V: View>(_ view: V, settle: TimeInterval = 0.25) throws -> Data {
+    private func withHostedWindow<V: View, Result>(
+        _ view: V, perform: (UIWindow) throws -> Result
+    ) throws -> Result {
         let host = UIHostingController(rootView: view.preferredColorScheme(.light))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)
@@ -56,14 +56,25 @@ final class ApplicationTests: XCTestCase {
             previousWindow?.makeKeyAndVisible()
         }
         host.view.frame = window.bounds
-        host.view.setNeedsLayout()
-        host.view.layoutIfNeeded()
+        return try perform(window)
+    }
+
+    /// Render the actual SwiftUI hierarchy, including Canvas and lazy children.
+    private func snapshot(_ window: UIWindow, settle: TimeInterval = 0.25) throws -> Data {
+        window.rootViewController?.view.setNeedsLayout()
+        window.rootViewController?.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(settle))
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
         }
         XCTAssertEqual(image.size, window.bounds.size)
         return try XCTUnwrap(image.pngData())
+    }
+
+    private func render<V: View>(_ view: V, settle: TimeInterval = 0.25) throws -> Data {
+        try withHostedWindow(view) { window in
+            try snapshot(window, settle: settle)
+        }
     }
 
     func testStatisticsAndPersistence() throws {
@@ -113,12 +124,12 @@ final class ApplicationTests: XCTestCase {
 
     func testHistoryAndPlayersReflectSavedRecords() throws {
         let store = JournalStore(url: try scratch().appendingPathComponent("empty.json"))
-        let emptyHistory = try render(HistoryView().environment(store))
+        let emptyHistory = try render(HistoryView(path: .constant([])).environment(store))
         let emptyPlayers = try render(PlayersView().environment(store))
         let alex = Player(name: "Synthetic Alex")
         try store.save(GameSession(game: "Synthetic game", entries: [Entry(playerID: store.me.id),
                        Entry(playerID: alex.id, isWinner: true)], rating: 3), players: [alex])
-        XCTAssertNotEqual(emptyHistory, try render(HistoryView().environment(store)))
+        XCTAssertNotEqual(emptyHistory, try render(HistoryView(path: .constant([])).environment(store)))
         XCTAssertNotEqual(emptyPlayers, try render(PlayersView().environment(store)))
     }
 
@@ -144,6 +155,48 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNotEqual(detail, try render(NavigationStack {
             SessionDetail(sessionID: session.id)
         }.environment(store)))
+    }
+
+    func testPlayAgainDraftPrefillsGameAndPlayersAndResetsResults() throws {
+        let (_, _, source) = try fixture()
+        let calendar = Calendar.current
+        let before = Date()
+        let draft = source.playAgainDraft()
+        let after = Date()
+
+        XCTAssertEqual(draft.game, source.game)
+        XCTAssertEqual(draft.entries.map(\.playerID), source.entries.map(\.playerID))
+        XCTAssertTrue(calendar.isDate(draft.date, inSameDayAs: before) ||
+                      calendar.isDate(draft.date, inSameDayAs: after))
+        XCTAssertTrue(draft.entries.allSatisfy { $0.score.isEmpty && !$0.isWinner })
+        XCTAssertEqual(draft.rating, 0)
+        XCTAssertEqual(draft.notes, "")
+        XCTAssertNil(draft.photo)
+
+        let nextDraft = source.playAgainDraft()
+        XCTAssertEqual(Set([source.id, draft.id, nextDraft.id]).count, 3)
+        let allEntryIDs = (source.entries + draft.entries + nextDraft.entries).map(\.id)
+        XCTAssertEqual(Set(allEntryIDs).count, allEntryIDs.count)
+    }
+
+    func testPlayAgainDraftDoesNotWriteUntilSavedAndSavePreservesSource() throws {
+        let url = try scratch().appendingPathComponent("replay.json")
+        let (store, _, source) = try fixture(journalURL: url)
+        let originalSessions = store.data.sessions
+        let originalBytes = try Data(contentsOf: url)
+
+        let discarded = source.playAgainDraft()
+        XCTAssertEqual(store.data.sessions, originalSessions)
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes)
+
+        var saved = source.playAgainDraft()
+        XCTAssertNotEqual(saved.id, discarded.id)
+        saved.entries[0].score = "81"
+        saved.notes = "New session notes"
+        try store.save(saved, players: store.data.players)
+
+        XCTAssertEqual(store.data.sessions, originalSessions + [saved])
+        XCTAssertEqual(JournalStore(url: url).data.sessions, originalSessions + [saved])
     }
 
     func testRecapExportsThePreviewAsPNG() async throws {
@@ -188,6 +241,30 @@ final class ApplicationTests: XCTestCase {
         let profile = try render(ProfileView().environment(store))
         try store.renameMe("Synthetic renamed player")
         XCTAssertNotEqual(profile, try render(ProfileView().environment(store)))
+    }
+
+    func testProfileSessionCountUpdatesWhenRecordsAreAddedAndRemoved() throws {
+        let store = JournalStore(url: try scratch().appendingPathComponent("synthetic.json"))
+        let opponent = Player(name: "Synthetic opponent")
+        let first = GameSession(game: "Synthetic rematch", entries: [Entry(playerID: opponent.id)])
+        let second = GameSession(game: first.game, entries: [Entry(playerID: opponent.id)])
+
+        // These records leave the profile's personal stats and rows unchanged.
+        try withHostedWindow(ProfileView().environment(store)) { window in
+            let empty = try snapshot(window)
+            try store.save(first, players: [opponent])
+            let single = try snapshot(window)
+            XCTAssertNotEqual(empty, single, "Saving the first record updates the heading.")
+            try store.save(second, players: [])
+            let multiple = try snapshot(window)
+            XCTAssertNotEqual(single, multiple, "A repeat session updates the heading.")
+            XCTAssertNotEqual(empty, multiple)
+
+            store.data.sessions.removeAll { $0.id == second.id }
+            XCTAssertEqual(single, try snapshot(window), "Removing a record restores the prior count.")
+            store.data.sessions.removeAll { $0.id == first.id }
+            XCTAssertNotEqual(single, try snapshot(window), "Removing the last record updates the heading.")
+        }
     }
 
     func testArtworkRatingsPhotosAndLaunch() throws {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Use the dedicated simulator, or make a fresh one if it is busy."""
+"""Compile a guarded PR repair or run optional Simulator tests on a dedicated device."""
 import argparse
 import fcntl
 import json
@@ -31,6 +31,12 @@ PRODUCT_BUNDLE_IDENTIFIER PRODUCT_NAME SDKROOT SWIFT_ACTIVE_COMPILATION_CONDITIO
 SWIFT_EMIT_LOC_STRINGS SWIFT_OPTIMIZATION_LEVEL SWIFT_VERSION TARGETED_DEVICE_FAMILY
 TEST_HOST TEST_TARGET_NAME
 """.split())
+# Permit the app's private CloudKit configuration, not arbitrary SDK
+# conditionals or build-setting expansions on the Mac host.
+REPAIR_APP_CLOUDKIT_SETTINGS = {
+    "ICLOUD_CONTAINER_IDENTIFIER": "iCloud.$(PRODUCT_BUNDLE_IDENTIFIER)",
+    "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": "",
+}
 REPAIR_FORBIDDEN = frozenset("""
 PBXShellScriptBuildPhase PBXBuildRule PBXLegacyTarget XCRemoteSwiftPackageReference
 XCLocalSwiftPackageReference XCSwiftPackageProductDependency
@@ -61,8 +67,14 @@ def repair_project_allowed(objects):
         settings = obj.get("buildSettings", {})
         if not isinstance(settings, dict):
             return False
-        if any(k not in REPAIR_BUILD_SETTINGS and not re.fullmatch(r"INFOPLIST_KEY_[A-Za-z0-9_]+", k) for k in settings):
-            return False
+        for key, value in settings.items():
+            if key in REPAIR_APP_CLOUDKIT_SETTINGS:
+                if (obj.get("isa") != "XCBuildConfiguration"
+                        or settings.get("PRODUCT_BUNDLE_IDENTIFIER") != "app.luis.GameJournal"
+                        or value != REPAIR_APP_CLOUDKIT_SETTINGS[key]):
+                    return False
+            elif key not in REPAIR_BUILD_SETTINGS and not re.fullmatch(r"INFOPLIST_KEY_[A-Za-z0-9_]+", key):
+                return False
         for key in ("INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS"):
             if key in settings and not (
                 isinstance(settings[key], str) and re.fullmatch(r"GameJournal/[A-Za-z0-9_.-]+", settings[key])
@@ -137,7 +149,7 @@ def retain_failure(home, log, result, stage):
         with log.open("rb") as stream:
             stream.seek(max(log.stat().st_size - MAX_LOG_BYTES, 0))
             (report / "xcodebuild.log").write_bytes(stream.read(MAX_LOG_BYTES))
-    if result_fits(result):
+    if result is not None and result_fits(result):
         shutil.copytree(result, report / "TestResults.xcresult", symlinks=True)
     entries = sorted(
         (entry for entry in failures.iterdir()
@@ -165,19 +177,50 @@ def run_repair_xcode(command, log):
             raise
 
 
-def xctest_summary(result):
-    summary = json.loads(subprocess.check_output(
-        ["/usr/bin/xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)],
-        stderr=subprocess.DEVNULL, timeout=60,
-    ))
-    return summary if isinstance(summary, dict) else {}
+def compile_repair(workspace):
+    # The host preflights the project and shared scheme before this fixed build.
+    # A generic destination compiles the app and test bundles without a device.
+    with (HOME / "local-simulator.lock").open("a") as lock:
+        lock_simulator(lock, wait=True)
+        with tempfile.TemporaryDirectory(prefix=".symphony-repair-build-", dir=workspace) as directory:
+            out = Path(directory)
+            log = out / "xcodebuild.log"
+
+            def fail(code, stage):
+                try:
+                    retain_failure(HOME, log, None, stage)
+                    stage += " Private diagnostics saved on the Mac."
+                except OSError:
+                    stage += " Could not save private diagnostics on the Mac."
+                return code, stage
+
+            command = [
+                "/usr/bin/xcodebuild", "-project", "GameJournal.xcodeproj", "-scheme", "GameJournal",
+                "-destination", "generic/platform=iOS Simulator", "-configuration", "Debug",
+                "-derivedDataPath", str(out / "DerivedData"),
+                "-clonedSourcePackagesDirPath", str(out / "SourcePackages"),
+                "-disableAutomaticPackageResolution", "CODE_SIGNING_ALLOWED=NO", "build-for-testing",
+            ]
+            try:
+                code = run_repair_xcode(command, log)
+            except subprocess.TimeoutExpired:
+                return fail(6, "Xcode exceeded the 15-minute compile limit.")
+            except OSError:
+                return fail(7, "Xcode could not start.")
+            if code != 0:
+                return fail(7, "Xcode could not compile the app and test bundles.")
+            return 0, "Verified local Simulator compilation; XCTest and coverage pending GitHub Actions."
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="verify destination without running tests")
-    parser.add_argument("--repair", action="store_true", help="check an isolated, host-exported PR repair")
+    parser.add_argument("--repair", action="store_true", help="compile an isolated, host-exported PR repair")
+    parser.add_argument("--only-testing", action="append", metavar="TEST",
+                        help="optionally limit an explicit Simulator run to a test target, class, or method")
     opts = parser.parse_args()
+    if opts.only_testing and (opts.repair or opts.check):
+        parser.error("--only-testing is for explicit Simulator test runs")
     work = Path.cwd()
     workspace = work.resolve()
     ticket = workspace.parent if work.name == ".symphony-design" and not work.is_symlink() else workspace
@@ -194,30 +237,23 @@ def main():
             allowed = False
         if not allowed:
             parser.exit(4, "Repair project contains unsupported host-build settings. No device was used.\n")
+        if opts.check:
+            print("Repair project passed the static guard. No device was used.")
+            return
+        code, message = compile_repair(workspace)
+        if code:
+            parser.exit(code, message + "\n")
+        print(message, flush=True)
+        return
     try:
         identifier = str(uuid.UUID((HOME / "local-simulator-id").read_text().strip())).upper()
     except (OSError, ValueError):
         parser.exit(2, "No dedicated simulator configured. No device was used.\n")
 
     with (HOME / "local-simulator.lock").open("a") as lock:
-        locked = lock_simulator(lock, wait=opts.repair and not opts.check)
-
-        def repair_failure(code, stage, log=None, result=None):
-            if log is not None and result is not None:
-                try:
-                    retain_failure(HOME, log, result, stage)
-                    stage += " Private diagnostics saved on the Mac."
-                except OSError:
-                    stage += " Could not save private diagnostics on the Mac."
-            parser.exit(code, stage + "\n")
-
+        locked = lock_simulator(lock, wait=False)
         simctl = ["/usr/bin/xcrun", "simctl"]
-        try:
-            status = json.loads(subprocess.check_output(simctl + ["list", "devices", "-j"], timeout=60 if opts.repair else None))
-        except (OSError, ValueError, subprocess.SubprocessError):
-            if opts.repair:
-                repair_failure(3, "CoreSimulator device discovery failed.")
-            raise
+        status = json.loads(subprocess.check_output(simctl + ["list", "devices", "-j"]))
         target = target_device(status, identifier)
         if target is None:
             parser.exit(3, "Dedicated simulator missing, unavailable, or renamed. No device was used.\n")
@@ -229,15 +265,10 @@ def main():
 
         if temporary:
             name = f"Tabletop Symphony Temporary {uuid.uuid4()}"
-            try:
-                raw_device = subprocess.check_output(
-                    simctl + ["create", name, device["deviceTypeIdentifier"], runtime], text=True, timeout=60 if opts.repair else None,
-                ).strip()
-                created = str(uuid.UUID(raw_device)).upper()
-            except (OSError, ValueError, subprocess.SubprocessError):
-                if opts.repair:
-                    repair_failure(3, "CoreSimulator could not create a temporary iPhone.")
-                raise
+            raw_device = subprocess.check_output(
+                simctl + ["create", name, device["deviceTypeIdentifier"], runtime], text=True,
+            ).strip()
+            created = str(uuid.UUID(raw_device)).upper()
             if created == identifier:
                 raise RuntimeError("Simulator unexpectedly returned the dedicated device ID; refusing to use it.")
             identifier = created
@@ -262,30 +293,7 @@ def main():
                 "-enableCodeCoverage", "YES", "-resultBundlePath", str(result),
                 "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-", "test",
             ]
-            if opts.repair:
-                log = out / "xcodebuild.log"
-                try:
-                    code = run_repair_xcode(command, log)
-                except subprocess.TimeoutExpired:
-                    repair_failure(6, "Xcode exceeded the 15-minute build/test limit.", log, result)
-                except OSError:
-                    repair_failure(7, "Xcode could not start.", log, result)
-                try:
-                    summary = xctest_summary(result)
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    summary = {}
-                failed = summary.get("failedTests")
-                passed = summary.get("passedTests")
-                if isinstance(failed, int) and failed > 0:
-                    repair_failure(8, "XCTest reported one or more failed tests.", log, result)
-                if code != 0:
-                    repair_failure(7, "Xcode exited before recording a successful test run.", log, result)
-                if not isinstance(passed, int) or passed < 1 or failed != 0:
-                    repair_failure(5, "Xcode did not record a nonempty passing XCTest result.", log, result)
-                # Coverage reporting is not a publication gate for repairs.
-                # Never misclassify a passing XCTest as a failed build if xccov fails.
-                print(f"Verified local XCTest: {passed} passed.", flush=True)
-                return
+            command += [f"-only-testing:{test}" for test in opts.only_testing or []]
             subprocess.run(command, check=True)
             with (out / "coverage.json").open("w") as coverage:
                 subprocess.run(["/usr/bin/xcrun", "xccov", "view", "--report", "--json", str(result)],

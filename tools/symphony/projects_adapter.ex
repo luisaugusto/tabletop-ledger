@@ -103,7 +103,12 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
 
   def repair_handoff(issue, status, note) when status in [@human, @blocked] do
     with :ok <- change(issue.id, @review, status) do
-      add_handoff_comment(issue, @comment_marker <> "\nSymphony PR repair: " <> note)
+      case add_handoff_comment(issue, @comment_marker <> "\nSymphony PR repair: " <> note) do
+        :ok -> :ok
+        {:error, _} ->
+          Logger.warning("Symphony PR repair issue note not confirmed issue=#{issue.identifier}")
+          :ok
+      end
     end
   end
 

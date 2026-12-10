@@ -444,4 +444,33 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     assert git.(["show", "-s", "--format=%P"]) == head <> " " <> base
     assert git.(["status", "--porcelain"]) == ""
   end
+  test "an omitted thirteenth bot finding remains pending after the batch is handled" do
+    reviews = %{"reviews" => %{"nodes" => for(i <- 1..13, do: node("review-#{i}", @codex, "fix #{i}"))}}
+    feedback = PRRepair.feedback(reviews, @head, [])
+    plan = PRRepair.batch_feedback(feedback)
+    reported = Enum.map(plan.feedback, & &1.key)
+    assert length(reported) == 12
+    assert PRRepair.unhandled_keys(plan.pending_keys, reported) == [List.last(feedback).key]
+    assert PRRepair.feedback(reviews, @previous, []) == []
+  end
+
+  test "a failed board mutation preserves its queued handoff for a later retry" do
+    state = %{"handled" => ["fixed"], "pending_handoff" => %{"status" => "Human Input Required",
+      "message" => "One finding remains", "receipt" => "This batch was partially fixed"}}
+    save = fn updated -> send(self(), {:saved, updated}) end
+    post = fn receipt -> send(self(), {:receipt, receipt}) end
+    assert {:error, :transient} = PRRepair.complete_handoff(state, fn _, _ -> {:error, :transient} end, save, post)
+    refute_received {:saved, _}
+    refute_received {:receipt, _}
+
+    retry = fn status, note ->
+      assert status == "Human Input Required"
+      assert note == "One finding remains"
+      :ok
+    end
+    assert :ok = PRRepair.complete_handoff(state, retry, save, post)
+    assert_received {:saved, %{"handled" => ["fixed"]} = saved}
+    refute Map.has_key?(saved, "pending_handoff")
+    assert_received {:receipt, "This batch was partially fixed"}
+  end
 end

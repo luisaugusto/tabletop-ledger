@@ -72,16 +72,28 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   defp pending(issue, pr, base) do
     head = pr["headRefOid"]
     state = load_state(pr["number"])
+    case state["pending_handoff"] do
+      %{"status" => status, "message" => message, "receipt" => receipt}
+          when status in ["Blocked", "Human Input Required"] and is_binary(message) and is_binary(receipt) ->
+        {:ok, %{pr: pr["number"], id: pr["id"], head: head, state: state, retry_handoff: true}}
+      _ ->
+        pending_feedback(issue, pr, base, state)
+    end
+  end
+
+  defp pending_feedback(issue, pr, base, state) do
+    head = pr["headRefOid"]
     with {:ok, %{"node" => detail}} when is_map(detail) <- query(@detail, %{id: pr["id"]}),
          %{"reviewThreads" => %{"pageInfo" => %{"hasNextPage" => false}}} <- detail do
       feedback = feedback(detail, head, state["handled"] || [])
+      batch = batch_feedback(feedback)
       conflict = pr["mergeable"] == "CONFLICTING" and state["conflict"] != [head, base]
       owner = Enum.any?(feedback, & &1.owner)
-      stopped = state["stopped"] == [head, base, Enum.map(Enum.take(feedback, 12), & &1.key)]
+      stopped = state["stopped"] == [head, base, batch.pending_keys]
       if not stopped and (conflict or feedback != []) do
-        {:ok, %{pr: pr["number"], id: pr["id"], branch: pr["headRefName"], head: head, base: base,
-          conflict: conflict, feedback: Enum.take(feedback, 12), state: state, issue: issue.native_ref["number"],
-          capped: not owner and (state["bot_rounds"] || 0) >= 3 and feedback != []}}
+        {:ok, Map.merge(batch, %{pr: pr["number"], id: pr["id"], branch: pr["headRefName"], head: head, base: base,
+          conflict: conflict, state: state, issue: issue.native_ref["number"],
+          capped: not owner and (state["bot_rounds"] || 0) >= 3 and feedback != []})}
       else
         :idle
       end
@@ -127,10 +139,10 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     with true <- on_board.(),
          %Issue{native_ref: %{"pr_repair" => plan}} <- List.first(candidates([issue])),
          true <- plan.pr == requested.pr and plan.head == requested.head do
-      if plan.capped do
-        stop(plan, :review_limit, handoff)
-      else
-        work(plan, issue, agent, on_board, handoff)
+      cond do
+        Map.get(plan, :retry_handoff, false) -> deliver_handoff(plan, plan.state, handoff)
+        plan.capped -> stop(plan, :review_limit, handoff)
+        true -> work(plan, issue, agent, on_board, handoff)
       end
     else
       _ -> :ok
@@ -386,14 +398,25 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       end
     end)
     handled = report.ids ++ report.ignored
-    remaining = Enum.reject(plan.feedback, &(&1.key in handled))
+    remaining = unhandled_keys(plan.pending_keys, handled)
     detail = if plan.conflict, do: "Integrated main and pushed a verified repair to this branch.", else: "Pushed a locally verified repair to this branch."
     detail = detail <> " Verified findings addressed: #{length(fixed)}. No merge or release was performed."
     detail = if failed == [], do: detail, else: detail <> " Some review threads could not be resolved on GitHub."
-    write_state(plan, handled, false)
-    post(plan, detail)
-    if remaining != [], do: handoff.("Human Input Required", "Some feedback was not verified as fixed. Review PR ##{plan.pr} and clarify the remaining changes."), else: :ok
+    state = next_state(plan, handled, false)
+    if remaining == [] do
+      save_state(plan.pr, state)
+      post(plan, detail)
+    else
+      message = "#{length(remaining)} known finding(s) were not verified as fixed, including any outside this repair batch. Review the unresolved feedback on PR ##{plan.pr}."
+      queue_handoff(plan, state, "Human Input Required", message, detail <> " " <> message, handoff)
+    end
   end
+
+  @doc false
+  def batch_feedback(feedback), do: %{feedback: Enum.take(feedback, 12), pending_keys: Enum.map(feedback, & &1.key)}
+
+  @doc false
+  def unhandled_keys(pending, handled), do: Enum.reject(pending, &(&1 in handled))
 
   defp thread_unchanged?(plan, id, addressed) do
     with {:ok, %{"node" => detail}} <- query(@detail, %{id: plan.id}),
@@ -421,13 +444,39 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
         :no_verified_patch -> {"Human Input Required", "No verified changes could be safely published. Clarify which current findings need a code change."}
         _ -> {"Blocked", "The repair was not published (#{failure_label(reason)}). Check the linked PR and Symphony run before retrying."}
       end
-    key = [plan.head, plan.base, Enum.map(plan.feedback, & &1.key)]
+    key = [plan.head, plan.base, plan.pending_keys]
     if plan.state["stopped"] != key do
-      write_state(plan, [], key)
-      post(plan, message)
-      handoff.(status, message)
+      queue_handoff(plan, next_state(plan, [], key), status, message, message, handoff)
+    else
+      :ok
     end
-    :ok
+  end
+
+  defp queue_handoff(plan, state, status, message, receipt, handoff) do
+    queued = Map.put(state, "pending_handoff", %{"status" => status, "message" => message, "receipt" => receipt})
+    save_state(plan.pr, queued)
+    deliver_handoff(plan, queued, handoff)
+  end
+
+  defp deliver_handoff(plan, state, handoff) do
+    case complete_handoff(state, handoff, &save_state(plan.pr, &1), &post(plan, &1)) do
+      :ok -> :ok
+      {:error, _} ->
+        # The persisted handoff is dispatched ahead of findings on the next
+        # poll. Do not run Codex or push again merely to retry a board edit.
+        Logger.warning("Symphony PR repair handoff pending pr=#{plan.pr}")
+        :ok
+    end
+  end
+
+  @doc false
+  def complete_handoff(%{"pending_handoff" => %{"status" => status, "message" => message, "receipt" => receipt}} = state,
+        handoff, save, post_receipt) do
+    with :ok <- handoff.(status, message) do
+      save.(Map.delete(state, "pending_handoff"))
+      post_receipt.(receipt)
+      :ok
+    end
   end
 
   defp failure_label(reason) do
@@ -452,13 +501,16 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   defp load_state(pr) do
     with {:ok, raw} <- File.read(state_path(pr)), {:ok, data} when is_map(data) <- Jason.decode(raw), do: data, else: (_ -> %{})
   end
-  defp write_state(plan, addressed, stopped) do
+  defp write_state(plan, addressed, stopped), do: save_state(plan.pr, next_state(plan, addressed, stopped))
+  defp next_state(plan, addressed, stopped) do
     rounds = plan.state["bot_rounds"] || 0
     active = if Enum.any?(plan.feedback, & &1.owner), do: 0, else: rounds + if(addressed == [], do: 0, else: 1)
-    state = %{"handled" => Enum.take(Enum.uniq(addressed ++ (plan.state["handled"] || [])), 200),
+    %{"handled" => Enum.take(Enum.uniq(addressed ++ (plan.state["handled"] || [])), 200),
       "bot_rounds" => active, "stopped" => stopped,
       "conflict" => if(stopped != false and plan.conflict, do: [plan.head, plan.base], else: nil)}
-    path = state_path(plan.pr)
+  end
+  defp save_state(pr, state) do
+    path = state_path(pr)
     File.mkdir_p!(store())
     File.write!(path <> ".tmp", Jason.encode!(state))
     File.rename!(path <> ".tmp", path)

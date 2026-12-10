@@ -7,6 +7,7 @@ struct SessionEditor: View {
     @Environment(\.dismiss) var dismiss
     @State var session: GameSession
     @State var players: [Player]
+    @FocusState private var gameNameFocused: Bool
     @State private var newPlayer = ""
     @State private var photoItem: PhotosPickerItem?
     @State private var showCamera = false
@@ -19,7 +20,7 @@ struct SessionEditor: View {
     var body: some View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    section("Game name") { TextField("e.g. Everdell", text: $session.game).textInputAutocapitalization(.words).padding(13).background(fieldBackground) }
+                    section("Game name") { gameNameField }
                     section("Date") { DatePicker("Played on", selection: $session.date, displayedComponents: .date).datePickerStyle(.compact) }
                     section("Session photo · optional") {
                         if session.photo != nil { PhotoTile(data: session.photo).frame(height: 170).clipShape(RoundedRectangle(cornerRadius: 16)); Button("Remove photo", role: .destructive) { session.photo = nil; photoItem = nil }.font(.caption) }
@@ -72,6 +73,34 @@ struct SessionEditor: View {
                     } catch { if !Task.isCancelled { self.error = "That photo couldn’t be loaded. Try another photo." } }
                 }
     }
+    private var gameNameField: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("e.g. Everdell", text: $session.game)
+                .accessibilityLabel("Game name")
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit { gameNameFocused = false }
+                .focused($gameNameFocused)
+                .padding(13)
+                .background(.white.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(gameNameFocused ? Theme.forest : Theme.ink.opacity(0.2),
+                                      lineWidth: gameNameFocused ? 1.5 : 1)
+                        .allowsHitTesting(false)
+                }
+            if gameNameFocused {
+                let titles = GameSession.recentTitles(in: store.data.sessions, matching: session.game)
+                if !titles.isEmpty {
+                    GameTitleSuggestions(heading: "Recent games", titles: titles) { title in
+                        session.game = title
+                        gameNameFocused = false
+                    }
+                }
+            }
+        }
+    }
     private var fieldBackground: some View { RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.35)).overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.ink.opacity(0.2))) }
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View { VStack(alignment: .leading, spacing: 10) { Text(title).font(.headline); content() } }
     private func playerName(_ id: UUID) -> String { players.first { $0.id == id }?.name ?? "Player" }
@@ -105,6 +134,77 @@ struct SessionEditor: View {
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }.jpegData(compressionQuality: 0.8)
     }
 }
+
+struct GameTitleSuggestions: View {
+    let heading: LocalizedStringKey
+    let titles: [String]
+    let select: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(heading, systemImage: "clock")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.forest)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 2)
+            SuggestionFlow {
+                ForEach(titles, id: \.self) { title in
+                    Button { select(title) } label: {
+                        Text(title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Theme.ink)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 44)
+                            .background(Theme.sage, in: RoundedRectangle(cornerRadius: 12))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: title))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct SuggestionFlow: Layout {
+    private let spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = frames(availableWidth: proposal.width ?? .infinity, for: subviews)
+        return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames(availableWidth: bounds.width, for: subviews)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func frames(availableWidth: CGFloat, for subviews: Subviews) -> [CGRect] {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        return subviews.map { view in
+            let width = min(availableWidth, view.sizeThatFits(.unspecified).width)
+            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0 && x + size.width > availableWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            let frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            return frame
+        }
+    }
+}
+
 struct CameraPicker: UIViewControllerRepresentable {
     var completion: (UIImage?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(completion: completion) }

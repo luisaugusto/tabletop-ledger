@@ -177,6 +177,27 @@ def run_repair_xcode(command, log):
             raise
 
 
+def repair_error_location(workspace, log):
+    # Only pass a bounded source location and fixed category to the comment
+    # renderer. Compiler output can include private paths or arbitrary text.
+    pattern = re.compile(re.escape(str(workspace)) +
+                         r"/((?:GameJournal|Tests)/(?:[A-Za-z0-9_-]+/){0,6}[A-Za-z0-9_-]+[.]swift):"
+                         r"([1-9][0-9]{0,5}):[0-9]{1,6}: error: (.*)$")
+    try:
+        with log.open("rb") as stream:
+            stream.seek(max(log.stat().st_size - MAX_LOG_BYTES, 0))
+            for line in stream.read(MAX_LOG_BYTES).decode(errors="replace").splitlines():
+                match = pattern.fullmatch(line)
+                if match:
+                    path, number, diagnostic = match.groups()
+                    category = ("inaccessible-setter" if "setter is inaccessible" in diagnostic
+                                else "swift-compiler-error")
+                    return f"TABLETOP_REPAIR_DIAGNOSTIC {path}:{number} {category}"
+    except OSError:
+        pass
+    return None
+
+
 def compile_repair(workspace):
     # The host preflights the project and shared scheme before this fixed build.
     # A generic destination compiles the app and test bundles without a device.
@@ -208,7 +229,9 @@ def compile_repair(workspace):
             except OSError:
                 return fail(7, "Xcode could not start.")
             if code != 0:
-                return fail(7, "Xcode could not compile the app and test bundles.")
+                status, message = fail(7, "Xcode could not compile the app and test bundles.")
+                diagnostic = repair_error_location(workspace, log)
+                return status, message + ("\n" + diagnostic if diagnostic else "")
             return 0, "Verified local Simulator compilation; XCTest and coverage pending GitHub Actions."
 
 

@@ -200,6 +200,7 @@ struct SessionDetail: View {
                         Menu {
                             Button("Play Again", systemImage: "arrow.clockwise") {
                                 sheet = .replay(session.playAgainDraft())
+                                store.analytics.capture(.playAgainUsed)
                             }
                             .accessibilityHint("Opens a new session with the same game and players")
 
@@ -231,7 +232,7 @@ struct SessionDetail: View {
                 switch sheet {
                 case .replay(let draft):
                     NavigationStack {
-                        SessionEditor(session: draft, players: store.data.players) {
+                        SessionEditor(session: draft, players: store.data.players, creationSource: .playAgain) {
                             replaySaved = true
                         }
                     }

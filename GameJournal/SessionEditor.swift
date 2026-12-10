@@ -13,6 +13,7 @@ struct SessionEditor: View {
     @State private var error: String?
     @State private var importing = false
     @State private var discard = false
+    var creationSource: SessionCreationSource = .manual
     var onSave: () -> Void = {}
 
     var body: some View {
@@ -86,7 +87,8 @@ struct SessionEditor: View {
         session.game = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
         do {
-            try store.save(session, players: players.filter { p in session.entries.contains { $0.playerID == p.id } })
+            let sessionPlayers = players.filter { player in session.entries.contains { $0.playerID == player.id } }
+            try store.save(session, players: sessionPlayers, creationSource: creationSource)
             onSave()
             dismiss()
         } catch {

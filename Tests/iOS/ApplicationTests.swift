@@ -187,6 +187,45 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(JournalStore(url: url).data.sessions, originalSessions + [saved])
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    func testPostHogRequestsContainOnlyAllowedEventsAndProperties() throws {
+        var requests: [URLRequest] = []
+        let analytics = ProductAnalytics.postHog(projectToken: "phc_synthetic_test") { requests.append($0) }
+        analytics.capture(.sessionCreated(source: .manual))
+        analytics.capture(.playAgainUsed)
+        analytics.capture(.sessionCreated(source: .playAgain))
+
+        let expected: [(event: String, source: String?)] = [
+            ("session_created", "manual"), ("play_again_used", nil), ("session_created", "play_again")
+        ]
+        XCTAssertEqual(requests.count, expected.count)
+        var distinctIDs: Set<UUID> = []
+        for (request, event) in zip(requests, expected) {
+            XCTAssertEqual(request.url?.absoluteString, "https://us.i.posthog.com/i/v0/e/")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "TabletopLedger")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Accept-Language"), "*")
+
+            let json = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody))
+            let payload = try XCTUnwrap(json as? [String: Any])
+            XCTAssertEqual(Set(payload.keys), ["api_key", "event", "properties"])
+            XCTAssertEqual(payload["api_key"] as? String, "phc_synthetic_test")
+            XCTAssertEqual(payload["event"] as? String, event.event)
+            let properties = try XCTUnwrap(payload["properties"] as? [String: Any])
+            var keys: Set<String> = ["distinct_id", "$process_person_profile", "$geoip_disable"]
+            if event.source != nil { keys.insert("source") }
+            XCTAssertEqual(Set(properties.keys), keys)
+            XCTAssertEqual(properties["source"] as? String, event.source)
+            XCTAssertEqual(properties["$process_person_profile"] as? Bool, false)
+            XCTAssertEqual(properties["$geoip_disable"] as? Bool, true)
+            let id = try XCTUnwrap(properties["distinct_id"] as? String)
+            distinctIDs.insert(try XCTUnwrap(UUID(uuidString: id)))
+        }
+        XCTAssertEqual(distinctIDs.count, expected.count)
+    }
+    #endif
+
     func testRecapExportsThePreviewAsPNG() async throws {
         let (store, _, session) = try fixture()
         let recap = SessionRecap(session: session, store: store)

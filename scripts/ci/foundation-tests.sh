@@ -7,6 +7,6 @@ xcrun swiftc -module-cache-path "$output/ModuleCache" \
   GameJournal/Models.swift Tests/main.swift -o "$output/model-tests"
 TMPDIR="$output/scratch" "$output/model-tests"
 xcrun swiftc -module-cache-path "$output/ModuleCache" \
-  GameJournal/Models.swift GameJournal/Store.swift Tests/StoreTests.swift \
+  GameJournal/Models.swift GameJournal/ProductAnalytics.swift GameJournal/Store.swift Tests/StoreTests.swift \
   -o "$output/store-tests"
 "$output/store-tests" "$output/scratch"

@@ -26,7 +26,7 @@ final class SessionRecapUITests: XCTestCase {
 
     func testDiscardingPlayAgainKeepsDetailAndSavingReturnsToHistory() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
-        let app = try launch(journalWith: session)
+        let app = try launch(journalWith: session, recordAnalytics: true)
         openSavedSession(session, in: app)
 
         tapSessionAction("Play Again", in: app)
@@ -37,16 +37,28 @@ final class SessionRecapUITests: XCTestCase {
 
         tapSessionAction("Play Again", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
-        let save = app.buttons["Save session"]
-        for _ in 0..<4 where !save.isHittable { app.swipeUp() }
-        XCTAssertTrue(save.isHittable)
-        save.tap()
+        saveSession(in: app)
 
         XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 8),
                       "Expected History after saving a replay")
         XCTAssertTrue(app.staticTexts["2 logged"].exists)
         XCTAssertTrue(app.descendants(matching: .any)
             .matching(identifier: "history-session-\(session.id.uuidString)").firstMatch.exists)
+
+        app.buttons["Log game"].tap()
+        let title = app.textFields["e.g. Everdell"]
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        title.tap()
+        title.typeText("Synthetic game")
+        saveSession(in: app)
+        XCTAssertTrue(app.staticTexts["3 logged"].waitForExistence(timeout: 8))
+
+        app.terminate()
+        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] =
+            "play_again_used,play_again_used,session_created/play_again,session_created/manual"
+        app.launch()
+        XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 15),
+                      "Expected the app to verify the recorded PostHog events on launch")
     }
 
     func testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal() throws {
@@ -136,7 +148,7 @@ final class SessionRecapUITests: XCTestCase {
                            rating: 4, notes: "Synthetic private rematch notes", photo: photo)
     }
 
-    private func launch(journalWith session: GameSession) throws -> XCUIApplication {
+    private func launch(journalWith session: GameSession, recordAnalytics: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         let fixture = JournalData(players: players, sessions: [session])
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -144,8 +156,16 @@ final class SessionRecapUITests: XCTestCase {
             "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(fixture).base64EncodedString(),
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString
         ]
+        if recordAnalytics { app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "record" }
         app.launch()
         return app
+    }
+
+    private func saveSession(in app: XCUIApplication) {
+        let save = app.buttons["Save session"]
+        for _ in 0..<4 where !save.isHittable { app.swipeUp() }
+        XCTAssertTrue(save.isHittable)
+        save.tap()
     }
 
     private func openSavedSession(_ session: GameSession, in app: XCUIApplication) {

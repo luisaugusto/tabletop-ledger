@@ -33,6 +33,25 @@ def scratch_directory():
     return tempfile.TemporaryDirectory(prefix="testflight-fixtures-", dir=parent)
 
 
+class AppLookupTests(unittest.TestCase):
+    def test_selects_exact_production_bundle_from_prefix_matches(self):
+        preview = {"id": "preview", "attributes": {"bundleId": APP + ".preview"}}
+        production = {"id": "production", "attributes": {"bundleId": APP}}
+        with patch.object(testflight.AppStore, "list", return_value=iter([preview, production])) as apps:
+            store = testflight.AppStore(Path("unused.p8"), "KEYID", "issuer")
+        self.assertEqual(store.app, "production")
+        apps.assert_called_once_with("apps", {"filter[bundleId]": APP})
+
+    def test_rejects_missing_or_duplicate_exact_production_bundles(self):
+        preview = {"id": "preview", "attributes": {"bundleId": APP + ".preview"}}
+        production = {"id": "production", "attributes": {"bundleId": APP}}
+        duplicate = {"id": "duplicate", "attributes": {"bundleId": APP}}
+        for rows, count in (([], 0), ([preview], 0), ([production, duplicate], 2)):
+            with self.subTest(rows=rows), patch.object(testflight.AppStore, "list", return_value=iter(rows)):
+                with self.assertRaisesRegex(ValueError, f"exactly one .* found {count}"):
+                    testflight.AppStore(Path("unused.p8"), "KEYID", "issuer")
+
+
 class FingerprintTests(unittest.TestCase):
     def setUp(self):
         scratch = scratch_directory()

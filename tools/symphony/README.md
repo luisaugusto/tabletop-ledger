@@ -66,6 +66,22 @@ Examples of first tickets: add a Play Again action that preselects the game
 and players while leaving scores, winners, media, rating and notes blank;
 or add a focused test covering separate session IDs.
 
+## Local browser dashboard
+
+Open [http://127.0.0.1:4000/](http://127.0.0.1:4000/) while Symphony is
+running to see worker and issue status. The dashboard listens only on this
+Mac and does not start or stop the runner.
+
+To avoid continuously redrawing the Terminal dashboard, launch Symphony with
+`tools/symphony/run --run --quiet`. If you normally use the explicit
+full-access mode, the equivalent is
+`tools/symphony/run --run-full-access --quiet`. Quiet mode preserves startup
+messages, errors, and rotating runtime logs under
+`~/Library/Application Support/TabletopSymphony/logs/log/`. It changes only the
+terminal dashboard, not worker concurrency, build load, or sandbox permissions.
+The runner remains in the foreground; stop it with Ctrl-C before launching
+another instance.
+
 ## GitHub Actions tickets
 
 A ticket can change any ordinary repository file it needs, including root

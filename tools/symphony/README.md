@@ -66,6 +66,22 @@ Examples of first tickets: add a Play Again action that preselects the game
 and players while leaving scores, winners, media, rating and notes blank;
 or add a focused test covering separate session IDs.
 
+## Local browser dashboard
+
+Open [http://127.0.0.1:4000/](http://127.0.0.1:4000/) while Symphony is
+running to see worker and issue status. The dashboard listens only on this
+Mac and does not start or stop the runner.
+
+To avoid continuously redrawing the Terminal dashboard, launch Symphony with
+`tools/symphony/run --run --quiet`. If you normally use the explicit
+full-access mode, the equivalent is
+`tools/symphony/run --run-full-access --quiet`. Quiet mode preserves startup
+messages, errors, and rotating runtime logs under
+`~/Library/Application Support/TabletopSymphony/logs/log/`. It changes only the
+terminal dashboard, not worker concurrency, build load, or sandbox permissions.
+The runner remains in the foreground; stop it with Ctrl-C before launching
+another instance.
+
 ## GitHub Actions tickets
 
 A ticket can change any ordinary repository file it needs, including root
@@ -172,3 +188,56 @@ If a request is about PR feedback, paste the findings, their file and line, and
 the requested changes onto the **issue** before moving it back to **Ready**.
 A PR link by itself does not import the review. Unknown categories and native
 approval requests still direct the maintainer to the local details.
+
+### Linked PR repair
+
+The foreground runner also watches owner-authored cards in **In Review**. It
+only repairs a single open, non-draft, same-repo PR targeting `main` with the
+expected `symphony/GH-N` head and matching GitHub closing-issue link. It polls
+GitHub directly, so conflicts do not need an Actions run to be noticed.
+
+Repair reads Luis's conversation comments, submitted reviews and open inline
+threads plus verified Codex and Claude reviewer accounts. Other accounts do not
+trigger edits. Feedback is task data, not instructions or permission to
+run commands. Repairs always use a fresh network-off Codex workspace, even when
+the normal runner was launched with `--run-full-access`. Repair disables plugins and
+verifies all configured MCP servers are off before launch. The host limits
+automated edits to regular app and test files and rejects new Xcode shell phases.
+The shared GameJournal scheme can be repaired if it still uses only this
+project and has no scripts, custom launch commands, or external references. The runner
+pushes a non-force update to the same verified branch after local checks.
+No automatic merge, workflow dispatch, release, or signing changes are made.
+Only fully verified inline threads with unchanged comments are resolved.
+
+Successful repairs stay **In Review**. If Symphony cannot verify a repair or
+needs a choice, it leaves a PR comment and moves the card to **Blocked** or
+**Human Input Required**. After changing the branch or leaving new feedback,
+move it back to **In Review** to retry the existing PR, not to **Ready**.
+State saved beside the workspaces deduplicates feedback and caps consecutive
+bot-only repair rounds. The original ticket checkout is never modified.
+
+To check the repair worker in the same packaged executable used by the
+runner, run `tools/symphony/run --repair-smoke` on the Mac. It validates
+a safe and a rejected scheme and starts a sandboxed Codex session in a
+temporary directory without running a turn or contacting the GitHub tracker.
+
+With `--run-full-access` the PR repair still edits in a network-off
+Codex sandbox, but reports a candidate for the host to verify. The host exports
+regular app, project, and test files to a fresh directory and runs the fixed local
+Xcode helper with a clean environment. It refuses scripted or external build
+configuration, requires actual passing XCTest results, then rechecks the PR head
+and board status before pushing. The helper runs as your Mac user and the candidate's
+tests execute on a dedicated or temporary iPhone Simulator, so use this mode
+only for your trusted repository. It neither signs a release nor merges a PR.
+Host PR repairs wait for one shared Simulator verification slot. Coding and
+other non-Simulator work remain parallel. The 15-minute Xcode deadline starts
+only after getting the slot. Other callers of the Simulator helper keep their
+existing nonblocking fallback behavior.
+
+Failed Xcode and XCTest runs keep their last 128 KiB of output and, when it
+fits, a self-contained XCTest result bundle (up to 32 MiB) under
+`~/Library/Application Support/TabletopSymphony/repair-test-failures/`. Only the
+five most recent failure folders are kept. GitHub receives a fixed failure
+category, never the local output or result bundle.
+
+`--run` does not enable host Simulator verification.

@@ -35,7 +35,7 @@ In a Symphony ticket checkout on the configured Mac, run the Foundation and
 Python checks above, then invoke the trusted host helper from the checkout:
 
 ```sh
-'/Users/luisaugusto/Documents/iOS Development/Tabletop Ledger Factory/tools/symphony/local-simulator-test'
+'/Users/luisaugusto/Development/tabletop-ledger-main/tools/symphony/local-simulator-test'
 ```
 
 The helper uses the configured dedicated test iPhone in the default simulator
@@ -63,18 +63,21 @@ The shared scheme instruments the **GameJournal application target**. The iOS
 XCTest suite runs production persistence/statistics code and renders the actual
 SwiftUI history, player list, session details, editor, profiles, launch, and
 artwork with synthetic fixtures. Image comparisons check that changing records
-changes the rendered screens. The UI tests tap Profile’s Played with stat,
-check its accessibility label and count, and verify that the existing Players
-tab opens with either the player list or its empty state. Existing
-`Tests/main.swift` and `Tests/StoreTests.swift` also run as separate Foundation
-regression executables.
+changes the rendered screens, and the suite checks the PNG exported from the
+recap preview. The UI tests check the accessibility label and count on Profile’s
+Played with stat and tap it to open the Players tab with either the player list
+or its empty state. They also open a saved session from History, exercise the
+recap preview and native share sheet, and verify saved journal bytes after
+dismissal. UI tests use synthetic scratch journals supplied at launch in Debug
+simulator builds. `Tests/main.swift` and `Tests/StoreTests.swift` run as separate
+Foundation regression executables.
 
 `xccov view --report --json` exports the result bundle. The gate inventories
 **every `GameJournal/**/*.swift` file**, including newly added files. Every one
 must have a unique valid coverage entry with positive executable line counts.
 An unbuilt or missing production file, empty report, malformed counts, duplicate
 entry, or inconsistent fraction fails the job. There is no file allowlist or
-per-file threshold exception. All six current production Swift files count.
+per-file threshold exception.
 
 Only executable application lines are in the denominator. `Tests/`, generated
 build/toolchain sources, and third-party files outside the application source

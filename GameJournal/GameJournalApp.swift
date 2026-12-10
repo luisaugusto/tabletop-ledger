@@ -23,19 +23,7 @@ import SwiftUI
 
     private static func makeStore() -> JournalStore {
         #if DEBUG && targetEnvironment(simulator)
-        // When launched by XCTest, keep both the fixture and any writes away from the default journal.
-        if let journal = ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_JOURNAL"] {
-            let url = URL.temporaryDirectory.appending(path: "\(UUID()).json")
-            let store = JournalStore(url: url)
-            if journal != "empty" {
-                do {
-                    store.data = try JSONDecoder().decode(JournalData.self, from: Data(journal.utf8))
-                } catch {
-                    preconditionFailure("Invalid test journal: \(error)")
-                }
-            }
-            return store
-        }
+        if let fixture = UITestJournal.open() { return fixture }
         #endif
         return JournalStore()
     }
@@ -65,7 +53,10 @@ struct HistoryView: View {
                         }.padding(28)
                     }
                     ForEach(store.data.sessions.sorted { $0.date > $1.date }) { session in
-                        NavigationLink { SessionDetail(sessionID: session.id) } label: { SessionCard(session: session) }.buttonStyle(.plain).padding(.horizontal, 20)
+                        NavigationLink { SessionDetail(sessionID: session.id) } label: { SessionCard(session: session) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("history-session-\(session.id.uuidString)")
+                            .padding(.horizontal, 20)
                     }
                 }.padding(.top, 14).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
@@ -152,6 +143,7 @@ struct SessionCard: View {
 }
 struct SessionDetail: View {
     @Environment(JournalStore.self) private var store
+    @State private var recap: SessionRecap?
     let sessionID: UUID
     private var session: GameSession? { store.data.sessions.first { $0.id == sessionID } }
     var body: some View {
@@ -203,7 +195,16 @@ struct SessionDetail: View {
                     }.padding(22)
                 }
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            recap = SessionRecap(session: session, store: store)
+                        } label: {
+                            Label("Share recap", systemImage: "square.and.arrow.up")
+                                .labelStyle(.iconOnly)
+                        }
+                        .accessibilityLabel("Share recap")
+                        .accessibilityIdentifier("open-recap-preview")
+
                         NavigationLink("Edit") { SessionEditor(session: session, players: store.data.players) }
                     }
                 }
@@ -212,6 +213,11 @@ struct SessionDetail: View {
             }
         }.background(Theme.cream).navigationTitle("Session").navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
+            .sheet(item: $recap) { recap in
+                SessionRecapSheet(recap: recap)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
     }
 }
 struct PlayersView: View {

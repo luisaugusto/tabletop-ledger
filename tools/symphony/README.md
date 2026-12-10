@@ -121,16 +121,13 @@ intentionally disabled; do not expose the service or enable a listening port.
 
 ### Local commits
 
-After the required checks pass, the sandboxed worker writes a local review
-note. Symphony verifies the changed paths and creates a commit on the
-disposable ticket branch with Git hooks disabled. This does not push or open
-a PR. Failed or incomplete validation must remain Blocked.
-
-On this Mac, the Codex workspace sandbox can compile for the simulator but
-cannot connect to CoreSimulatorService. A simulator build is not a test run.
-Run native tests on a separately isolated macOS runner before reporting an
-executed simulator test or real coverage result.
-
+After relevant fast local checks and generic Simulator compilation pass,
+the worker writes a local review note. Symphony validates the changed paths,
+commits on the disposable ticket branch, and opens the linked PR without
+merging. GitHub Actions runs the full XCTest suite and enforces 70% application
+coverage before merge. Local compile failures and reproducible failures still
+block; a missing local coverage report or a busy Simulator does not block
+opening a PR. A generic build does not execute tests.
 
 ### Full-access simulator experiment
 
@@ -149,7 +146,9 @@ the simulator helper described below. Stop it after the experiment;
 
 Save the UUID of the dedicated **Tabletop Ledger Test iPhone** in
 `~/Library/Application Support/TabletopSymphony/local-simulator-id`. The
-full-access workflow uses `tools/symphony/local-simulator-test`; normal
+full-access workflow can use `tools/symphony/local-simulator-test` for optional
+native debugging or required design screenshots (pass `--only-testing
+<target>/<class>/<method>` to narrow it); normal
 sandboxed runs still cannot reach CoreSimulator. The helper takes an exclusive
 lock and checks the exact device is available and shut down before it starts.
 If it is booted or locked, the helper creates a fresh temporary iPhone in the
@@ -221,12 +220,21 @@ runner, run `tools/symphony/run --repair-smoke` on the Mac. It validates
 a safe and a rejected scheme and starts a sandboxed Codex session in a
 temporary directory without running a turn or contacting the GitHub tracker.
 
-With `--run-full-access` the PR repair still edits in a network-off
-Codex sandbox, but reports a candidate for the host to verify. The host exports
-regular app, project, and test files to a fresh directory and runs the fixed local
-Xcode helper with a clean environment. It refuses scripted or external build
-configuration, requires actual passing XCTest results, then rechecks the PR head
-and board status before pushing. The helper runs as your Mac user and the candidate's
-tests execute on a dedicated or temporary iPhone Simulator, so use this mode
-only for your trusted repository. It neither signs a release nor merges a PR.
-`--run` does not enable host Simulator verification.
+With `--run-full-access`, the repair still edits in a network-off Codex
+sandbox, then reports a candidate. The host exports regular app, project, and
+test files to a fresh directory and uses fixed Xcode arguments in a clean
+environment. The project and scheme guards remain in force. The host compiles
+the app and test bundles for a generic unsigned Simulator destination without
+booting a device, then rechecks the PR head and board before pushing. It
+neither signs a release nor merges a PR. GitHub Actions runs XCTest and checks
+coverage on the updated PR.
+
+Host repair compilations use the shared verification lock so they do not
+compete with one another. The 15-minute compile deadline starts once the lock
+is held. The optional test helper retains its nonblocking temporary-device
+fallback. Failed repair builds keep their last 128 KiB of output in the
+existing private diagnostics directory, with at most five reports. GitHub
+receives a fixed failure category, not raw logs.
+
+`--run` does not enable host compilation; the repair worker compiles inside
+its sandbox.

@@ -1,5 +1,8 @@
+import CoreTransferable
+import ImageIO
 import XCTest
 import SwiftUI
+import UniformTypeIdentifiers
 @testable import GameJournal
 
 /// Hosted in the app on a newly created, disposable Simulator. All stores use
@@ -182,6 +185,39 @@ final class ApplicationTests: XCTestCase {
 
         XCTAssertEqual(store.data.sessions, originalSessions + [saved])
         XCTAssertEqual(JournalStore(url: url).data.sessions, originalSessions + [saved])
+    }
+
+    func testRecapExportsThePreviewAsPNG() async throws {
+        let (store, _, session) = try fixture()
+        let recap = SessionRecap(session: session, store: store)
+        let withoutPhoto = RecapRendering(recap: recap, includePhoto: false)
+        let withPhoto = RecapRendering(recap: recap, includePhoto: true)
+        let plain = try XCTUnwrap(withoutPhoto.output)
+        let illustrated = try XCTUnwrap(withPhoto.output)
+        let png = illustrated.item.data
+        if #available(iOS 18.2, *) {
+            let exported = try await illustrated.item.exported(as: .png)
+            XCTAssertEqual(exported, png)
+        }
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let plainImage = try XCTUnwrap(plain.image.cgImage)
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.png.identifier)
+        XCTAssertEqual(image.width, 1_200)
+        XCTAssertEqual(image.height, try XCTUnwrap(illustrated.image.cgImage).height)
+        XCTAssertEqual(image.height, plainImage.height + 133 * 3)
+        XCTAssertFalse(withoutPhoto.includesPhoto)
+        XCTAssertTrue(withPhoto.includesPhoto)
+
+        var edited = session
+        edited.id = UUID()
+        edited.date = .distantFuture
+        edited.notes = "Different synthetic notes"
+        edited.rating = 1
+        edited.photo = nil
+        let editedRecap = SessionRecap(session: edited, store: store)
+        let editedPreview = RecapRendering(recap: editedRecap, includePhoto: false)
+        XCTAssertEqual(try XCTUnwrap(editedPreview.output).item.data, plain.item.data)
     }
 
     func testPlayerProfileAndHeadToHeadReflectOutcomes() throws {

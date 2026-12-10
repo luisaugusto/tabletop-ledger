@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Run pinned adapter tests in the ticket without fetching or touching shared caches."""
+
+import argparse
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+PIN = "be10a1b79df723d6d7612b5651c8522704dafb2e"
+OVERLAYS = {
+    "projects_adapter.ex": "lib/symphony_elixir/github_projects/adapter.ex",
+    "projects_adapter_test.exs": "test/github_projects_adapter_test.exs",
+    "pr_repair.ex": "lib/symphony_elixir/github_projects/pr_repair.ex",
+    "pr_repair_smoke.ex": "lib/symphony_elixir/github_projects/pr_repair_smoke.ex",
+    "pr_repair_codex.py": "priv/pr_repair_codex.py",
+    "pr_repair_scheme.py": "priv/pr_repair_scheme.py",
+    "local-simulator-test": "priv/local-simulator-test",
+}
+
+
+def quote_sbpl(path):
+    # Seatbelt paths are Scheme strings, not shell expressions.
+    return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def stage_suite(runtime, candidate, suite):
+    for name in ("config", "deps", "lib", "priv", "test"):
+        shutil.copytree(runtime / name, suite / name, symlinks=True)
+    for name in ("mix.exs", "mix.lock"):
+        shutil.copy2(runtime / name, suite / name)
+    shutil.copytree(runtime / "_build/test/lib", suite / "_build/test/lib", symlinks=True,
+                    ignore=shutil.ignore_patterns("symphony_elixir"))
+    for name, dest in OVERLAYS.items():
+        source = candidate / name
+        if source.is_symlink() or not source.is_file() or source.stat().st_size > 1_048_576:
+            raise ValueError(f"Missing or invalid required adapter test input: {name}")
+        target = suite / dest
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(f"Trusted runtime lacks required adapter test slot: {dest}")
+        shutil.copyfile(source, target)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime", required=True, type=Path)
+    args = parser.parse_args()
+    home = Path.home().resolve()
+    store = (home / "Library/Application Support/TabletopSymphony").resolve()
+    ticket = Path.cwd()
+    runtime = args.runtime.resolve()
+    candidate = ticket / "tools/symphony"
+    if (ticket.parent != (store / "workspaces").resolve()
+            or not re.fullmatch(r"GH-[1-9][0-9]*", ticket.name)
+            or candidate.resolve() != candidate or not candidate.is_dir()):
+        parser.error("Run from the root of a Tabletop Symphony ticket checkout.")
+    if (runtime.parent.parent != store or runtime.name != "elixir"
+            or not re.fullmatch(r"runtime-" + PIN + r"-[0-9a-f]{16}", runtime.parent.name)
+            or not (runtime.parent / ".tabletop-ready").is_file()
+            or not (runtime.parent / ".tabletop-ticket-tests-ready").is_file()):
+        parser.error("Pinned test dependencies are not staged. Restart the trusted Symphony launcher.")
+    if (candidate / "patch_runtime.py").is_symlink() or not (candidate / "patch_runtime.py").is_file():
+        parser.error("The ticket has no regular patch_runtime.py.")
+    # This helper overlays adapter code; it is not a verifier for changes to
+    # the integration patch itself. Never run the candidate patch as the host.
+    try:
+        base = (ticket / ".git/symphony-base").read_text().strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", base):
+            raise ValueError("invalid ticket base")
+        reviewed_patch = subprocess.check_output(
+            ["/usr/bin/git", "show", base + ":tools/symphony/patch_runtime.py"], cwd=ticket,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        parser.error("Cannot verify the ticket base. Ask for a host-side review.")
+    if (candidate / "patch_runtime.py").read_bytes() != reviewed_patch:
+        parser.error("The ticket changes the patch installer. Ask for a host-side review.")
+    if not Path("/usr/bin/sandbox-exec").is_file():
+        parser.error("macOS Sandbox is required for offline ticket tests.")
+
+    with tempfile.TemporaryDirectory(prefix=".symphony-adapter-test-", dir=ticket) as path:
+        scratch = Path(path).resolve()
+        suite = scratch / "suite"
+        suite.mkdir()
+        temp_home = scratch / "home"
+        temp_home.mkdir()
+        temp = scratch / "tmp"
+        temp.mkdir()
+        try:
+            stage_suite(runtime, candidate, suite)
+            archives = sorted(path for path in (home / ".mix/archives").glob("hex-*")
+                              if re.fullmatch(r"hex-[0-9]+\.[0-9]+\.[0-9]+", path.name)
+                              and path.is_dir() and not path.is_symlink())
+            if not archives:
+                raise ValueError("approved Hex archive not staged by the launcher")
+            for archive in archives:
+                shutil.copytree(archive, temp_home / ".mix/archives" / archive.name, symlinks=True)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"Cannot stage the adapter suite: {error}\n")
+
+        scope = quote_sbpl(scratch)
+        ancestors = " ".join(f"(literal {quote_sbpl(path)})" for path in scratch.parents)
+        # Apple’s /usr/bin/git shim must update its tool-resolution cache.
+        xcrun_cache = Path(subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()).resolve() / "xcrun_db"
+        xcrun_temp = "^" + re.escape(str(xcrun_cache)) + "-[A-Za-z0-9]+$"
+        profile = f"""(version 1)
+(allow default)
+(deny network*)
+(deny file-read* (subpath {quote_sbpl(home)}))
+(allow file-read* (subpath {scope}))
+(allow file-read-metadata {ancestors})
+(deny file-write*)
+(allow file-write* (subpath {scope}))
+(allow file-write* (literal "/dev/null"))
+(allow file-write* (literal {quote_sbpl(xcrun_cache)}) (regex #{quote_sbpl(xcrun_temp)}))
+"""
+        env = {
+            "HOME": str(temp_home), "MIX_HOME": str(temp_home / ".mix"),
+            "HEX_HOME": str(temp_home / ".hex"), "HEX_OFFLINE": "1", "MIX_ENV": "test",
+            # A per-invocation suite never shares build artifacts with another
+            # process. Disable Mix's TCP-backed cross-process lock.
+            "MIX_OS_CONCURRENCY_LOCK": "0",
+            "TMPDIR": str(temp), "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        }
+        code = subprocess.run(
+            ["/usr/bin/sandbox-exec", "-p", profile, "mix", "test", "--no-deps-check",
+             "test/github_projects_adapter_test.exs"],
+            cwd=suite, env=env, check=False,
+        ).returncode
+        if code == 0:
+            print("Pinned Symphony adapter suite passed offline.")
+        return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

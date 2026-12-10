@@ -1,7 +1,12 @@
 import SwiftUI
 
 @main struct GameJournalApp: App {
-    @State private var store = JournalStore()
+    @State private var store: JournalStore = {
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = UITestJournal.open() { return fixture }
+        #endif
+        return JournalStore()
+    }()
     var body: some Scene {
         WindowGroup {
             LaunchExperience {
@@ -40,7 +45,10 @@ struct HistoryView: View {
                         }.padding(28)
                     }
                     ForEach(store.data.sessions.sorted { $0.date > $1.date }) { session in
-                        NavigationLink { SessionDetail(sessionID: session.id) } label: { SessionCard(session: session) }.buttonStyle(.plain).padding(.horizontal, 20)
+                        NavigationLink { SessionDetail(sessionID: session.id) } label: { SessionCard(session: session) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("history-session-\(session.id.uuidString)")
+                            .padding(.horizontal, 20)
                     }
                 }.padding(.top, 14).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
@@ -93,8 +101,20 @@ struct SessionCard: View {
     }
 }
 struct SessionDetail: View {
+    private enum Sheet: Identifiable {
+        case replay(GameSession)
+        case recap(SessionRecap)
+
+        var id: UUID {
+            switch self {
+            case .replay(let draft): draft.id
+            case .recap(let recap): recap.id
+            }
+        }
+    }
+
     @Environment(JournalStore.self) private var store
-    @State private var replayDraft: GameSession?
+    @State private var sheet: Sheet?
     let sessionID: UUID
     private var session: GameSession? { store.data.sessions.first { $0.id == sessionID } }
     var body: some View {
@@ -148,9 +168,18 @@ struct SessionDetail: View {
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button("Play Again") {
-                            replayDraft = session.playAgainDraft()
+                            sheet = .replay(session.playAgainDraft())
                         }
                         .accessibilityHint("Opens a new session with the same game and players")
+
+                        Button {
+                            sheet = .recap(SessionRecap(session: session, store: store))
+                        } label: {
+                            Label("Share recap", systemImage: "square.and.arrow.up")
+                                .labelStyle(.iconOnly)
+                        }
+                        .accessibilityLabel("Share recap")
+                        .accessibilityIdentifier("open-recap-preview")
 
                         NavigationLink("Edit") { SessionEditor(session: session, players: store.data.players) }
                     }
@@ -160,8 +189,15 @@ struct SessionDetail: View {
             }
         }.background(Theme.cream).navigationTitle("Session").navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
-            .sheet(item: $replayDraft) { draft in
-                NavigationStack { SessionEditor(session: draft, players: store.data.players) }
+            .sheet(item: $sheet) { sheet in
+                switch sheet {
+                case .replay(let draft):
+                    NavigationStack { SessionEditor(session: draft, players: store.data.players) }
+                case .recap(let recap):
+                    SessionRecapSheet(recap: recap)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                }
             }
     }
 }

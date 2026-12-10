@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Use the dedicated simulator, or make a fresh one if it is busy."""
+import argparse
+import fcntl
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import uuid
+
+HOME = Path.home() / "Library/Application Support/TabletopSymphony"
+DEVICE_NAME = "Tabletop Ledger Test iPhone"
+REPAIR_NAME = r"\.pr-repair-[A-Za-z0-9_-]{16}"
+# This project doesn't need compiler overrides, packages, build scripts, or
+# external configuration for an unsigned Simulator verification.
+REPAIR_BUILD_SETTINGS = frozenset("""
+ASSETCATALOG_COMPILER_APPICON_NAME BUNDLE_LOADER CLANG_ENABLE_MODULES
+CODE_SIGN_ENTITLEMENTS CODE_SIGN_STYLE CURRENT_PROJECT_VERSION ENABLE_TESTABILITY
+GENERATE_INFOPLIST_FILE INFOPLIST_FILE IPHONEOS_DEPLOYMENT_TARGET MARKETING_VERSION
+PRODUCT_BUNDLE_IDENTIFIER PRODUCT_NAME SDKROOT SWIFT_ACTIVE_COMPILATION_CONDITIONS
+SWIFT_EMIT_LOC_STRINGS SWIFT_OPTIMIZATION_LEVEL SWIFT_VERSION TARGETED_DEVICE_FAMILY
+TEST_HOST TEST_TARGET_NAME
+""".split())
+REPAIR_FORBIDDEN = frozenset("""
+PBXShellScriptBuildPhase PBXBuildRule PBXLegacyTarget XCRemoteSwiftPackageReference
+XCLocalSwiftPackageReference XCSwiftPackageProductDependency
+""".split())
+
+
+def repair_project_allowed(objects):
+    for obj in objects.values():
+        if not isinstance(obj, dict):
+            return False
+        if obj.get("isa") in REPAIR_FORBIDDEN or obj.get("baseConfigurationReference") or obj.get("packageReferences"):
+            return False
+        if obj.get("isa") == "PBXProject":
+            if obj.get("projectDirPath", "") != "" or obj.get("projectRoot", "") != "" or obj.get("projectReferences"):
+                return False
+        # Per-file settings can change compiler behavior without appearing
+        # in XCBuildConfiguration. This project needs none.
+        if obj.get("isa") == "PBXBuildFile" and obj.get("settings", {}) != {}:
+            return False
+        if obj.get("sourceTree", "<group>") not in ("<group>", "BUILT_PRODUCTS_DIR", "SOURCE_ROOT"):
+            return False
+        if "path" in obj:
+            rel = obj["path"]
+            if (not isinstance(rel, str) or Path(rel).is_absolute()
+                    or ".." in Path(rel).parts or "$" in rel or rel.startswith("~")
+                    or rel.endswith((".xcodeproj", ".xcworkspace", ".xcconfig"))):
+                return False
+        settings = obj.get("buildSettings", {})
+        if not isinstance(settings, dict):
+            return False
+        if any(k not in REPAIR_BUILD_SETTINGS and not re.fullmatch(r"INFOPLIST_KEY_[A-Za-z0-9_]+", k) for k in settings):
+            return False
+        for key in ("INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS"):
+            if key in settings and not (
+                isinstance(settings[key], str) and re.fullmatch(r"GameJournal/[A-Za-z0-9_.-]+", settings[key])
+            ):
+                return False
+        if "SDKROOT" in settings and settings["SDKROOT"] not in ("iphoneos", "iphonesimulator"):
+            return False
+        if "BUNDLE_LOADER" in settings and settings["BUNDLE_LOADER"] != "$(TEST_HOST)":
+            return False
+        if "TEST_HOST" in settings and settings["TEST_HOST"] not in (
+            "$(BUILT_PRODUCTS_DIR)/GameJournal.app/GameJournal",
+            "$(BUILT_PRODUCTS_DIR)/GameJournal.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/GameJournal",
+        ):
+            return False
+    return bool(objects)
+
+
+
+def target_device(devices, identifier):
+    matches = [(runtime, d) for runtime, group in devices["devices"].items()
+               for d in group if d["udid"].upper() == identifier]
+    if len(matches) != 1:
+        return None
+    runtime, device = matches[0]
+    if not device.get("isAvailable") or device.get("name") != DEVICE_NAME:
+        return None
+    if not runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-"):
+        return None
+    if not device.get("deviceTypeIdentifier", "").startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-"):
+        return None
+    return runtime, device
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="verify destination without running tests")
+    parser.add_argument("--repair", action="store_true", help="check an isolated, host-exported PR repair")
+    opts = parser.parse_args()
+    work = Path.cwd()
+    workspace = work.resolve()
+    ticket = workspace.parent if work.name == ".symphony-design" and not work.is_symlink() else workspace
+    pattern = REPAIR_NAME if opts.repair else r"GH-[1-9][0-9]*"
+    if (ticket.parent != (HOME / "workspaces").resolve()
+            or not re.fullmatch(pattern, ticket.name) or work != workspace and opts.repair):
+        parser.exit(2, "Run from a Tabletop Symphony ticket checkout.\n")
+    if opts.repair:
+        try:
+            raw = subprocess.check_output(["/usr/bin/plutil", "-convert", "json", "-o", "-",
+                                           "GameJournal.xcodeproj/project.pbxproj"])
+            allowed = repair_project_allowed(json.loads(raw)["objects"])
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            allowed = False
+        if not allowed:
+            parser.exit(4, "Repair project contains unsupported host-build settings. No device was used.\n")
+    try:
+        identifier = str(uuid.UUID((HOME / "local-simulator-id").read_text().strip())).upper()
+    except (OSError, ValueError):
+        parser.exit(2, "No dedicated simulator configured. No device was used.\n")
+
+    with (HOME / "local-simulator.lock").open("a") as lock:
+        locked = True
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            locked = False
+
+        simctl = ["/usr/bin/xcrun", "simctl"]
+        status = json.loads(subprocess.check_output(simctl + ["list", "devices", "-j"]))
+        target = target_device(status, identifier)
+        if target is None:
+            parser.exit(3, "Dedicated simulator missing, unavailable, or renamed. No device was used.\n")
+        runtime, device = target
+        temporary = not locked or device.get("state") != "Shutdown"
+        if opts.check and temporary:
+            print("Dedicated simulator busy; a test run would create a temporary iPhone in the default set.")
+            return
+
+        if temporary:
+            name = f"Tabletop Symphony Temporary {uuid.uuid4()}"
+            raw_device = subprocess.check_output(
+                simctl + ["create", name, device["deviceTypeIdentifier"], runtime], text=True
+            ).strip()
+            created = str(uuid.UUID(raw_device)).upper()
+            if created == identifier:
+                raise RuntimeError("Simulator unexpectedly returned the dedicated device ID; refusing to use it.")
+            identifier = created
+            print(f"Using fresh temporary iPhone {identifier}", flush=True)
+
+        try:
+            xcode = ["/usr/bin/xcodebuild", "-project", "GameJournal.xcodeproj", "-scheme", "GameJournal",
+                     "-destination", f"platform=iOS Simulator,id={identifier}"]
+            if opts.check:
+                settings = subprocess.check_output(xcode + ["-showBuildSettings"], text=True)
+                if f"TARGET_DEVICE_IDENTIFIER = {identifier}" not in settings:
+                    parser.exit(3, "Xcode did not resolve the dedicated simulator.\n")
+                print(f"Idle and visible to Xcode: {DEVICE_NAME} ({identifier})")
+                return
+
+            out = Path(tempfile.mkdtemp(prefix=".symphony-local-ios-", dir=workspace))
+            result = out / "TestResults.xcresult"
+            subprocess.run(xcode + [
+                "-configuration", "Debug", "-derivedDataPath", str(out / "DerivedData"),
+                "-clonedSourcePackagesDirPath", str(out / "SourcePackages"),
+                "-disableAutomaticPackageResolution", "-parallel-testing-enabled", "NO",
+                "-enableCodeCoverage", "YES", "-resultBundlePath", str(result),
+                "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-", "test",
+            ], check=True, timeout=900 if opts.repair else None)
+            if opts.repair:
+                summary = json.loads(subprocess.check_output(
+                    ["/usr/bin/xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)]
+                ))
+                passed = summary.get("passedTests", 0)
+                failed = summary.get("failedTests", 1)
+                if not isinstance(passed, int) or passed < 1 or failed != 0:
+                    parser.exit(5, "Local repair verification did not record successful XCTest results.\n")
+                print(f"Verified local XCTest: {passed} passed.", flush=True)
+            with (out / "coverage.json").open("w") as coverage:
+                subprocess.run(["/usr/bin/xcrun", "xccov", "view", "--report", "--json", str(result)],
+                               stdout=coverage, check=True)
+            print(f"Actual app coverage report: {out / 'coverage.json'}")
+        finally:
+            if not opts.check:
+                subprocess.run(simctl + ["shutdown", identifier],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if temporary:
+                result = subprocess.run(simctl + ["delete", identifier], check=False)
+                if result.returncode:
+                    print(f"Could not remove temporary simulator {identifier}; it may need cleanup.")
+
+
+if __name__ == "__main__":
+    main()

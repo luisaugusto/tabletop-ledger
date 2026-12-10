@@ -473,4 +473,21 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     refute Map.has_key?(saved, "pending_handoff")
     assert_received {:receipt, "This batch was partially fixed"}
   end
+
+  test "repair scratch is unique and inside the configured workspace root" do
+    root = Path.join(System.tmp_dir!(), "repair-root-#{System.unique_integer([:positive])}")
+    one = PRRepair.scratch_path(root)
+    two = PRRepair.scratch_path(root)
+    assert Path.dirname(one) == root
+    assert Path.dirname(two) == root
+    assert one != two
+    assert String.starts_with?(Path.basename(one), ".pr-repair-")
+  end
+
+  test "old stop receipts cannot suppress retries after the workspace fix" do
+    stop = [@head, @previous, ["finding"]]
+    refute PRRepair.stop_record?(%{"stopped" => stop}, "stopped", stop)
+    assert PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 2}, "stopped", stop)
+    refute PRRepair.stop_record?(%{"stopped" => stop, "stop_version" => 2}, "stopped", [@previous, @head, []])
+  end
 end

@@ -8,6 +8,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   @reviewers [@owner, {"chatgpt-codex-connector", 199175422, "Bot"}, {"claude", 209825114, "Bot"}]
   @reply_marker "<!-- tabletop-symphony-pr-repair:v1 -->"
   @output "SYMPHONY_PR_REPAIR.json"
+  @stop_version 2
   @sha ~r/\A[0-9a-f]{40}\z/
   @index """
   query {
@@ -87,9 +88,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
          %{"reviewThreads" => %{"pageInfo" => %{"hasNextPage" => false}}} <- detail do
       feedback = feedback(detail, head, state["handled"] || [])
       batch = batch_feedback(feedback)
-      conflict = pr["mergeable"] == "CONFLICTING" and state["conflict"] != [head, base]
       owner = Enum.any?(feedback, & &1.owner)
-      stopped = state["stopped"] == [head, base, batch.pending_keys]
+      conflict = pr["mergeable"] == "CONFLICTING" and not stop_record?(state, "conflict", [head, base])
+      stopped = stop_record?(state, "stopped", [head, base, batch.pending_keys])
       if not stopped and (conflict or feedback != []) do
         {:ok, Map.merge(batch, %{pr: pr["number"], id: pr["id"], branch: pr["headRefName"], head: head, base: base,
           conflict: conflict, state: state, issue: issue.native_ref["number"],
@@ -150,8 +151,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   end
 
   defp work(plan, issue, agent, on_board, handoff) do
-    tmp = Path.join(store(), "work-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false))
-    with :ok <- File.mkdir_p(store()), :ok <- File.mkdir(tmp) do
+    root = Config.local_workspace_root()
+    tmp = scratch_path(root)
+    with :ok <- File.mkdir_p(root), :ok <- File.mkdir(tmp) do
       try do
         result =
           # Clone and merge only published commits; never replace the original ticket workspace.
@@ -182,6 +184,17 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       _ -> stop(plan, :scratch_failed, handoff)
     end
   end
+
+  @doc false
+  def scratch_path(root) do
+    name = ".pr-repair-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    Path.join(Path.expand(root), name)
+  end
+
+  # Old stop receipts may have come from an invalid worker directory and must
+  # not prevent an intentional retry when their card is put back In Review.
+  @doc false
+  def stop_record?(state, key, value), do: state["stop_version"] == @stop_version and state[key] == value
 
   defp current_pr?(plan) do
     with {:ok, %{"repository" => %{"pullRequests" => %{"nodes" => prs}}}} <- query(@index, %{}) do
@@ -445,7 +458,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
         _ -> {"Blocked", "The repair was not published (#{failure_label(reason)}). Check the linked PR and Symphony run before retrying."}
       end
     key = [plan.head, plan.base, plan.pending_keys]
-    if plan.state["stopped"] != key do
+    if not stop_record?(plan.state, "stopped", key) do
       queue_handoff(plan, next_state(plan, [], key), status, message, message, handoff)
     else
       :ok
@@ -483,6 +496,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     case reason do
       :checkout_failed -> "branch checkout failed"
       :scratch_failed -> "scratch checkout unavailable"
+      :repair_workspace_rejected -> "scratch checkout rejected by the workspace guard"
       :missing_report -> "verified handoff missing"
       :publication_failed -> "commit or push failed"
       :staging_failed -> "staging failed"
@@ -506,7 +520,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     rounds = plan.state["bot_rounds"] || 0
     active = if Enum.any?(plan.feedback, & &1.owner), do: 0, else: rounds + if(addressed == [], do: 0, else: 1)
     %{"handled" => Enum.take(Enum.uniq(addressed ++ (plan.state["handled"] || [])), 200),
-      "bot_rounds" => active, "stopped" => stopped,
+      "bot_rounds" => active, "stopped" => stopped, "stop_version" => @stop_version,
       "conflict" => if(stopped != false and plan.conflict, do: [plan.head, plan.base], else: nil)}
   end
   defp save_state(pr, state) do

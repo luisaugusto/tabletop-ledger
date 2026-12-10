@@ -69,6 +69,9 @@ edit(lib / "agent_runner.ex",
         after
           AppServer.stop_session(session)
         end
+      else
+        {:error, {:invalid_workspace_cwd, _, _, _}} -> {:error, :repair_workspace_rejected}
+        {:error, _} -> {:error, :worker_failed}
       end
     end, fn -> adapter.in_review?(issue) end,
     fn status, note -> adapter.repair_handoff(issue, status, note) end)

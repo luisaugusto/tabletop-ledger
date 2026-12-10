@@ -11,6 +11,65 @@ import uuid
 
 HOME = Path.home() / "Library/Application Support/TabletopSymphony"
 DEVICE_NAME = "Tabletop Ledger Test iPhone"
+REPAIR_NAME = r"\.pr-repair-[A-Za-z0-9_-]{16}"
+# This project doesn't need compiler overrides, packages, build scripts, or
+# external configuration for an unsigned Simulator verification.
+REPAIR_BUILD_SETTINGS = frozenset("""
+ASSETCATALOG_COMPILER_APPICON_NAME BUNDLE_LOADER CLANG_ENABLE_MODULES
+CODE_SIGN_ENTITLEMENTS CODE_SIGN_STYLE CURRENT_PROJECT_VERSION ENABLE_TESTABILITY
+GENERATE_INFOPLIST_FILE INFOPLIST_FILE IPHONEOS_DEPLOYMENT_TARGET MARKETING_VERSION
+PRODUCT_BUNDLE_IDENTIFIER PRODUCT_NAME SDKROOT SWIFT_ACTIVE_COMPILATION_CONDITIONS
+SWIFT_EMIT_LOC_STRINGS SWIFT_OPTIMIZATION_LEVEL SWIFT_VERSION TARGETED_DEVICE_FAMILY
+TEST_HOST TEST_TARGET_NAME
+""".split())
+REPAIR_FORBIDDEN = frozenset("""
+PBXShellScriptBuildPhase PBXBuildRule PBXLegacyTarget XCRemoteSwiftPackageReference
+XCLocalSwiftPackageReference XCSwiftPackageProductDependency
+""".split())
+
+
+def repair_project_allowed(objects):
+    for obj in objects.values():
+        if not isinstance(obj, dict):
+            return False
+        if obj.get("isa") in REPAIR_FORBIDDEN or obj.get("baseConfigurationReference") or obj.get("packageReferences"):
+            return False
+        if obj.get("isa") == "PBXProject":
+            if obj.get("projectDirPath", "") != "" or obj.get("projectRoot", "") != "" or obj.get("projectReferences"):
+                return False
+        # Per-file settings can change compiler behavior without appearing
+        # in XCBuildConfiguration. This project needs none.
+        if obj.get("isa") == "PBXBuildFile" and obj.get("settings", {}) != {}:
+            return False
+        if obj.get("sourceTree", "<group>") not in ("<group>", "BUILT_PRODUCTS_DIR", "SOURCE_ROOT"):
+            return False
+        if "path" in obj:
+            rel = obj["path"]
+            if (not isinstance(rel, str) or Path(rel).is_absolute()
+                    or ".." in Path(rel).parts or "$" in rel or rel.startswith("~")
+                    or rel.endswith((".xcodeproj", ".xcworkspace", ".xcconfig"))):
+                return False
+        settings = obj.get("buildSettings", {})
+        if not isinstance(settings, dict):
+            return False
+        if any(k not in REPAIR_BUILD_SETTINGS and not re.fullmatch(r"INFOPLIST_KEY_[A-Za-z0-9_]+", k) for k in settings):
+            return False
+        for key in ("INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS"):
+            if key in settings and not (
+                isinstance(settings[key], str) and re.fullmatch(r"GameJournal/[A-Za-z0-9_.-]+", settings[key])
+            ):
+                return False
+        if "SDKROOT" in settings and settings["SDKROOT"] not in ("iphoneos", "iphonesimulator"):
+            return False
+        if "BUNDLE_LOADER" in settings and settings["BUNDLE_LOADER"] != "$(TEST_HOST)":
+            return False
+        if "TEST_HOST" in settings and settings["TEST_HOST"] not in (
+            "$(BUILT_PRODUCTS_DIR)/GameJournal.app/GameJournal",
+            "$(BUILT_PRODUCTS_DIR)/GameJournal.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/GameJournal",
+        ):
+            return False
+    return bool(objects)
+
 
 
 def target_device(devices, identifier):
@@ -31,13 +90,24 @@ def target_device(devices, identifier):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="verify destination without running tests")
+    parser.add_argument("--repair", action="store_true", help="check an isolated, host-exported PR repair")
     opts = parser.parse_args()
     work = Path.cwd()
     workspace = work.resolve()
     ticket = workspace.parent if work.name == ".symphony-design" and not work.is_symlink() else workspace
+    pattern = REPAIR_NAME if opts.repair else r"GH-[1-9][0-9]*"
     if (ticket.parent != (HOME / "workspaces").resolve()
-            or not re.fullmatch(r"GH-[1-9][0-9]*", ticket.name)):
+            or not re.fullmatch(pattern, ticket.name) or work != workspace and opts.repair):
         parser.exit(2, "Run from a Tabletop Symphony ticket checkout.\n")
+    if opts.repair:
+        try:
+            raw = subprocess.check_output(["/usr/bin/plutil", "-convert", "json", "-o", "-",
+                                           "GameJournal.xcodeproj/project.pbxproj"])
+            allowed = repair_project_allowed(json.loads(raw)["objects"])
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            allowed = False
+        if not allowed:
+            parser.exit(4, "Repair project contains unsupported host-build settings. No device was used.\n")
     try:
         identifier = str(uuid.UUID((HOME / "local-simulator-id").read_text().strip())).upper()
     except (OSError, ValueError):
@@ -90,7 +160,16 @@ def main():
                 "-disableAutomaticPackageResolution", "-parallel-testing-enabled", "NO",
                 "-enableCodeCoverage", "YES", "-resultBundlePath", str(result),
                 "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-", "test",
-            ], check=True)
+            ], check=True, timeout=900 if opts.repair else None)
+            if opts.repair:
+                summary = json.loads(subprocess.check_output(
+                    ["/usr/bin/xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)]
+                ))
+                passed = summary.get("passedTests", 0)
+                failed = summary.get("failedTests", 1)
+                if not isinstance(passed, int) or passed < 1 or failed != 0:
+                    parser.exit(5, "Local repair verification did not record successful XCTest results.\n")
+                print(f"Verified local XCTest: {passed} passed.", flush=True)
             with (out / "coverage.json").open("w") as coverage:
                 subprocess.run(["/usr/bin/xcrun", "xccov", "view", "--report", "--json", str(result)],
                                stdout=coverage, check=True)

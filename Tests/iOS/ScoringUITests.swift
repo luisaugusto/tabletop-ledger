@@ -11,14 +11,14 @@ final class ScoringUITests: XCTestCase {
         let log = app.buttons["Log game"]
         XCTAssertTrue(log.waitForExistence(timeout: 15))
         log.tap()
-        enter("Synthetic trail game\n", into: app.textFields["e.g. Everdell"], in: app)
+        enter("Synthetic trail game\n", into: app.textFields["Game name"], in: app)
         enter("18\n", into: app.textFields["Score for Me"], in: app)
         tap(app.buttons["Save session"], in: app)
 
         reopen(app)
         openSession("Synthetic trail game", in: app)
         XCTAssertTrue(app.staticTexts["18"].exists)
-        app.buttons["Edit"].tap()
+        openEditor(in: app)
         XCTAssertEqual(app.textFields["Score for Me"].value as? String, "18")
     }
 
@@ -27,7 +27,7 @@ final class ScoringUITests: XCTestCase {
         openSession("Synthetic legacy game", in: app)
         XCTAssertTrue(app.staticTexts["17"].exists)
         XCTAssertTrue(app.staticTexts["No score"].exists)
-        app.buttons["Edit"].tap()
+        openEditor(in: app)
         XCTAssertEqual(app.textFields["Score for Nora Flint"].value as? String, "17")
         selectScoreFormat("Score breakdown", in: app)
         XCTAssertFalse(app.buttons["Nora Flint"].exists, "There is no disclosure without categories")
@@ -94,7 +94,7 @@ final class ScoringUITests: XCTestCase {
         reopen(app)
         openSession("Synthetic legacy game", in: app)
         assertBreakdownSummary("32", in: app)
-        app.buttons["Edit"].tap()
+        openEditor(in: app)
         XCTAssertEqual(nora.value as? String, "Expanded, total 32")
         XCTAssertTrue(app.buttons["Score breakdown"].isSelected)
         selectScoreFormat("Single score", in: app)
@@ -112,7 +112,7 @@ final class ScoringUITests: XCTestCase {
         reopen(app)
         openSession("Synthetic legacy game", in: app)
         XCTAssertTrue(app.staticTexts["71"].exists)
-        app.buttons["Edit"].tap()
+        openEditor(in: app)
         XCTAssertEqual(noraScore.value as? String, "71")
         selectScoreFormat("Score breakdown", in: app)
         XCTAssertEqual(buildings.value as? String, "36")
@@ -164,7 +164,7 @@ final class ScoringUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["36"].exists)
         XCTAssertTrue(app.staticTexts["No score"].exists)
         XCTAssertFalse(app.staticTexts["Ellis Reed"].exists)
-        app.buttons["Edit"].tap()
+        openEditor(in: app)
         selectScoreFormat("Single score", in: app)
         tap(app.buttons["Add existing player"], in: app)
         app.buttons["Ellis Reed"].tap()
@@ -193,6 +193,16 @@ final class ScoringUITests: XCTestCase {
         XCTAssertTrue(session.waitForExistence(timeout: 15), file: file, line: line)
         session.tap()
         XCTAssertTrue(app.navigationBars["Session"].exists, file: file, line: line)
+    }
+
+    private func openEditor(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let menu = app.buttons["session-actions"]
+        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 12), file: file, line: line)
+        menu.tap()
+        let edit = app.buttons["Edit"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8), file: file, line: line)
+        edit.tap()
+        XCTAssertTrue(app.navigationBars["Edit session"].waitForExistence(timeout: 8), file: file, line: line)
     }
 
     private func openCategories(_ button: String, in app: XCUIApplication) {

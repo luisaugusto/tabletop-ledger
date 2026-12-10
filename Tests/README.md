@@ -63,11 +63,15 @@ rendered screens. The suite also checks the PNG exported from the recap preview.
 
 `ScoringUITests` drives taps and keyboard input in the session editor, then
 relaunches the app against the same isolated journal to verify saved scores.
+`SessionEditorUITests` types and saves titles, taps suggestions in both editor
+entry points, checks keyboard dismissal, and relaunches to verify saved sessions.
 `SessionRecapUITests` opens a saved session from History, exercises the recap
 preview and native share sheet, and verifies saved journal bytes after dismissal.
-Both suites use synthetic scratch journals in Debug simulator builds and leave
-camera capture and the photo library untouched. `Tests/main.swift` and
-`Tests/StoreTests.swift` run as separate Foundation regression executables.
+All three suites use synthetic scratch journals in Debug simulator builds and
+leave camera capture and the photo library untouched.
+
+`Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
+regression executables.
 
 `xccov view --report --json` exports the result bundle. The gate inventories
 **every `GameJournal/**/*.swift` file**, including newly added files. Every one

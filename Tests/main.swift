@@ -62,3 +62,26 @@ assert(replay.entries.map(\.playerID) == breakdown.entries.map(\.playerID), "Rep
 assert(replay.entries.allSatisfy { $0.score.isEmpty && $0.subtotals.isEmpty && !$0.isWinner }, "Replay clears both kinds of scores and the winner")
 assert(breakdown.finalScore(for: breakdown.entries[0]) == "36", "Replay leaves the source breakdown intact")
 print("PASS: Play Again from a scored breakdown creates a draft with fresh scoring")
+
+let older = Date(timeIntervalSince1970: 1)
+let tied = Date(timeIntervalSince1970: 2)
+let newest = Date(timeIntervalSince1970: 3)
+let history = [
+    GameSession(game: "north star", date: older),
+    GameSession(game: "Hillstar Station", date: tied),
+    GameSession(game: "Starfall Ferry", date: tied),
+    GameSession(game: "Starlight Woods", date: older),
+    GameSession(game: "\t\n ", date: newest),
+    GameSession(game: "  North Star \n", date: newest),
+    GameSession(game: "Cloud Orchard", date: newest),
+    GameSession(game: "hillstar station", date: tied)
+]
+assert(GameSession.recentTitles(in: history, matching: " \n") ==
+       ["  North Star \n", "Cloud Orchard", "Hillstar Station"])
+assert(GameSession.recentTitles(in: history, matching: " StAr\t") ==
+       ["  North Star \n", "Hillstar Station", "Starfall Ferry"])
+assert(GameSession.recentTitles(in: history, matching: "NORTH STAR") == ["  North Star \n"])
+assert(GameSession.recentTitles(in: history, matching: "hillstar") == ["Hillstar Station"])
+assert(GameSession.recentTitles(in: history, matching: "unplayed game").isEmpty)
+assert(GameSession.recentTitles(in: [], matching: "").isEmpty)
+print("PASS: recent title substring and empty-query matching, original spelling, stable date order, deduplication, limit, empty and unmatched history")

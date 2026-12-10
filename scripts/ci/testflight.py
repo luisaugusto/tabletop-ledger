@@ -43,7 +43,7 @@ def request(url, token, payload=None, method=None):
         with urlopen(req, timeout=30) as response:
             return response.read()
     except HTTPError as error:
-        raise RuntimeError(f"{req.method} {url.split('?')[0]} returned HTTP {error.code}.") from None
+        raise RuntimeError(f"{req.get_method()} {url.split('?')[0]} returned HTTP {error.code}.") from None
 
 
 def b64(value):

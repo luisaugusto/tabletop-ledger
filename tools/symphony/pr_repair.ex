@@ -265,8 +265,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   defp repair_candidate(issue, %{ready_retry: true} = requested) do
     with {:ok, %{pr: pr, head: head, base: base, node: node}} <- ready_pr(issue),
          true <- pr == requested.pr and head == requested.head do
-      state = ready_retry_state(load_state(pr))
-      pending_feedback(issue, node, base, state)
+      original = load_state(pr)
+      result = pending_feedback(issue, node, base, ready_retry_state(original))
+      finish_idle_ready_retry(result, original, fn -> load_state(pr) end, &save_state(pr, &1))
     end
   end
 
@@ -279,6 +280,16 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
 
   @doc false
   def ready_retry_state(state), do: Map.drop(state, ["stopped", "conflict", "pending_handoff"])
+
+  @doc false
+  def finish_idle_ready_retry(:idle, original, reload, save) do
+    # A confirmed idle retry does not reach finish/4. Retire the old receipt
+    # here too, so the next normal poll cannot replay a superseded handoff.
+    cleared = ready_retry_state(original)
+    if cleared != original and reload.() == original, do: save.(cleared)
+    :idle
+  end
+  def finish_idle_ready_retry(result, _original, _reload, _save), do: result
 
   defp work(plan, issue, agent, on_board, handoff, progress) do
     root = Config.local_workspace_root()

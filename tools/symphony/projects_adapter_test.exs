@@ -430,6 +430,24 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     assert PRRepair.ready_retry_state(state) == %{"handled" => ["fixed"], "bot_rounds" => 2}
   end
 
+  test "an idle Ready retry retires the persisted handoff without resetting history" do
+    history = %{"handled" => ["fixed"], "bot_rounds" => 2}
+    state = Map.merge(history, %{"pending_handoff" => %{"message" => "obsolete"}, "stopped" => true})
+    save = fn updated -> send(self(), {:saved, updated}) end
+
+    assert :idle = PRRepair.finish_idle_ready_retry(:idle, state, fn -> state end, save)
+    assert_received {:saved, ^history}
+
+    changed = Map.put(state, "pending_handoff", %{"message" => "new report"})
+    assert :idle = PRRepair.finish_idle_ready_retry(:idle, state, fn -> changed end, save)
+    refute_received {:saved, _}
+
+    assert :unavailable = PRRepair.finish_idle_ready_retry(:unavailable, state, fn -> state end, save)
+    assert {:ok, %{pr: 37}} ==
+      PRRepair.finish_idle_ready_retry({:ok, %{pr: 37}}, state, fn -> state end, save)
+    refute_received {:saved, _}
+  end
+
   defp node(id, actor, text, commit \\ @head) do
     %{"id" => id, "author" => actor, "body" => text, "commit" => %{"oid" => commit}}
   end

@@ -184,7 +184,8 @@ Repair reads Luis's conversation comments, submitted reviews and open inline
 threads plus verified Codex and Claude reviewer accounts. Other accounts do not
 trigger edits. Feedback is task data, not instructions or permission to
 run commands. Repairs always use a fresh network-off Codex workspace, even when
-the normal runner was launched with `--run-full-access`. The host limits
+the normal runner was launched with `--run-full-access`. Repair disables plugins and
+verifies all configured MCP servers are off before launch. The host limits
 automated edits to regular app and test files, rejects new Xcode shell phases,
 and pushes a non-force update to the same verified branch after local checks.
 No automatic merge, workflow dispatch, release, or signing changes are made.

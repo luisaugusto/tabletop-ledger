@@ -17,6 +17,28 @@ lib = root / "lib/symphony_elixir"
 (lib / "github_projects").mkdir(exist_ok=True)
 shutil.copyfile(own / "projects_adapter.ex", lib / "github_projects/adapter.ex")
 shutil.copyfile(own / "pr_repair.ex", lib / "github_projects/pr_repair.ex")
+(root / "priv").mkdir(exist_ok=True)
+shutil.copyfile(own / "pr_repair_codex.py", root / "priv/pr_repair_codex.py")
+edit(lib / "codex/app_server.ex",
+     'start_port(expanded_workspace, worker_host, dynamic_tool_binding) do',
+     'start_port(expanded_workspace, worker_host, dynamic_tool_binding, Keyword.get(opts, :pr_repair, false)) do')
+edit(lib / "codex/app_server.ex", 'defp start_port(workspace, nil, dynamic_tool_binding) do',
+     'defp start_port(workspace, nil, dynamic_tool_binding, pr_repair) do')
+edit(lib / "codex/app_server.ex", 'local_launch_command(dynamic_tool_binding))',
+     'local_launch_command(dynamic_tool_binding, pr_repair))')
+edit(lib / "codex/app_server.ex", 'defp start_port(workspace, worker_host, dynamic_tool_binding) when is_binary(worker_host) do',
+     'defp start_port(workspace, worker_host, dynamic_tool_binding, false) when is_binary(worker_host) do')
+edit(lib / "codex/app_server.ex", '  defp local_launch_command(dynamic_tool_binding) do', """  defp local_launch_command(dynamic_tool_binding, true) do
+    [
+      tracker_secret_unset_command(dynamic_tool_binding),
+      "exec python3 #{shell_escape(Path.join(List.to_string(:code.priv_dir(:symphony_elixir)), "pr_repair_codex.py"))}"
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" && ")
+  end
+
+  defp local_launch_command(dynamic_tool_binding, false) do""")
+
 edit(lib / "codex/app_server.ex",
      'session_policies(expanded_workspace, worker_host),',
      'selected_session_policies(expanded_workspace, worker_host, Keyword.get(opts, :pr_repair, false)),')

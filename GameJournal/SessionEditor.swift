@@ -25,11 +25,13 @@ struct SessionEditor: View {
     @State private var error: String?
     @State private var importing = false
     @State private var discard = false
+    private let onSave: () -> Void
 
-    init(session: GameSession, players: [Player]) {
+    init(session: GameSession, players: [Player], onSave: @escaping () -> Void = {}) {
         _session = State(initialValue: session)
         _players = State(initialValue: players)
         _selectedScoreFormat = State(initialValue: session.scoreFormat)
+        self.onSave = onSave
     }
 
     var body: some View {
@@ -407,8 +409,13 @@ struct SessionEditor: View {
         session.game = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
         guard session.scoreFormat == .single || validateSubtotals() else { return }
-        do { try store.save(session, players: players.filter { p in session.entries.contains { $0.playerID == p.id } }); dismiss() }
-        catch { self.error = "Your session was not saved. \(error.localizedDescription)" }
+        do {
+            try store.save(session, players: players.filter { p in session.entries.contains { $0.playerID == p.id } })
+            onSave()
+            dismiss()
+        } catch {
+            self.error = "Your session was not saved. \(error.localizedDescription)"
+        }
     }
     private func requestCamera() {
         Task { let granted = await AVCaptureDevice.requestAccess(for: .video); if granted { showCamera = true } else { error = "Camera access is disabled. You can enable it in Settings or choose a photo instead." } }

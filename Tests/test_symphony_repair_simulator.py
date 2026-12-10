@@ -14,6 +14,46 @@ helpers = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/sympho
 
 
 class RepairSimulatorTests(unittest.TestCase):
+    def test_guarded_repair_compiles_without_a_simulator_or_coverage(self):
+        main = helpers["main"]
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            scratch = home / "workspaces" / ".pr-repair-0123456789abcdef"
+            scratch.mkdir(parents=True)
+            objects = b'{"objects":{"project":{"isa":"PBXProject"}}}'
+            build = mock.Mock(return_value=0)
+            with mock.patch.dict(main.__globals__, HOME=home, run_repair_xcode=build), \
+                 mock.patch.object(Path, "cwd", return_value=scratch), \
+                 mock.patch.object(sys, "argv", ["local-simulator-test", "--repair"]), \
+                 mock.patch.object(subprocess, "check_output", return_value=objects) as project:
+                main()
+                project.assert_called_once()
+                self.assertEqual(project.call_args.args[0][0], "/usr/bin/plutil")
+                command = build.call_args.args[0]
+                self.assertEqual(command[-1], "build-for-testing")
+                self.assertIn("generic/platform=iOS Simulator", command)
+                self.assertIn("CODE_SIGNING_ALLOWED=NO", command)
+                self.assertNotIn("-enableCodeCoverage", command)
+                self.assertNotIn("-resultBundlePath", command)
+            self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_failed_repair_compile_saves_log_without_test_results(self):
+        compile_repair = helpers["compile_repair"]
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+
+            def failed(_command, log):
+                log.write_text("compiler diagnostic")
+                return 1
+
+            with mock.patch.dict(compile_repair.__globals__, HOME=home, run_repair_xcode=failed):
+                code, message = compile_repair(home)
+            self.assertEqual(code, 7)
+            self.assertIn("could not compile", message)
+            [report] = (home / "repair-test-failures").iterdir()
+            self.assertEqual((report / "xcodebuild.log").read_text(), "compiler diagnostic")
+            self.assertFalse((report / "TestResults.xcresult").exists())
+
     def test_repair_waits_for_slot_but_manual_mode_does_not(self):
         with tempfile.TemporaryDirectory() as directory:
             lock_path = Path(directory) / "lock"

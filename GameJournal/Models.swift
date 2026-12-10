@@ -87,6 +87,10 @@ struct GameSession: Identifiable, Codable, Hashable {
             entries[index].subtotals.removeValue(forKey: id)
         }
     }
+
+    func playAgainDraft() -> GameSession {
+        GameSession(game: game, entries: entries.map { Entry(playerID: $0.playerID) })
+    }
 }
 
 // Journals written before score breakdowns omit the new keys.

@@ -324,7 +324,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
 
   defp publish_design(issue, scratch) do
     repo = Config.settings!().tracker.provider["repo"]
-    with {:ok, plan} <- pull_request_plan(issue, repo),
+    with {:ok, _plan} <- pull_request_plan(issue, repo),
          {:ok, images} <- design_images(scratch) do
       branch = "symphony/design/#{issue.identifier}/" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
       publish_design_images(repo, branch, images, &design_api(repo, &1, &2))

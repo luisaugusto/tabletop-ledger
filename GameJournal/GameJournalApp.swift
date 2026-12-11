@@ -345,6 +345,7 @@ struct PlayerDetail: View {
                 }
                 Text("Session history").font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("session-history-heading")
                 ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { s in NavigationLink { SessionDetail(sessionID: s.id) } label: { SessionCard(session: s) }.buttonStyle(.plain) }
             }.padding(20)
         }.background(Theme.cream).navigationTitle(player.name)

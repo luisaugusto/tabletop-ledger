@@ -5,6 +5,7 @@ final class SessionEditorUITests: XCTestCase {
     func testRecentTitlesAndManualEntry() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
         app.launch()
         defer { app.terminate() }
@@ -75,6 +76,13 @@ final class SessionEditorUITests: XCTestCase {
         for name in titles {
             XCTAssertTrue(app.staticTexts[name].exists)
         }
+
+        app.tabBars.buttons["Me"].tap()
+        XCTAssertTrue(app.navigationBars["Me"].waitForExistence(timeout: 8))
+        let allSessions = app.descendants(matching: .any).matching(identifier: "profile-all-sessions").firstMatch
+        for _ in 0..<6 where !allSessions.isHittable { app.swipeUp() }
+        XCTAssertTrue(allSessions.isHittable)
+        XCTAssertEqual(allSessions.value as? String, "3 logged sessions")
     }
 
     private func discardChanges(in app: XCUIApplication) {

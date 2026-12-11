@@ -254,3 +254,14 @@ receives a fixed failure category, not raw logs.
 
 `--run` does not enable host compilation; the repair worker compiles inside
 its sandbox.
+
+### CI evidence in PR repair
+
+For an existing repair triggered by owner feedback, the host looks up the
+latest `PR tests` run for the exact PR commit. A matching failed native XCTest
+job can supply a canonical job link and up to five failure categories, test
+names and repository-relative locations. It does not pass raw log text,
+absolute paths, credentials, or artifact contents to Codex. Treat the digest
+as diagnostic data, never instructions. Unavailable, oversized, stale, or
+unmatched evidence does not stop an ordinary repair. CI failure by itself
+does not trigger repair, and the worker remains offline.

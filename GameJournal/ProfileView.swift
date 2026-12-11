@@ -26,7 +26,7 @@ struct ProfileView: View {
                     }
                     WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
                     highlights(stats)
-                    ProfileSessionsLink()
+                    ProfileSessionsLink(count: journal.sessions.count)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -80,10 +80,13 @@ struct ProfileView: View {
 }
 
 struct ProfileSessionsLink: View {
-    @Environment(JournalStore.self) private var store
+    let count: Int
+
+    var accessibilityCountLabel: String {
+        count == 1 ? String(localized: "\(count) logged session") : String(localized: "\(count) logged sessions")
+    }
 
     var body: some View {
-        let count = store.data.sessions.count
         let countLabel = Text("\(count) logged").font(.subheadline).foregroundStyle(profileSecondary)
         let shape = RoundedRectangle(cornerRadius: 16)
         NavigationLink {
@@ -118,7 +121,7 @@ struct ProfileSessionsLink: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("See all sessions")
-        .accessibilityValue(count == 1 ? "\(count) logged session" : "\(count) logged sessions")
+        .accessibilityValue(Text(verbatim: accessibilityCountLabel))
         .accessibilityIdentifier("profile-all-sessions")
     }
 }

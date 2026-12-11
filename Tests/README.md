@@ -15,9 +15,12 @@ Run from the repository root:
 
 ```sh
 python3 -B -m unittest discover -s Tests -p 'test_*.py' -v
-bash scripts/ci/foundation-tests.sh
+bash scripts/ci/foundation-tests.sh --coverage
 bash scripts/ci/ios-tests.sh --disposable-host
-python3 scripts/ci/coverage_gate.py build/ci/coverage.json --summary build/ci/coverage.md
+python3 scripts/ci/coverage_gate.py build/ci/coverage.json \
+  --native-lcov build/ci/foundation/model-tests.lcov \
+  --native-lcov build/ci/foundation/store-tests.lcov \
+  --xcresult build/ci/TestResults.xcresult --summary build/ci/coverage.md
 ```
 
 The iOS script requires `--disposable-host` to make this environment requirement
@@ -25,11 +28,9 @@ explicit. It creates a **new disposable iPhone 16 Pro simulator** on a compatibl
 available runtime, runs the shared GameJournal scheme, and deletes only that
 simulator on exit. It never selects a pre-existing device. Simulator storage is managed by
 CoreSimulator; compiler products, reports, and result bundles go in `build/ci/`
-inside this checkout. The hosted app starts with an empty sandbox. Each test
-store uses a separate explicit URL containing synthetic records; camera and
-photo-library access are not requested. Do not run this script in a managed
-worker sharing a personal simulator set; use the trusted Symphony helper below,
-a supervised disposable test environment, or hosted CI.
+inside this checkout. The test launches use temporary journals with synthetic
+records. On a managed worker sharing a personal simulator set, use the trusted
+Symphony helper below, a supervised disposable test environment, or hosted CI.
 
 ### Symphony local verification
 
@@ -42,7 +43,7 @@ xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
   CODE_SIGNING_ALLOWED=NO build-for-testing
 ```
 
-The PR checks run the full native suite and enforce 70% app coverage. Do not
+The PR checks run the fast Swift and iOS suites and enforce 70% combined app line coverage. Do not
 report a compile as a passing XCTest run. A targeted native run is optional for
 debugging or screenshots; use the trusted Symphony helper in the full-access
 workflow with `--only-testing <target>/<class>/<method>`. It uses its dedicated
@@ -55,23 +56,29 @@ failure to report missing coverage; it cannot turn a failed test job green.
 
 ## What is measured
 
-The shared scheme instruments the **GameJournal application target**. Hosted
-XCTest exercises persistence and statistics and renders the SwiftUI history,
-player list, session details, editor, profiles, launch, and artwork with
-synthetic fixtures. Image comparisons check that changing records changes the
-rendered screens. The suite also checks the PNG exported from the recap preview.
+The shared scheme instruments the **GameJournal application target**. The iOS
+XCTest suite exercises platform integration and renders the actual
+SwiftUI history, player list, session details, editor, profiles, launch, and
+artwork with synthetic fixtures. Image comparisons check that changing records
+changes the rendered screens, and the suite checks the PNG exported from the
+recap preview.
+
+The UI test suite uses synthetic journals supplied at launch in Debug simulator
+builds. It checks the accessibility label and count on Profile’s Played with
+stat and taps it to open the Players tab with either the player list or its empty
+state. It types and saves titles, taps suggestions in both editor entry points,
+checks keyboard dismissal, and relaunches to verify the saved sessions. It opens
+a saved session from History, exercises the recap preview and native share sheet,
+and verifies saved journal bytes after dismissal.
 
 `ScoringUITests` drives taps and keyboard input in the session editor, then
 relaunches the app against the same isolated journal to verify saved scores.
-`SessionEditorUITests` types and saves titles, taps suggestions in both editor
-entry points, checks keyboard dismissal, and relaunches to verify saved sessions.
-`SessionRecapUITests` opens a saved session from History, exercises the recap
-preview and native share sheet, and verifies saved journal bytes after dismissal.
-All three suites use synthetic scratch journals in Debug simulator builds and
-leave camera capture and the photo library untouched.
 
 `Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
-regression executables.
+regression executables. They check model and persistence behavior, including
+replay, recap text, profile counts, and invalid or unwritable journals.
+Use `--coverage` to collect per-source-line LCOV reports via Apple’s Swift
+compiler and LLVM tools. For a fast Symphony check, omit the flag.
 
 `xccov view --report --json` exports the result bundle. The gate inventories
 **every `GameJournal/**/*.swift` file**, including newly added files. Every one
@@ -80,7 +87,11 @@ An unbuilt or missing production file, empty report, malformed counts, duplicate
 entry, or inconsistent fraction fails the job. There is no file allowlist or
 per-file threshold exception.
 
-Only executable application lines are in the denominator. `Tests/`, generated
+The gate combines the Xcode archive’s physical source-line counts with both
+fast Swift reports by source path and line number, from the same checkout.
+A line is covered if either runtime executes it and is counted only once.
+The denominator is the union of executable application lines, including
+all iOS-only code. Missing or invalid required reports fail the job. `Tests/`, generated
 build/toolchain sources, and third-party files outside the application source
 tree do not count. There are currently no third-party application sources. Do not
 move application code out of the source tree or add exclusions to meet the gate.
@@ -89,13 +100,16 @@ The gate prints per-file and aggregate **covered lines / executable lines** and
 the aggregate percentage. It sums line counts, rather than averaging file
 percentages. It passes exactly when `covered * 10 >= total * 7`, so even 69.999%
 fails. The Markdown table appears in the Actions job summary; the JSON, Markdown,
-and `.xcresult` are retained as workflow artifacts for 14 days.
+the two LCOV reports, and `.xcresult` are retained as workflow artifacts for 14 days.
 
 To re-check an existing result bundle:
 
 ```sh
 xcrun xccov view --report --json build/ci/TestResults.xcresult > build/ci/coverage.json
-python3 scripts/ci/coverage_gate.py build/ci/coverage.json --summary build/ci/coverage.md
+python3 scripts/ci/coverage_gate.py build/ci/coverage.json \
+  --native-lcov build/ci/foundation/model-tests.lcov \
+  --native-lcov build/ci/foundation/store-tests.lcov \
+  --xcresult build/ci/TestResults.xcresult --summary build/ci/coverage.md
 ```
 
 The Python gate suite invokes the real CLI with synthetic xccov reports and

@@ -177,6 +177,7 @@ final class ScoringUITests: XCTestCase {
 
     private func launch(seed: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"] = seed
         app.launch()

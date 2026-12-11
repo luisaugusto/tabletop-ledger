@@ -72,7 +72,7 @@ jobs:
       - name: CI regression tests
         run: python3 -B -m unittest discover -s Tests -p 'test_*.py' -v
       - name: Foundation regression suites
-        run: bash scripts/ci/foundation-tests.sh
+        run: bash scripts/ci/foundation-tests.sh --coverage
       - name: iOS tests with application coverage
         run: |
           if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
@@ -84,7 +84,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           mkdir -p build/ci
-          python3 scripts/ci/coverage_gate.py build/ci/coverage.json --summary build/ci/coverage.md
+          python3 scripts/ci/coverage_gate.py build/ci/coverage.json \
+            --native-lcov build/ci/foundation/model-tests.lcov \
+            --native-lcov build/ci/foundation/store-tests.lcov \
+            --xcresult build/ci/TestResults.xcresult --summary build/ci/coverage.md
       - name: Publish coverage summary
         if: ${{ !cancelled() }}
         run: |
@@ -102,5 +105,6 @@ jobs:
             build/ci/TestResults.xcresult
             build/ci/coverage.json
             build/ci/coverage.md
+            build/ci/foundation/*.lcov
           if-no-files-found: warn
           retention-days: 14

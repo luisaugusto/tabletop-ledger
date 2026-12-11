@@ -97,6 +97,47 @@ struct StoreTests {
                   "Disk write failures do not commit in-memory changes")
         try check(!FileManager.default.fileExists(atPath: missingParentURL.path), "Failed write creates no journal")
 
+        let replayURL = root.appendingPathComponent("replay.json")
+        let replayStore = JournalStore(url: replayURL)
+        var source = session
+        source.entries = [Entry(playerID: friend.id, score: "42", isWinner: true)]
+        let earlier = GameSession(game: "Synthetic earlier game", entries: [Entry(playerID: friend.id)])
+        try replayStore.save(source, players: [friend])
+        try replayStore.save(earlier, players: [])
+        let originalSessions = replayStore.data.sessions
+        let originalBytes = try Data(contentsOf: replayURL)
+        let discarded = source.playAgainDraft()
+        try check(replayStore.data.sessions == originalSessions, "Draft creation does not mutate the store")
+        let unchangedBytes = try Data(contentsOf: replayURL)
+        try check(unchangedBytes == originalBytes, "Discarding a draft does not save")
+        var saved = source.playAgainDraft()
+        try check(saved.id != discarded.id, "Each draft gets a new ID")
+        saved.entries[0].score = "81"
+        saved.notes = "New session notes"
+        try replayStore.save(saved, players: replayStore.data.players)
+        try check(replayStore.data.sessions == originalSessions + [saved], "Replay saves a new session")
+        try check(JournalStore(url: replayURL).data.sessions == originalSessions + [saved],
+                  "A reload keeps both the original and replay")
+
+        let countStore = JournalStore(url: root.appendingPathComponent("count.json"))
+        func countLabel() -> String? {
+            SessionHistoryCount.accessibilityLabel(for: countStore.data.sessions.count)
+        }
+        try check(SessionHistoryCount.accessibilityLabel(for: nil) == nil, "Other profiles omit total")
+        try check(countLabel() == "0 logged sessions", "Empty journal shows zero sessions")
+        try countStore.save(source, players: [friend])
+        try check(countLabel() == "1 logged session", "Singular session label")
+        let secondPlay = source.playAgainDraft()
+        try countStore.save(secondPlay, players: [])
+        try check(countLabel() == "2 logged sessions", "Repeat sessions count independently")
+        try check(PlayerStats.calculate(countStore.me.id, sessions: countStore.data.sessions).played == 0,
+                  "Total session count includes sessions without Me")
+        countStore.data.sessions.removeAll { $0.id == secondPlay.id }
+        try check(countLabel() == "1 logged session", "Removing a record restores the singular count")
+        countStore.data.sessions.removeAll { $0.id == source.id }
+        try check(countLabel() == "0 logged sessions", "Removing the last record restores zero")
+        print("PASS: Play Again saves separately; profile counts track all records")
+
         print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, rename, reopen, corrupt-file protection, failed-write rollback")
     }
 }

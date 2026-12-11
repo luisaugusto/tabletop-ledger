@@ -15,7 +15,8 @@ let data = try JSONEncoder().encode(journal)
 let roundtrip = try JSONDecoder().decode(JournalData.self, from: data)
 assert(roundtrip.sessions == journal.sessions && roundtrip.players == journal.players)
 assert(roundtrip.sessions[0].photo == withPhoto.photo)
-let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+let scratch = CommandLine.arguments.dropFirst().first ?? NSTemporaryDirectory()
+let url = URL(fileURLWithPath: scratch, isDirectory: true).appendingPathComponent(UUID().uuidString)
 try data.write(to: url, options: .atomic)
 let disk = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url))
 assert(disk.sessions[0].photo == withPhoto.photo)
@@ -97,6 +98,40 @@ assert(browserJournal.sessionsNewestFirst(matching: .gameTitle("North Star")) ==
 assert(browserJournal.sessionsNewestFirst(matching: .gameTitle("Unplayed game")).isEmpty)
 assert(JournalData().sessionsNewestFirst().isEmpty)
 print("PASS: all sessions by play date, same-date order, repeat plays, normalized game filter, and empty results")
+
+var calendar = Calendar(identifier: .gregorian)
+calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+func localDate(_ month: Int, _ day: Int, hour: Int = 0) -> Date {
+    calendar.date(from: DateComponents(year: 2025, month: month, day: day, hour: hour))!
+}
+
+let secondFriend = Player(name: "Synthetic second companion")
+let other = Player(name: "Synthetic other player")
+func play(on date: Date, with companion: Player, winner: Player? = nil) -> GameSession {
+    GameSession(date: date, entries: [Entry(playerID: me.id, isWinner: winner?.id == me.id),
+                                     Entry(playerID: companion.id, isWinner: winner?.id == companion.id)])
+}
+
+let firstDay = localDate(2, 8)
+let nextDay = localDate(3, 10)
+let now = localDate(3, 9, hour: 12)
+let outsideWindow = [
+    play(on: firstDay.addingTimeInterval(-1), with: other, winner: other),
+    play(on: nextDay, with: other, winner: other)
+]
+let windowPlays = [
+    play(on: firstDay, with: friend, winner: me),
+    play(on: nextDay.addingTimeInterval(-1), with: friend, winner: friend),
+    play(on: localDate(3, 5), with: secondFriend),
+    GameSession(date: now, entries: [Entry(playerID: other.id, isWinner: true)])
+]
+let summary = HistorySummary(playerID: me.id, sessions: windowPlays + outsideWindow, now: now, calendar: calendar)
+assert(summary.start == firstDay && summary.today == localDate(3, 9))
+assert(summary.stats.played == 3 && summary.companionCount == 2)
+assert(summary.stats.decided == 2 && summary.stats.rate == "50%")
+let emptySummary = HistorySummary(playerID: me.id, sessions: outsideWindow, now: now, calendar: calendar)
+assert(emptySummary.stats.played == 0 && emptySummary.companionCount == 0 && emptySummary.stats.rate == "—")
+print("PASS: History's inclusive 29-day boundary and exclusive tomorrow across daylight saving, Me's unique companions, decided win rate, and empty window")
 
 var original = withPhoto
 original.game = "Synthetic rematch"

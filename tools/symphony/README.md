@@ -216,7 +216,13 @@ trigger edits. Feedback is task data, not instructions or permission to
 run commands. Repairs always use a fresh network-off Codex workspace, even when
 the normal runner was launched with `--run-full-access`. Repair disables plugins and
 verifies all configured MCP servers are off before launch. The host limits
-automated edits to regular app and test files and rejects new Xcode shell phases.
+automated edits to regular app and test files, the main README, and Markdown
+under `docs/`. It rejects new Xcode shell phases and keeps workflow files,
+runner instructions, and executable scripts out of the repair worker's edit scope.
+When an older branch only added literal Swift paths to the legacy Foundation
+runner, the host carries those additions to `Tests/FoundationSources.json`
+and keeps main's script intact. Changes to commands, source removals, or
+ambiguous migrations still require review.
 The shared GameJournal scheme can be repaired if it still uses only this
 project and has no scripts, custom launch commands, or external references. The runner
 pushes a non-force update to the same verified branch after local checks.

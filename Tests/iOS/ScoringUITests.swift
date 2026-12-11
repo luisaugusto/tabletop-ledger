@@ -191,10 +191,13 @@ final class ScoringUITests: XCTestCase {
     }
 
     private func openSession(_ name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let session = app.staticTexts[name]
+        let session = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
+                                  "history-session-", "\(name),"))
+            .firstMatch
         XCTAssertTrue(session.waitForExistence(timeout: 15), file: file, line: line)
-        session.tap()
-        XCTAssertTrue(app.navigationBars["Session"].exists, file: file, line: line)
+        tap(session, in: app, file: file, line: line)
+        XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8), file: file, line: line)
     }
 
     private func openEditor(in app: XCUIApplication, readyWhen field: XCUIElement? = nil,

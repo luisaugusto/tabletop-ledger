@@ -79,12 +79,13 @@ final class ApplicationTests: XCTestCase {
 
     func testHistoryAndPlayersReflectSavedRecords() throws {
         let store = JournalStore(url: try scratch().appendingPathComponent("empty.json"))
-        let emptyHistory = try render(HistoryView(path: .constant([])).environment(store))
+        let history = HistoryView(path: .constant([]), openMe: {}).environment(store)
+        let emptyHistory = try render(history)
         let emptyPlayers = try render(PlayersView().environment(store))
         let alex = Player(name: "Synthetic Alex")
         try store.save(GameSession(game: "Synthetic game", entries: [Entry(playerID: store.me.id),
                        Entry(playerID: alex.id, isWinner: true)], rating: 3), players: [alex])
-        XCTAssertNotEqual(emptyHistory, try render(HistoryView(path: .constant([])).environment(store)))
+        XCTAssertNotEqual(emptyHistory, try render(history))
         XCTAssertNotEqual(emptyPlayers, try render(PlayersView().environment(store)))
     }
 

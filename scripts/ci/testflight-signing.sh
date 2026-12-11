@@ -65,4 +65,4 @@ security list-keychains -d user -s "$keychain"
 unset APPLE_DISTRIBUTION_P12_BASE64 APPLE_DISTRIBUTION_P12_PASSWORD APPLE_PROVISIONING_PROFILE_BASE64
 
 trap - ERR
-TESTFLIGHT_PROFILE_UUID="$profile_uuid" python3 -B scripts/ci/testflight.py archive
+TESTFLIGHT_PROFILE_UUID="$profile_uuid" python3 -B "$(dirname "$0")/testflight.py" archive

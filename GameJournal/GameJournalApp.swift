@@ -1,13 +1,13 @@
 import SwiftUI
 
-private struct ReturnToHistoryKey: EnvironmentKey {
-    static let defaultValue: () -> Void = {}
+private struct OpenSavedSessionKey: EnvironmentKey {
+    static let defaultValue: (UUID) -> Void = { _ in }
 }
 
 private extension EnvironmentValues {
-    var returnToHistory: () -> Void {
-        get { self[ReturnToHistoryKey.self] }
-        set { self[ReturnToHistoryKey.self] = newValue }
+    var openSavedSession: (UUID) -> Void {
+        get { self[OpenSavedSessionKey.self] }
+        set { self[OpenSavedSessionKey.self] = newValue }
     }
 }
 
@@ -36,8 +36,11 @@ private extension EnvironmentValues {
                         .tabItem { Label("Me", systemImage: "person.crop.circle") }
                         .tag(Tab.profile)
                 }
-                .environment(\.returnToHistory) {
-                    historyPath.removeAll()
+                .environment(\.openSavedSession) { sessionID in
+                    let savedPath: [HistoryView.Route] = [.session(sessionID)]
+                    if historyPath != savedPath {
+                        historyPath = savedPath
+                    }
                     selectedTab = .history
                 }
             }.environment(store).tint(Theme.forest).preferredColorScheme(.light)
@@ -63,6 +66,7 @@ struct HistoryView: View {
     @Binding var path: [Route]
     let openMe: () -> Void
     @State private var editing: GameSession?
+    @State private var savedSessionID: UUID?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -77,7 +81,7 @@ struct HistoryView: View {
                     }
                     .frame(height: 165)
 
-                    VStack(alignment: .leading, spacing: 21) {
+                    VStack(alignment: .leading, spacing: 18) {
                         TimelineView(.everyMinute) { context in
                             let summary = HistorySummary(playerID: store.me.id, sessions: store.data.sessions,
                                                          now: context.date, calendar: calendar)
@@ -86,7 +90,7 @@ struct HistoryView: View {
                         recentSessions
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 16)
+                    .padding(.top, 20)
                     .padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
                     .background(Theme.cream, in: Theme.sheetShape)
@@ -104,8 +108,14 @@ struct HistoryView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) { logGame }
-            .sheet(item: $editing) { draft in
-                NavigationStack { SessionEditor(session: draft, players: store.data.players) }
+            .sheet(item: $editing, onDismiss: {
+                guard let savedSessionID else { return }
+                self.savedSessionID = nil
+                path = [.session(savedSessionID)]
+            }) { draft in
+                NavigationStack {
+                    SessionEditor(session: draft, players: store.data.players) { savedSessionID = $0 }
+                }
             }
         }
     }
@@ -117,7 +127,7 @@ struct HistoryView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             Text("Recent sessions")
-                .font(.system(.title2, design: .serif).bold())
+                .font(.title2.bold())
                 .foregroundStyle(Theme.forest)
                 .accessibilityAddTraits(.isHeader)
 
@@ -223,13 +233,11 @@ private struct HistorySummaryCard: View {
     let openMe: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             heading
-            Rectangle().fill(Theme.cream.opacity(0.20)).frame(height: 1)
-                .accessibilityHidden(true)
             metrics
         }
-        .padding(16)
+        .padding(20)
         .foregroundStyle(Theme.cream)
         .background(
             LinearGradient(colors: [Theme.forest, Color(red: 0.17, green: 0.33, blue: 0.24)],
@@ -248,7 +256,7 @@ private struct HistorySummaryCard: View {
         return layout {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Last 30 days")
-                    .font(.system(.title2, design: .serif).bold())
+                    .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 Text(summary.start..<summary.today, format: rangeFormat)
                     .font(.caption)
@@ -277,7 +285,7 @@ private struct HistorySummaryCard: View {
 
     private var metrics: some View {
         let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
 
         return layout {
@@ -290,15 +298,18 @@ private struct HistorySummaryCard: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    @ViewBuilder
     private var metricSeparator: some View {
-        Rectangle().fill(Theme.cream.opacity(0.30))
-            .frame(width: typeSize.isAccessibilitySize ? nil : 1, height: typeSize.isAccessibilitySize ? 1 : nil)
-            .accessibilityHidden(true)
+        if !typeSize.isAccessibilitySize {
+            Rectangle().fill(Theme.cream.opacity(0.30))
+                .frame(width: 1)
+                .accessibilityHidden(true)
+        }
     }
 
     private func metric(_ label: LocalizedStringKey, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(value).font(.system(.title2, design: .serif).bold().monospacedDigit())
+        VStack(alignment: .leading, spacing: 7) {
+            Text(value).font(.title2.bold().monospacedDigit())
             Text(label)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Theme.cream.opacity(0.86))
@@ -342,9 +353,7 @@ struct AllSessionsView: View {
                 }
 
                 ForEach(sessions) { session in
-                    NavigationLink {
-                        SessionDetail(sessionID: session.id)
-                    } label: {
+                    NavigationLink(value: HistoryView.Route.session(session.id)) {
                         SessionCard(session: session)
                     }
                     .buttonStyle(.plain)
@@ -445,10 +454,10 @@ struct SessionDetail: View {
     }
 
     @Environment(JournalStore.self) private var store
-    @Environment(\.returnToHistory) private var returnToHistory
+    @Environment(\.openSavedSession) private var openSavedSession
     @State private var sheet: Sheet?
     @State private var showingEditor = false
-    @State private var replaySaved = false
+    @State private var savedSessionID: UUID?
     let sessionID: UUID
     private var session: GameSession? { store.data.sessions.first { $0.id == sessionID } }
     var body: some View {
@@ -528,16 +537,17 @@ struct SessionDetail: View {
             .toolbar(.visible, for: .navigationBar)
             .navigationDestination(isPresented: $showingEditor) {
                 if let session {
-                    SessionEditor(session: session, players: store.data.players)
+                    SessionEditor(session: session, players: store.data.players) { savedSessionID = $0 }
                 }
             }
-            .sheet(item: $sheet, onDismiss: returnToHistoryAfterReplay) { sheet in
+            .onChange(of: showingEditor) { _, isPresented in
+                if !isPresented { openSavedDetail() }
+            }
+            .sheet(item: $sheet, onDismiss: openSavedDetail) { sheet in
                 switch sheet {
                 case .replay(let draft):
                     NavigationStack {
-                        SessionEditor(session: draft, players: store.data.players) {
-                            replaySaved = true
-                        }
+                        SessionEditor(session: draft, players: store.data.players) { savedSessionID = $0 }
                     }
                 case .recap(let recap):
                     SessionRecapSheet(recap: recap)
@@ -547,10 +557,10 @@ struct SessionDetail: View {
             }
     }
 
-    private func returnToHistoryAfterReplay() {
-        guard replaySaved else { return }
-        replaySaved = false
-        returnToHistory()
+    private func openSavedDetail() {
+        guard let savedSessionID else { return }
+        self.savedSessionID = nil
+        openSavedSession(savedSessionID)
     }
 }
 struct PlayersView: View {
@@ -558,11 +568,13 @@ struct PlayersView: View {
     var body: some View {
         NavigationStack {
             List(store.data.players.filter { !$0.isMe }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { player in
-                NavigationLink { PlayerDetail(player: player) } label: {
+                NavigationLink(value: player) {
                     HStack { Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(Theme.forest); VStack(alignment: .leading) { Text(player.name).font(.headline); Text("\(PlayerStats.calculate(player.id, sessions: store.data.sessions).played) games together").font(.caption).foregroundStyle(.secondary) } }
                 }.listRowBackground(Color.white.opacity(0.55))
             }.scrollContentBackground(.hidden).background(Theme.cream).navigationTitle("Players")
                 .overlay { if store.data.players.count <= 1 { ContentUnavailableView("Your gaming circle", systemImage: "person.2", description: Text("Add players while logging a session. They’ll appear here automatically.")) } }
+                .navigationDestination(for: Player.self) { PlayerDetail(player: $0) }
+                .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
         }
     }
 }
@@ -587,7 +599,10 @@ struct PlayerDetail: View {
                     Text("Shared wins and sessions without a winner are excluded. Team membership is not tracked in v1.").font(.caption).foregroundStyle(.secondary)
                 }
                 SessionHistoryHeading(totalCount: showsTotalSessionCount ? store.data.sessions.count : nil)
-                ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { s in NavigationLink { SessionDetail(sessionID: s.id) } label: { SessionCard(session: s) }.buttonStyle(.plain) }
+                ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { session in
+                    NavigationLink(value: session.id) { SessionCard(session: session) }
+                        .buttonStyle(.plain)
+                }
             }.padding(20)
         }.background(Theme.cream).navigationTitle(player.name)
     }
@@ -622,6 +637,7 @@ struct ProfileView: View {
         NavigationStack {
             PlayerDetail(player: store.me, onShowPlayers: onShowPlayers, showsTotalSessionCount: true)
                 .toolbar { Button("Edit name") { name = store.me.name; renaming = true } }
+                .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
                 .alert("Your name", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Save") { let clean = name.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty { do { try store.renameMe(clean) } catch { self.error = error.localizedDescription } } } }
                 .alert("Couldn’t save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         }

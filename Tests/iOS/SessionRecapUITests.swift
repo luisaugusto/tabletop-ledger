@@ -74,8 +74,17 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(image.label, "\(summary) Session photo excluded")
         attachPreview(app, named: "forest-photo-off")
 
-        includePhoto.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        XCTAssertEqual(includePhoto.value as? String, "1")
+        // SwiftUI may expose a row containing the native switch. Target the
+        // actual control rather than a guessed point near the row's edge.
+        let nativeSwitch = includePhoto.switches.firstMatch
+        let photoControl = nativeSwitch.exists ? nativeSwitch : includePhoto
+        XCTAssertTrue(photoControl.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        photoControl.tap()
+        let photoEnabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "1"), object: includePhoto
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [photoEnabled], timeout: 8), .completed,
+                       "The recap should include the photo only after explicit opt-in.")
         XCTAssertEqual(image.label, "\(summary) Session photo included")
         attachPreview(app, named: "forest-photo-on")
 

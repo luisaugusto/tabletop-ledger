@@ -140,6 +140,41 @@ extension GameSession {
 enum SessionFilter {
     case gameTitle(String)
 }
+
+enum SessionOutcome: CaseIterable {
+    case wins, losses
+}
+
+struct SessionFilters {
+    var gameTitle: String?
+    var outcome: SessionOutcome?
+    var playerID: UUID?
+    var playDates: ClosedRange<Date>?
+
+    var count: Int {
+        [gameTitle != nil, outcome != nil, playerID != nil, playDates != nil].filter { $0 }.count
+    }
+
+    var isEmpty: Bool { count == 0 }
+
+    func sessions(in journal: JournalData, calendar: Calendar) -> [GameSession] {
+        let myID = journal.players.first(where: \.isMe)?.id
+        return journal.sessionsNewestFirst(matching: gameTitle.map(SessionFilter.gameTitle)).filter { session in
+            if let playerID, !session.entries.contains(where: { $0.playerID == playerID }) { return false }
+            if let playDates {
+                guard calendar.compare(session.date, to: playDates.lowerBound, toGranularity: .day) != .orderedAscending,
+                      calendar.compare(session.date, to: playDates.upperBound, toGranularity: .day) != .orderedDescending
+                else { return false }
+            }
+            guard let outcome else { return true }
+            guard let myID, session.entries.contains(where: { $0.playerID == myID }),
+                  session.entries.contains(where: \.isWinner) else { return false }
+            let won = session.entries.contains { $0.playerID == myID && $0.isWinner }
+            return outcome == .wins ? won : !won
+        }
+    }
+}
+
 struct JournalData: Codable {
     var players: [Player] = [Player(name: "Me", isMe: true)]
     var sessions: [GameSession] = []
@@ -157,12 +192,21 @@ struct JournalData: Codable {
         return matches.sorted { $0.date > $1.date }
     }
 
-    fileprivate static func gameTitleKey(_ title: String) -> String {
-        cleanedGameTitle(title)
+    var sessionGameTitles: [String] {
+        var seen = Set<String>()
+        return sessionsNewestFirst().compactMap { session -> String? in
+            let title = Self.gameTitleLabel(session.game)
+            guard !title.isEmpty, seen.insert(Self.gameTitleKey(title)).inserted else { return nil }
+            return title
+        }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    static func gameTitleKey(_ title: String) -> String {
+        gameTitleLabel(title)
             .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
     }
 
-    fileprivate static func cleanedGameTitle(_ title: String) -> String {
+    static func gameTitleLabel(_ title: String) -> String {
         title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }
@@ -262,7 +306,7 @@ struct MeProfileStats {
         let titles = Dictionary(grouping: played) { JournalData.gameTitleKey($0.game) }
         mostPlayedGame = Highlight(leadersOf: titles.compactMap { key, sessions in
             guard !key.isEmpty, let newest = sessions.first else { return nil }
-            return (JournalData.cleanedGameTitle(newest.game), sessions.count)
+            return (JournalData.gameTitleLabel(newest.game), sessions.count)
         })
 
         var companionCounts: [UUID: Int] = [:]

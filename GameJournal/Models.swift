@@ -186,10 +186,10 @@ struct SessionRecapContent {
     struct Row: Identifiable {
         let id: UUID
         let name: String
-        let score: String
+        let score: String?
         let isWinner: Bool
 
-        var hasScore: Bool { !score.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        var hasScore: Bool { score != nil }
     }
 
     let game: String
@@ -201,7 +201,7 @@ struct SessionRecapContent {
     init(session: GameSession, playerName: (UUID) -> String) {
         game = session.game
         rows = session.entries.map { entry in
-            Row(id: entry.id, name: playerName(entry.playerID), score: session.finalScore(for: entry) ?? "", isWinner: entry.isWinner)
+            Row(id: entry.id, name: playerName(entry.playerID), score: session.finalScore(for: entry), isWinner: entry.isWinner)
         }
         winnerCount = rows.filter(\.isWinner).count
     }
@@ -210,7 +210,7 @@ struct SessionRecapContent {
         var parts = [game]
         for row in rows {
             parts.append(row.name)
-            parts.append(row.hasScore ? row.score : "No score")
+            parts.append(row.score ?? "No score")
             if row.isWinner { parts.append(winnerLabel) }
         }
         if winnerCount == 0 { parts.append("No winner recorded") }

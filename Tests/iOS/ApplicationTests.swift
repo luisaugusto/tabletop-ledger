@@ -265,21 +265,23 @@ final class ApplicationTests: XCTestCase {
         let first = GameSession(game: "Synthetic rematch", entries: [Entry(playerID: opponent.id)])
         let second = GameSession(game: first.game, entries: [Entry(playerID: opponent.id)])
 
-        // These records leave the profile's personal stats and rows unchanged.
-        try withHostedWindow(ProfileView().environment(store)) { window in
+        // These records contribute to the all-sessions link count.
+        try withHostedWindow(NavigationStack {
+            ProfileSessionsLink().toolbar(.hidden, for: .navigationBar)
+        }.environment(store)) { window in
             let empty = try snapshot(window)
             try store.save(first, players: [opponent])
             let single = try snapshot(window)
-            XCTAssertNotEqual(empty, single, "Saving the first record updates the heading.")
+            XCTAssertNotEqual(empty, single, "Saving the first record updates the link count.")
             try store.save(second, players: [])
             let multiple = try snapshot(window)
-            XCTAssertNotEqual(single, multiple, "A repeat session updates the heading.")
+            XCTAssertNotEqual(single, multiple, "A repeat session updates the link count.")
             XCTAssertNotEqual(empty, multiple)
 
             store.data.sessions.removeAll { $0.id == second.id }
             XCTAssertEqual(single, try snapshot(window), "Removing a record restores the prior count.")
             store.data.sessions.removeAll { $0.id == first.id }
-            XCTAssertNotEqual(single, try snapshot(window), "Removing the last record updates the heading.")
+            XCTAssertEqual(empty, try snapshot(window), "Removing the last record restores the empty count.")
         }
     }
 

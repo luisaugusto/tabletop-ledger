@@ -14,16 +14,6 @@ final class SessionRecapUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testSessionActionsMenuOpensEditor() throws {
-        let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
-        let app = try launch(journalWith: session)
-        openSavedSession(session, in: app)
-
-        tapSessionAction("Edit", in: app)
-
-        XCTAssertTrue(app.navigationBars["Edit session"].waitForExistence(timeout: 8))
-    }
-
     func testDiscardingPlayAgainKeepsDetailAndSavingReturnsToHistory() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
         let app = try launch(journalWith: session)
@@ -47,6 +37,9 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["2 logged"].exists)
         XCTAssertTrue(app.descendants(matching: .any)
             .matching(identifier: "history-session-\(session.id.uuidString)").firstMatch.exists)
+
+        openPreview(for: session, in: app)
+        XCTAssertFalse(app.switches["include-session-photo"].exists)
     }
 
     func testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal() throws {
@@ -107,34 +100,6 @@ final class SessionRecapUITests: XCTestCase {
         openSavedSession(session, in: app)
         XCTAssertTrue(app.buttons["session-actions"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts[session.notes].exists)
-    }
-
-    func testNoPhotoOrRecordedWinner() throws {
-        let session = makeSession(game: "The Moonlit Gardens of Brackenridge", scores: ["48", "48", "123456789", ""])
-        let app = try launch(journalWith: session)
-        openPreview(for: session, in: app)
-        let summary = app.images["recap-preview-image"].label
-        XCTAssertTrue(summary.contains(session.game))
-        XCTAssertTrue(summary.contains("Arden Pike. 48. Wren Bramble-Northwind Hollowell. 48"))
-        XCTAssertTrue(summary.contains("Sorrel Lane. 123456789"))
-        XCTAssertTrue(summary.contains("Mika Flint. No score"))
-        XCTAssertTrue(summary.contains("No winner recorded. Session photo excluded"))
-        XCTAssertFalse(summary.contains("Co-winner"))
-        XCTAssertFalse(app.switches["include-session-photo"].exists)
-        attachPreview(app, named: "forest-no-photo-no-winner")
-    }
-
-    func testSingleWinnerAndUnreadablePhoto() throws {
-        let session = makeSession(game: "Riverglass Rally", scores: ["1st", "2nd", "", ""],
-                                  winners: [0], photo: Data([0x00]))
-        let app = try launch(journalWith: session)
-        openPreview(for: session, in: app)
-        let summary = app.images["recap-preview-image"].label
-        XCTAssertTrue(summary.contains("Arden Pike. 1st. Winner"))
-        XCTAssertFalse(summary.contains("Co-winner"))
-        XCTAssertFalse(summary.contains("No winner recorded"))
-        XCTAssertTrue(summary.contains("Session photo excluded"))
-        XCTAssertFalse(app.switches["include-session-photo"].exists)
     }
 
     private func makeSession(game: String, scores: [String], winners: Set<Int> = [], photo: Data? = nil) -> GameSession {

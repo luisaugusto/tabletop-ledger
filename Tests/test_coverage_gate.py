@@ -1,13 +1,19 @@
 """Exercise the CLI boundary and fail-closed behavior using synthetic xccov data."""
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / "scripts/ci/coverage_gate.py"
+
+spec = importlib.util.spec_from_file_location("coverage_gate", GATE)
+coverage_gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(coverage_gate)
 
 
 class CoverageGateTests(unittest.TestCase):
@@ -86,6 +92,73 @@ class CoverageGateTests(unittest.TestCase):
                                          "--root", str(self.root)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("FAIL:", result.stdout)
+
+
+    def test_archive_accepts_only_valid_physical_source_lines(self):
+        self.assertEqual(
+            coverage_gate.archive_lines("1: *\n2: 15 [\n(65, 0, 11)\n]\n3: 0\n", self.source, 3),
+            {2: True, 3: False},
+        )
+        for bad in ["1: *", "1: 0\n1: 1", "4: 1", "1: negative"]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                coverage_gate.archive_lines(bad, self.source, 3)
+
+    def test_combined_counts_unique_lines_and_preserves_ios_only_code(self):
+        root = self.source.parent
+        models, store = root / "Models.swift", root / "Store.swift"
+        for path in (self.source, models, store):
+            path.write_text("one\ntwo\nthree\n")
+        first, second = self.root / "model.lcov", self.root / "store.lcov"
+        first.write_text(
+            f"SF:{models}\nDA:1,2\nDA:2,7\nDA:3,0\nend_of_record\n"
+            f"SF:{self.source}\nDA:3,900\nend_of_record\n"
+        )
+        second.write_text(
+            f"SF:{models}\nDA:1,0\nDA:2,8\nend_of_record\n"
+            f"SF:{store}\nDA:2,9\nend_of_record\n"
+        )
+        archived = {
+            self.source: "1: 2\n2: *\n3: 0\n",
+            models: "1: 0\n2: 1\n3: *\n",
+            store: "1: 1\n2: 0\n3: *\n",
+        }
+        files = {path: (1, 2) for path in archived}
+        with patch.object(coverage_gate, "archive_paths", return_value={f: f for f in files}):
+            with patch.object(coverage_gate, "read_archive", side_effect=lambda bundle, source: archived[source]):
+                counts, ios_hit, ios_total, added_hits = coverage_gate.combined_lines(files, [first, second], None)
+        self.assertEqual(counts, {self.source: (1, 2), models: (2, 3), store: (2, 2)})
+        self.assertEqual((ios_hit, ios_total, added_hits), (3, 6, 2))
+
+    def test_archive_lookup_preserves_recorded_alias(self):
+        alias = self.root / "Alias"
+        alias.symlink_to(self.source.parent, target_is_directory=True)
+        recorded = alias / self.source.name
+        sources = {self.source.resolve(): (1, 2)}
+        with patch.object(coverage_gate.subprocess, "run", return_value=Mock(stdout=f"{recorded}\n")):
+            self.assertEqual(coverage_gate.archive_paths(None, sources), {self.source.resolve(): recorded})
+        with patch.object(coverage_gate.subprocess, "run", return_value=Mock(stdout="")):
+            with self.assertRaisesRegex(ValueError, "Missing iOS archived source"):
+                coverage_gate.archive_paths(None, sources)
+        with patch.object(coverage_gate.subprocess, "run",
+                          return_value=Mock(stdout=f"{recorded}\n{self.source}\n")):
+            with self.assertRaisesRegex(ValueError, "Duplicate path"):
+                coverage_gate.archive_paths(None, sources)
+
+    def test_missing_or_invalid_native_coverage_fails_closed(self):
+        root = self.source.parent
+        models, store = root / "Models.swift", root / "Store.swift"
+        sources = {models: 3, store: 3}
+        report = self.root / "fast.lcov"
+        valid_store = f"SF:{store}\nDA:1,1\nend_of_record\n"
+        for contents in [
+            "", f"SF:{models}\nDA:1,1", f"SF:{models}\nDA:1,1\nend_of_record\n",
+            f"SF:{models}\nDA:4,1\nend_of_record\n" + valid_store,
+            f"SF:{models}\nDA:1,1\nDA:1,1\nend_of_record\n" + valid_store,
+            f"SF:{models}\nDA:1,0\nend_of_record\n" + valid_store,
+        ]:
+            report.write_text(contents)
+            with self.subTest(contents=contents), self.assertRaises(ValueError):
+                coverage_gate.native_lines([report], sources)
 
 
 if __name__ == "__main__":

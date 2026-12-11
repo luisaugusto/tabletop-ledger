@@ -92,10 +92,16 @@ final class HistoryOverviewUITests: XCTestCase {
         let profile = app.navigationBars[me.name]
         XCTAssertTrue(profile.waitForExistence(timeout: 8))
 
-        let sessionTitle = app.staticTexts[session.game]
-        if !sessionTitle.isHittable { app.swipeUp() }
-        XCTAssertTrue(sessionTitle.isHittable)
-        sessionTitle.tap()
+        let allSessions = app.descendants(matching: .any).matching(identifier: "profile-all-sessions").firstMatch
+        for _ in 0..<6 where !allSessions.isHittable { app.swipeUp() }
+        XCTAssertTrue(allSessions.isHittable)
+        allSessions.tap()
+        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 8))
+
+        let sessionRow = app.descendants(matching: .any)
+            .matching(identifier: "all-sessions-session-\(session.id.uuidString)").firstMatch
+        XCTAssertTrue(sessionRow.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        sessionRow.tap()
         let detail = app.navigationBars["Session"]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
 

@@ -16,7 +16,7 @@ private extension EnvironmentValues {
 
     @State private var store = GameJournalApp.makeStore()
     @State private var selectedTab: Tab = .history
-    @State private var historyPath: [HistoryView.Route] = []
+    @State private var historyPath: [SessionRoute] = []
     @State private var profileNavigationID: UUID?
 
     var body: some Scene {
@@ -37,7 +37,7 @@ private extension EnvironmentValues {
                         .tag(Tab.profile)
                 }
                 .environment(\.openSavedSession) { sessionID in
-                    let savedPath: [HistoryView.Route] = [.session(sessionID)]
+                    let savedPath: [SessionRoute] = [.session(sessionID)]
                     if historyPath != savedPath {
                         historyPath = savedPath
                     }
@@ -71,15 +71,22 @@ private extension EnvironmentValues {
         return JournalStore()
     }
 }
-struct HistoryView: View {
-    enum Route: Hashable {
-        case session(UUID)
-        case allSessions
-    }
+enum SessionRoute: Hashable {
+    case session(UUID)
+    case allSessions
 
+    @MainActor @ViewBuilder var destination: some View {
+        switch self {
+        case .session(let id): SessionDetail(sessionID: id)
+        case .allSessions: AllSessionsView()
+        }
+    }
+}
+
+struct HistoryView: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.calendar) private var calendar
-    @Binding var path: [Route]
+    @Binding var path: [SessionRoute]
     let openMe: () -> Void
     @State private var editing: GameSession?
     @State private var savedSessionID: UUID?
@@ -117,12 +124,7 @@ struct HistoryView: View {
             .scrollBounceBehavior(.always)
             .background(Theme.cream)
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .session(let id): SessionDetail(sessionID: id)
-                case .allSessions: AllSessionsView()
-                }
-            }
+            .navigationDestination(for: SessionRoute.self) { $0.destination }
             .safeAreaInset(edge: .bottom) { logGame }
             .sheet(item: $editing, onDismiss: {
                 guard let savedSessionID else { return }
@@ -156,12 +158,12 @@ struct HistoryView: View {
                     rowSeparator
                 }
                 ForEach(sessions) { session in
-                    NavigationLink(value: Route.session(session.id)) { sessionRow(session) }
+                    NavigationLink(value: SessionRoute.session(session.id)) { sessionRow(session) }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("history-session-\(session.id.uuidString)")
                     rowSeparator
                 }
-                NavigationLink(value: Route.allSessions) {
+                NavigationLink(value: SessionRoute.allSessions) {
                     HStack(spacing: 8) {
                         Text(footer)
                             .fixedSize(horizontal: false, vertical: true)
@@ -369,10 +371,11 @@ struct AllSessionsView: View {
                 }
 
                 ForEach(sessions) { session in
-                    NavigationLink(value: HistoryView.Route.session(session.id)) {
+                    NavigationLink(value: SessionRoute.session(session.id)) {
                         SessionCard(session: session)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("all-sessions-session-\(session.id.uuidString)")
                 }
             }
             .padding(.horizontal, 20)
@@ -598,13 +601,11 @@ struct PlayersView: View {
 struct PlayerDetail: View {
     @Environment(JournalStore.self) var store
     var player: Player
-    var onShowPlayers: (() -> Void)? = nil
-    var showsTotalSessionCount = false
     @State private var editing: GameSession?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                StatsCard(player: player, onShowPlayers: onShowPlayers)
+                StatsCard(player: player)
                 Text("Win rates include sessions with a recorded winner. Ties and team wins count as wins for each selected winner.").font(.caption).foregroundStyle(.secondary)
                 if !player.isMe {
                     let shared = store.data.sessions.filter { s in s.entries.contains { $0.playerID == player.id } && s.entries.contains { $0.playerID == store.me.id } }
@@ -615,49 +616,14 @@ struct PlayerDetail: View {
                     Text(myWins + theirWins == 0 ? "No head-to-head results yet" : "Your head-to-head win rate: \(Int((Double(myWins) / Double(myWins + theirWins) * 100).rounded()))%") .font(.subheadline.bold())
                     Text("Shared wins and sessions without a winner are excluded. Team membership is not tracked in v1.").font(.caption).foregroundStyle(.secondary)
                 }
-                SessionHistoryHeading(totalCount: showsTotalSessionCount ? store.data.sessions.count : nil)
+                Text("Session history").font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("session-history-heading")
                 ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { session in
                     NavigationLink(value: session.id) { SessionCard(session: session) }
                         .buttonStyle(.plain)
                 }
             }.padding(20)
         }.background(Theme.cream).navigationTitle(player.name)
-    }
-}
-struct SessionHistoryHeading: View {
-    let totalCount: Int?
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("Session history").font(.title2.bold())
-            if let count = totalCount, let countLabel = SessionHistoryCount.accessibilityLabel(for: count) {
-                let countText: LocalizedStringKey = count == 1 ? "\(count) session" : "\(count) sessions"
-                Text(countText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(Text(verbatim: countLabel))
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier("session-history-heading")
-    }
-}
-struct ProfileView: View {
-    @Environment(JournalStore.self) var store
-    var navigationID: UUID? = nil
-    let onShowPlayers: () -> Void
-    @State private var name = ""
-    @State private var renaming = false
-    @State private var error: String?
-    var body: some View {
-        NavigationStack {
-            PlayerDetail(player: store.me, onShowPlayers: onShowPlayers, showsTotalSessionCount: true)
-                .toolbar { Button("Edit name") { name = store.me.name; renaming = true } }
-                .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
-                .alert("Your name", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Save") { let clean = name.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty { do { try store.renameMe(clean) } catch { self.error = error.localizedDescription } } } }
-                .alert("Couldn’t save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
-        }
-        .id(navigationID)
     }
 }

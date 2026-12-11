@@ -83,10 +83,6 @@ struct ProfileView: View {
 struct ProfileSessionsLink: View {
     let count: Int
 
-    var accessibilityCountLabel: String {
-        count == 1 ? String(localized: "\(count) logged session") : String(localized: "\(count) logged sessions")
-    }
-
     var body: some View {
         let countLabel = Text("\(count) logged").font(.subheadline).foregroundStyle(profileSecondary)
         let shape = RoundedRectangle(cornerRadius: 16)
@@ -122,7 +118,7 @@ struct ProfileSessionsLink: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("See all sessions")
-        .accessibilityValue(Text(verbatim: accessibilityCountLabel))
+        .accessibilityValue(Text(verbatim: SessionHistoryCount.accessibilityLabel(for: count)))
         .accessibilityIdentifier("profile-all-sessions")
     }
 }

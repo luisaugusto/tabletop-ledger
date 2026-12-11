@@ -24,9 +24,9 @@ struct ForestHeader: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .clipped()
             VStack(alignment: .leading, spacing: 4) {
-                Text("Tabletop Ledger").font(.system(size: 32, weight: .bold, design: .serif))
+                Text("Tabletop Ledger").font(.system(size: 32, weight: .bold))
                 Text("Your board-game session log").font(.subheadline)
-            }.foregroundStyle(Theme.ink).padding(.horizontal, 24).padding(.top, 12)
+            }.foregroundStyle(Theme.ink).padding(.horizontal, 20).padding(.top, 12)
         }.background(Theme.cream).opacity(launchHeaderVisible ? 1 : 0).accessibilityElement(children: .combine)
     }
 }

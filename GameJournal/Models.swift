@@ -82,6 +82,30 @@ struct PlayerStats {
         let wins = decided.filter { $0.entries.contains { $0.playerID == playerID && $0.isWinner } }
         return .init(played: played.count, wins: wins.count, decided: decided.count)
     }
+
+    static func companionCount(_ playerID: UUID, sessions: [GameSession]) -> Int {
+        let played = sessions.filter { $0.entries.contains { $0.playerID == playerID } }
+        return Set(played.flatMap { $0.entries.map(\.playerID) }).subtracting([playerID]).count
+    }
+}
+
+struct HistorySummary {
+    let start: Date
+    let today: Date
+    let stats: PlayerStats
+    let companionCount: Int
+
+    init(playerID: UUID, sessions: [GameSession], now: Date, calendar: Calendar) {
+        let today = calendar.startOfDay(for: now)
+        let start = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -29, to: today) ?? today)
+        let tomorrow = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: today) ?? today)
+        let window = sessions.filter { $0.date >= start && $0.date < tomorrow }
+
+        self.start = start
+        self.today = today
+        stats = PlayerStats.calculate(playerID, sessions: window)
+        companionCount = PlayerStats.companionCount(playerID, sessions: window)
+    }
 }
 
 enum SessionHistoryCount {

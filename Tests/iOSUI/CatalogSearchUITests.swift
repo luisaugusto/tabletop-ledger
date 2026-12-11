@@ -57,7 +57,7 @@ final class CatalogSearchUITests: XCTestCase {
         XCTAssertEqual(retitle.value as? String, "Kiteworks Harbor Revised")
         save(in: app, count: 3, returnToHistory: false)
         reopen(app, expecting: "[]")
-        XCTAssertTrue(app.staticTexts["Kiteworks Harbor Revised"].exists)
+        XCTAssertTrue(app.recentSession(titled: "Kiteworks Harbor Revised").waitForExistence(timeout: 8))
     }
 
     func testLatestQueryWinsAfterQueryChangeAndFocusLoss() throws {
@@ -143,7 +143,9 @@ final class CatalogSearchUITests: XCTestCase {
     }
 
     private func editHarbor(in app: XCUIApplication) -> XCUIElement {
-        app.staticTexts["Kiteworks Harbor"].tap()
+        let harbor = app.recentSession(titled: "Kiteworks Harbor")
+        XCTAssertTrue(harbor.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        harbor.tap()
         let actions = app.buttons["session-actions"]
         XCTAssertTrue(actions.wait(for: \.isHittable, toEqual: true, timeout: 8))
         actions.tap()
@@ -180,7 +182,7 @@ final class CatalogSearchUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8))
         if returnToHistory {
             app.returnToHistoryFromSession()
-            XCTAssertTrue(app.staticTexts["\(count) logged"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.buttons["See all \(count) sessions"].waitForExistence(timeout: 8))
         }
     }
 

@@ -1,3 +1,5 @@
+import Contacts
+import ContactsUI
 import CoreTransferable
 import ImageIO
 import XCTest
@@ -255,9 +257,9 @@ final class ApplicationTests: XCTestCase {
         try store.save(GameSession(game: "Synthetic win", entries: [Entry(playerID: store.me.id, isWinner: true),
                        Entry(playerID: alex.id)]), players: [])
         XCTAssertNotEqual(before, try render(NavigationStack { PlayerDetail(player: alex) }.environment(store)))
-        let profile = try render(ProfileView().environment(store))
+        let profile = try render(ProfileView(onShowPlayers: {}).environment(store))
         try store.renameMe("Synthetic renamed player")
-        XCTAssertNotEqual(profile, try render(ProfileView().environment(store)))
+        XCTAssertNotEqual(profile, try render(ProfileView(onShowPlayers: {}).environment(store)))
     }
 
     func testProfileSessionCountUpdatesWhenRecordsAreAddedAndRemoved() throws {
@@ -266,22 +268,23 @@ final class ApplicationTests: XCTestCase {
         let first = GameSession(game: "Synthetic rematch", entries: [Entry(playerID: opponent.id)])
         let second = GameSession(game: first.game, entries: [Entry(playerID: opponent.id)])
 
-        // These records leave the profile's personal stats and rows unchanged.
-        try withHostedWindow(ProfileView().environment(store)) { window in
-            let empty = try snapshot(window)
-            try store.save(first, players: [opponent])
-            let single = try snapshot(window)
-            XCTAssertNotEqual(empty, single, "Saving the first record updates the heading.")
-            try store.save(second, players: [])
-            let multiple = try snapshot(window)
-            XCTAssertNotEqual(single, multiple, "A repeat session updates the heading.")
-            XCTAssertNotEqual(empty, multiple)
-
-            store.data.sessions.removeAll { $0.id == second.id }
-            XCTAssertEqual(single, try snapshot(window), "Removing a record restores the prior count.")
-            store.data.sessions.removeAll { $0.id == first.id }
-            XCTAssertNotEqual(single, try snapshot(window), "Removing the last record updates the heading.")
+        // Neither record includes Me. The heading counts all records, not games or personal plays.
+        func countLabel() -> String? {
+            SessionHistoryHeading(totalCount: store.data.sessions.count).accessibilityCountLabel
         }
+        XCTAssertNil(SessionHistoryHeading(totalCount: nil).accessibilityCountLabel)
+        XCTAssertEqual(countLabel(), "0 logged sessions")
+
+        try store.save(first, players: [opponent])
+        XCTAssertEqual(countLabel(), "1 logged session")
+        try store.save(second, players: [])
+        XCTAssertEqual(countLabel(), "2 logged sessions")
+        XCTAssertEqual(PlayerStats.calculate(store.me.id, sessions: store.data.sessions).played, 0)
+
+        store.data.sessions.removeAll { $0.id == second.id }
+        XCTAssertEqual(countLabel(), "1 logged session")
+        store.data.sessions.removeAll { $0.id == first.id }
+        XCTAssertEqual(countLabel(), "0 logged sessions")
     }
 
     func testArtworkRatingsPhotosAndLaunch() throws {
@@ -307,5 +310,59 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(delivered.count, 2)
         XCTAssertNil(delivered[0])
         XCTAssertTrue(delivered[1] === image)
+    }
+
+    func testContactPickerDeliversOnlyTheSelectedPersonalName() throws {
+        var delivered: [ContactPicker.Outcome] = []
+        let picker = ContactPicker { delivered.append($0) }
+        let coordinator = picker.makeCoordinator()
+        let controller = CNContactPickerViewController()
+        let contact = CNMutableContact()
+        contact.givenName = " \nLark  "
+        contact.organizationName = "Synthetic Organization"
+        contact.phoneNumbers = [CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "555-0101"))]
+        contact.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "lark@example.invalid")]
+
+        coordinator.contactPicker(controller, didSelect: contact)
+        XCTAssertEqual(delivered, [.selectedName("Lark")])
+
+        let url = try scratch().appendingPathComponent("contact-player.json")
+        let store = JournalStore(url: url)
+        guard case .selectedName(let name) = delivered.first else { return XCTFail("Expected a personal name") }
+        let player = Player(name: name)
+        let session = GameSession(game: "Synthetic journal", entries: [Entry(playerID: player.id)])
+        try store.save(session, players: [player])
+
+        let reopened = JournalStore(url: url)
+        XCTAssertEqual(reopened.data.players.last, player)
+        XCTAssertEqual(reopened.data.sessions.first?.entries.first?.playerID, player.id)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let savedRoster = try XCTUnwrap(json["players"] as? [[String: Any]])
+        let record = try XCTUnwrap(savedRoster.last)
+        XCTAssertEqual(Set(record.keys), ["id", "name", "isMe"])
+        XCTAssertEqual(record["name"] as? String, "Lark")
+        XCTAssertEqual(record["id"] as? String, player.id.uuidString)
+    }
+
+    func testContactPickerReportsNamesAbsentFromContactAndCancellation() {
+        var delivered: [ContactPicker.Outcome] = []
+        let coordinator = ContactPicker { delivered.append($0) }.makeCoordinator()
+        let controller = CNContactPickerViewController()
+        let contact = CNMutableContact()
+        contact.givenName = " \n "
+        contact.namePrefix = "Dr."
+        contact.organizationName = "Synthetic Organization"
+        contact.phoneNumbers = [CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "555-0102"))]
+        contact.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "unnamed@example.invalid")]
+
+        coordinator.contactPicker(controller, didSelect: contact)
+        contact.givenName = "unnamed@example.invalid"
+        contact.familyName = "555-0102"
+        coordinator.contactPicker(controller, didSelect: contact)
+        contact.nickname = " Wren "
+        coordinator.contactPicker(controller, didSelect: contact)
+        coordinator.contactPickerDidCancel(controller)
+
+        XCTAssertEqual(delivered, [.missingName, .missingName, .selectedName("Wren"), .cancelled])
     }
 }

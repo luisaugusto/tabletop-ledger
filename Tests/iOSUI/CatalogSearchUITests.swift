@@ -158,9 +158,23 @@ final class CatalogSearchUITests: XCTestCase {
     private func save(in app: XCUIApplication, count: Int, returnsToHistory: Bool = true, withKeyboard: Bool = false) {
         let save = app.buttons["Save session"]
         let editor = app.scrollViews.containing(.textField, identifier: "Game name").firstMatch
-        for _ in 0..<5 where !save.isHittable { editor.swipeUp() }
-        XCTAssertTrue(save.isHittable)
-        if withKeyboard { XCTAssertTrue(app.keyboards.firstMatch.exists) }
+        let keyboard = app.keyboards.firstMatch
+        for _ in 0..<5 where !save.isHittable {
+            let frame = editor.frame
+            // The editor's accessibility frame can extend behind the keyboard.
+            let visibleBottom = keyboard.exists ? min(frame.maxY, keyboard.frame.minY) : frame.maxY
+            let visibleHeight = visibleBottom - frame.minY
+            guard visibleHeight > 0 else {
+                XCTFail("Expected a visible area of the session editor to scroll")
+                return
+            }
+            let top = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+            let start = top.withOffset(CGVector(dx: 0, dy: visibleHeight * 0.85))
+            let end = top.withOffset(CGVector(dx: 0, dy: visibleHeight * 0.15))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        XCTAssertTrue(save.isHittable, "Expected to reach Save session for the \(count)-session journal")
+        if withKeyboard { XCTAssertTrue(keyboard.exists) }
         save.tap()
         if returnsToHistory {
             XCTAssertTrue(app.staticTexts["\(count) logged"].waitForExistence(timeout: 8))

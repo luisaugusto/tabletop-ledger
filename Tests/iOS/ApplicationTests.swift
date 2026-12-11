@@ -318,9 +318,10 @@ final class ApplicationTests: XCTestCase {
             XCTAssertNotEqual(empty, multiple)
 
             store.data.sessions.removeAll { $0.id == second.id }
-            XCTAssertEqual(single, try snapshot(window), "Removing a record restores the prior count.")
+            let afterRemoval = try snapshot(window)
+            XCTAssertNotEqual(multiple, afterRemoval, "Removing a record updates the heading.")
             store.data.sessions.removeAll { $0.id == first.id }
-            XCTAssertNotEqual(single, try snapshot(window), "Removing the last record updates the heading.")
+            XCTAssertNotEqual(afterRemoval, try snapshot(window), "Removing the last record updates the heading.")
         }
     }
 

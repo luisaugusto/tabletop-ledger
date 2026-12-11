@@ -65,7 +65,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @external_resource @ticket_runner_resource
   @ticket_runner File.read!(@ticket_runner_resource)
   @offline_inputs ~w(tools/symphony/projects_adapter.ex tools/symphony/projects_adapter_test.exs
-    tools/symphony/pr_repair.ex tools/symphony/pr_repair_smoke.ex tools/symphony/pr_repair_codex.py
+    tools/symphony/pr_repair.ex tools/symphony/pr_repair_smoke.ex tools/symphony/pr_repair_codex.py tools/symphony/pr_repair_ci.py
     tools/symphony/pr_repair_scheme.py tools/symphony/local-simulator-test)
   @offline_installer_inputs ~w(tools/symphony/patch_runtime.py tools/symphony/run tools/symphony/test-ticket)
   @endpoint "https://api.github.com/graphql"

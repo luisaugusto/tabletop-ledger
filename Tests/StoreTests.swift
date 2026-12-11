@@ -108,6 +108,33 @@ struct StoreTests {
                   "Disk write failures do not commit in-memory changes")
         try check(!FileManager.default.fileExists(atPath: missingParentURL.path), "Failed write creates no journal")
 
+        let scoringURL = root.appendingPathComponent("scoring.json")
+        let category = ScoreCategory(name: "Buildings")
+        let scoring = JournalStore(url: scoringURL)
+        var scored = GameSession(
+            game: "Synthetic score formats",
+            entries: [Entry(playerID: me.id, score: "19", isWinner: true, subtotals: [category.id: "-4"]),
+                      Entry(playerID: friend.id, score: "34", subtotals: [category.id: "0"])],
+            scoreFormat: .breakdown,
+            scoreCategories: [category]
+        )
+        try scoring.save(scored, players: [me, friend])
+        let breakdown = JournalStore(url: scoringURL)
+        try check(breakdown.data.sessions == [scored], "Breakdown format and both sets of scores survive reopening")
+        scored.scoreFormat = .single
+        scored.scoreCategories[0].name = "Structures"
+        try breakdown.save(scored, players: [])
+        let single = JournalStore(url: scoringURL)
+        try check(single.data.sessions == [scored], "Saving Single score preserves the edited breakdown")
+        scored = single.data.sessions[0]
+        scored.scoreFormat = .breakdown
+        try check(scored.finalScore(for: scored.entries[0]) == "-4", "Reopened subtotal is shown after switching back")
+        scored.removeScoreCategory(category.id)
+        try single.save(scored, players: [])
+        let removed = JournalStore(url: scoringURL).data.sessions[0]
+        try check(removed.entries.allSatisfy { $0.subtotals.isEmpty }, "Category removal clears every player's subtotals")
+        try check(removed.entries.map(\.score) == ["19", "34"], "Category removal preserves Single score fields")
+
         let replayURL = root.appendingPathComponent("replay.json")
         let replayStore = JournalStore(url: replayURL)
         var source = session
@@ -149,6 +176,7 @@ struct StoreTests {
         try check(countLabel() == "0 logged sessions", "Removing the last record restores zero")
         print("PASS: Play Again saves separately; profile counts track all records")
 
-        print("PASS: store initialization, lookup, append/edit, player deduplication, photo and catalog ID persistence, title changes, Play Again, legacy records, rename, corrupt-file protection, failed-write rollback")
+        print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, catalog IDs, title changes, Play Again, legacy records, rename, corrupt-file protection, failed-write rollback")
+        print("PASS: both scoring formats and manual winners persist through edits and category removal")
     }
 }

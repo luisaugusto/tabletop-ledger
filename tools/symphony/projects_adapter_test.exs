@@ -365,6 +365,89 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
   @owner %{"__typename" => "User", "databaseId" => 1530227, "login" => "luisaugusto"}
   @codex %{"__typename" => "Bot", "databaseId" => 199175422, "login" => "chatgpt-codex-connector"}
   @claude %{"__typename" => "Bot", "databaseId" => 209825114, "login" => "claude"}
+  test "Ready routes only a unique, verifiable linked Symphony PR" do
+    pr = %{"id" => "PR_37", "number" => 37, "state" => "OPEN", "headRefName" => "symphony/GH-22",
+      "baseRefName" => "main", "headRefOid" => @head, "isCrossRepository" => false, "isDraft" => false,
+      "mergeable" => "MERGEABLE", "closingIssuesReferences" => %{"pageInfo" => %{"hasNextPage" => false},
+      "nodes" => [%{"number" => 22, "repository" => %{"nameWithOwner" => "luisaugusto/tabletop-ledger"}}]}}
+    linked = %{"id" => "PR_37", "state" => "OPEN"}
+    assert :no_pr = PRRepair.classify_ready_pr(ready_index([], []), 22)
+    assert {:ok, %{pr: 37, head: @head, base: @previous}} =
+      PRRepair.classify_ready_pr(ready_index([linked], [pr]), 22)
+    assert {:ok, _} =
+      PRRepair.classify_ready_pr(ready_index([linked], [%{pr | "mergeable" => "CONFLICTING"}]), 22)
+    for bad <- [%{pr | "isCrossRepository" => true}, %{pr | "isDraft" => true},
+                %{pr | "headRefName" => "someone/else"}, %{pr | "baseRefName" => "other"}] do
+      assert {:error, :unconfirmed_existing_pr} = PRRepair.classify_ready_pr(ready_index([linked], [bad]), 22)
+    end
+    assert {:error, :unconfirmed_existing_pr} = PRRepair.classify_ready_pr(ready_index([linked], []), 22)
+    assert {:error, :unconfirmed_existing_pr} = PRRepair.classify_ready_pr(ready_index([], [pr]), 22)
+    assert {:error, :unconfirmed_existing_pr} =
+      PRRepair.classify_ready_pr(ready_index([linked, %{linked | "id" => "PR_38"}], [pr]), 22)
+    assert {:error, :unknown_mergeability} =
+      PRRepair.classify_ready_pr(ready_index([linked], [%{pr | "mergeable" => "UNKNOWN"}]), 22)
+    truncated = put_in(ready_index([], []), ["repository", "pullRequests", "pageInfo", "hasNextPage"], true)
+    assert {:error, :pr_lookup_failed} = PRRepair.classify_ready_pr(truncated, 22)
+    assert {:error, :pr_lookup_failed} = PRRepair.classify_ready_pr(%{}, 22)
+  end
+
+  defp ready_index(links, branches) do
+    %{"repository" => %{"ref" => %{"target" => %{"oid" => @previous}},
+      "issue" => %{"closedByPullRequestsReferences" => %{"nodes" => links, "pageInfo" => %{"hasNextPage" => false}}},
+      "pullRequests" => %{"nodes" => branches, "pageInfo" => %{"hasNextPage" => false}}}}
+  end
+
+  test "Ready protects dirty and divergent workspaces without changing them" do
+    root = Path.join(System.tmp_dir!(), "ready-workspace-#{System.unique_integer([:positive])}")
+    File.mkdir!(root)
+    on_exit(fn -> File.rm_rf!(root) end)
+    workspace = Path.join(root, "GH-22")
+    plan = %{head: @head, branch: "symphony/GH-22"}
+    assert :ok = PRRepair.ready_workspace(workspace, plan, fn _, _ -> flunk("unexpected fetch") end)
+    File.mkdir!(workspace)
+    assert {:error, :unpublished_workspace} = PRRepair.ready_workspace(workspace, plan)
+    assert {_, 0} = System.cmd("git", ["init", "-q"], cd: workspace)
+    File.write!(Path.join(workspace, "work.txt"), "published")
+    assert {_, 0} = System.cmd("git", ["add", "work.txt"], cd: workspace)
+    assert {_, 0} = System.cmd("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com",
+      "commit", "--no-gpg-sign", "-qm", "fixture"], cd: workspace)
+    {sha, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: workspace)
+    sha = String.trim(sha)
+    assert :ok = PRRepair.ready_workspace(workspace, %{plan | head: sha}, fn _, _ -> flunk("unexpected fetch") end)
+    assert :ok = PRRepair.ready_workspace(workspace, plan, fn local, requested -> local == sha and requested == plan end)
+    assert {:error, :unpublished_workspace} = PRRepair.ready_workspace(workspace, plan, fn _, _ -> false end)
+    File.write!(Path.join(workspace, "work.txt"), "local edit")
+    assert {:error, :unpublished_workspace} =
+      PRRepair.ready_workspace(workspace, %{plan | head: sha}, fn _, _ -> flunk("unexpected fetch") end)
+    assert File.read!(Path.join(workspace, "work.txt")) == "local edit"
+    File.ln_s!(workspace, Path.join(root, "alias"))
+    assert {:error, :unpublished_workspace} = PRRepair.ready_workspace(Path.join(root, "alias"), plan)
+  end
+
+  test "explicit Ready retry clears only old stop receipts for that attempt" do
+    state = %{"handled" => ["fixed"], "bot_rounds" => 2, "stopped" => true,
+      "conflict" => true, "pending_handoff" => %{"message" => "old"}}
+    assert PRRepair.ready_retry_state(state) == %{"handled" => ["fixed"], "bot_rounds" => 2}
+  end
+
+  test "an idle Ready retry retires the persisted handoff without resetting history" do
+    history = %{"handled" => ["fixed"], "bot_rounds" => 2}
+    state = Map.merge(history, %{"pending_handoff" => %{"message" => "obsolete"}, "stopped" => true})
+    save = fn updated -> send(self(), {:saved, updated}) end
+
+    assert :idle = PRRepair.finish_idle_ready_retry(:idle, state, fn -> state end, save)
+    assert_received {:saved, ^history}
+
+    changed = Map.put(state, "pending_handoff", %{"message" => "new report"})
+    assert :idle = PRRepair.finish_idle_ready_retry(:idle, state, fn -> changed end, save)
+    refute_received {:saved, _}
+
+    assert :unavailable = PRRepair.finish_idle_ready_retry(:unavailable, state, fn -> state end, save)
+    assert {:ok, %{pr: 37}} ==
+      PRRepair.finish_idle_ready_retry({:ok, %{pr: 37}}, state, fn -> state end, save)
+    refute_received {:saved, _}
+  end
+
   defp node(id, actor, text, commit \\ @head) do
     %{"id" => id, "author" => actor, "body" => text, "commit" => %{"oid" => commit}}
   end
@@ -472,6 +555,40 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     assert length(reported) == 12
     assert PRRepair.unhandled_keys(plan.pending_keys, reported) == [List.last(feedback).key]
     assert PRRepair.feedback(reviews, @previous, []) == []
+  end
+
+  test "repair comments explain failed CI without inventing a product choice" do
+    name = "Tests and 70% app coverage"
+    nodes = [
+      %{"name" => name, "conclusion" => "SUCCESS", "startedAt" => "2026-12-10T19:00:00Z"},
+      %{"name" => name, "conclusion" => "FAILURE", "startedAt" => "2026-12-10T20:00:00Z"},
+      %{"name" => "@unknown", "conclusion" => "FAILURE"},
+      %{"name" => "Analyze (swift)", "conclusion" => "CANCELLED"}
+    ]
+    detail = %{"commits" => %{"nodes" => [%{"commit" => %{"oid" => @head,
+      "statusCheckRollup" => %{"contexts" => %{"nodes" => nodes}}}}]}}
+    assert PRRepair.failed_checks(detail, @previous) == []
+    assert PRRepair.failed_checks(detail, @head) == [name]
+    assert PRRepair.failed_checks(put_in(detail, ["commits", "nodes"],
+       [%{"commit" => %{"oid" => @head, "statusCheckRollup" => nil}}]), @head) == []
+    assert {"Human Input Required", message} = PRRepair.handoff_message(:input, %{pr: 57, failed_checks: [name]})
+    assert message =~ name
+    assert message =~ "/pull/57/checks"
+    assert message =~ "failing test name and assertion"
+    refute message =~ "@unknown"
+  end
+
+  test "local compile handoff carries a context line but no raw Mac log" do
+    output = "/Users/private diagnostic secret\n" <>
+      "TABLETOP_REPAIR_DIAGNOSTIC /Users/private.swift:20 swift-compiler-error\n" <>
+      "TABLETOP_REPAIR_DIAGNOSTIC Tests/iOS/ApplicationTests.swift:323 inaccessible-setter"
+    diagnostic = PRRepair.compile_diagnostic(output)
+    assert {"Blocked", message} =
+      PRRepair.handoff_message({:xcode_failed, diagnostic}, %{pr: 37, failed_checks: []})
+    assert message =~ "Tests/iOS/ApplicationTests.swift:323"
+    assert message =~ "inaccessible setter"
+    refute message =~ "secret"
+    refute message =~ "/Users/"
   end
 
   test "a failed board mutation preserves its queued handoff for a later retry" do

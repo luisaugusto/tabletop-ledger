@@ -77,3 +77,15 @@ assert(GameSession.recentTitles(in: history, matching: "hillstar") == ["Hillstar
 assert(GameSession.recentTitles(in: history, matching: "unplayed game").isEmpty)
 assert(GameSession.recentTitles(in: [], matching: "").isEmpty)
 print("PASS: recent title substring and empty-query matching, original spelling, stable date order, deduplication, limit, empty and unmatched history")
+
+let firstPlay = GameSession(game: "North Star", date: older, entries: [Entry(playerID: me.id)])
+let repeatPlay = GameSession(game: "  north  STAR\t", date: tied, entries: [Entry(playerID: friend.id)])
+let sameDatePlay = GameSession(game: "North Star", date: tied, entries: [Entry(playerID: me.id)])
+let differentGame = GameSession(game: "North Star Duel", date: newest)
+let browserJournal = JournalData(players: [me, friend], sessions: [firstPlay, repeatPlay, differentGame, sameDatePlay])
+
+assert(browserJournal.sessionsNewestFirst() == [differentGame, repeatPlay, sameDatePlay, firstPlay])
+assert(browserJournal.sessionsNewestFirst(matching: .gameTitle("North Star")) == [repeatPlay, sameDatePlay, firstPlay])
+assert(browserJournal.sessionsNewestFirst(matching: .gameTitle("Unplayed game")).isEmpty)
+assert(JournalData().sessionsNewestFirst().isEmpty)
+print("PASS: all sessions by play date, same-date order, repeat plays, normalized game filter, and empty results")

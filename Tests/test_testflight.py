@@ -173,7 +173,8 @@ def write_archive_info(scratch, intent, **declaration):
     app = scratch / "GameJournal.xcarchive/Products/Applications/GameJournal.app/Info.plist"
     app.parent.mkdir(parents=True)
     app.write_bytes(plistlib.dumps({"CFBundleIdentifier": APP, "CFBundleVersion": intent["build"],
-                                   "CFBundleShortVersionString": intent["version"], **declaration}))
+                                   "CFBundleShortVersionString": intent["version"],
+                                   "CFBundleExecutable": SCHEME, **declaration}))
 
 
 def intent_zip(intent):
@@ -363,6 +364,7 @@ class ReleaseCandidateTests(unittest.TestCase):
 class DeliveryTests(unittest.TestCase):
     archive_env = {"APPLE_TEAM_ID": "TEAM", "TESTFLIGHT_PROFILE_UUID": "PROFILE",
                    "ASC_KEY_ID": "KEY", "ASC_ISSUER_ID": "ISSUER"}
+    archive_build_version = "    platform IOS\n       minos 17.0\n         sdk 27.0"
 
     def test_intent_is_read_only_from_a_trusted_main_run(self):
         source = {"head_branch": "main", "head_repository_id": 42, "repository_id": 42}
@@ -383,9 +385,11 @@ class DeliveryTests(unittest.TestCase):
             scratch = Path(directory)
             write_archive_info(scratch, intent, ITSAppUsesNonExemptEncryption=False)
             with patch.object(testflight.os, "environ", self.archive_env), \
-                 patch.object(testflight, "command", return_value=intent["sha"]), \
+                 patch.object(testflight, "command", side_effect=[intent["sha"], self.archive_build_version]) as command, \
                  patch.object(testflight.subprocess, "run") as run:
                 testflight.archive_and_upload(intent, scratch / "synthetic-key.p8", scratch)
+            executable = scratch / "GameJournal.xcarchive/Products/Applications/GameJournal.app" / SCHEME
+            command.assert_called_with("xcrun", "vtool", "-show-build", str(executable))
             options = plistlib.loads((scratch / "ExportOptions.plist").read_bytes())
             self.assertEqual((options["method"], options["destination"]), ("app-store-connect", "upload"))
             self.assertFalse(options["manageAppVersionAndBuildNumber"])
@@ -411,6 +415,23 @@ class DeliveryTests(unittest.TestCase):
                 self.assertIn("archive", run.call_args.args[0])
                 self.assertFalse((scratch / "ExportOptions.plist").exists())
 
+    def test_archive_requires_device_ios_sdk_27_before_upload(self):
+        intent = dict(current("a"), build="5")
+        for build_version in (self.archive_build_version.replace("27.0", "26.5"),
+                              self.archive_build_version.replace("IOS", "IOSSIMULATOR"),
+                              self.archive_build_version.replace("27.0", "unknown"), ""):
+            with self.subTest(build_version=build_version), scratch_directory() as directory:
+                scratch = Path(directory)
+                write_archive_info(scratch, intent, ITSAppUsesNonExemptEncryption=False)
+                with patch.object(testflight.os, "environ", self.archive_env), \
+                     patch.object(testflight, "command", side_effect=[intent["sha"], build_version]), \
+                     patch.object(testflight.subprocess, "run") as run:
+                    with self.assertRaisesRegex(ValueError, "iOS 27 SDK or later"):
+                        testflight.archive_and_upload(intent, scratch / "synthetic-key.p8", scratch)
+                run.assert_called_once()
+                self.assertIn("archive", run.call_args.args[0])
+                self.assertFalse((scratch / "ExportOptions.plist").exists())
+
     def test_invalid_archive_signature_stops_before_upload(self):
         intent = dict(current("a"), build="5")
         with scratch_directory() as directory:
@@ -418,7 +439,7 @@ class DeliveryTests(unittest.TestCase):
             write_archive_info(scratch, intent, ITSAppUsesNonExemptEncryption=False)
             failure = testflight.subprocess.CalledProcessError(1, ["codesign"])
             with patch.object(testflight.os, "environ", self.archive_env), \
-                 patch.object(testflight, "command", return_value=intent["sha"]), \
+                 patch.object(testflight, "command", side_effect=[intent["sha"], self.archive_build_version]), \
                  patch.object(testflight.subprocess, "run", side_effect=[None, failure]) as run:
                 with self.assertRaisesRegex(ValueError, "signature failed validation. Verify production signing"):
                     testflight.archive_and_upload(intent, scratch / "synthetic-key.p8", scratch)

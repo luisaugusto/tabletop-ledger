@@ -538,6 +538,7 @@ struct SessionDetail: View {
                         VStack(alignment: .leading, spacing: 14) {
                             Text("Players & scores").font(.headline)
                             ForEach(session.entries) { entry in
+                                let finalScore = session.finalScore(for: entry)
                                 HStack(spacing: 12) {
                                     Image(systemName: entry.isWinner ? "trophy.fill" : "person.crop.circle")
                                         .foregroundStyle(entry.isWinner ? Theme.gold : Theme.forest.opacity(0.6))
@@ -547,9 +548,9 @@ struct SessionDetail: View {
                                         if entry.isWinner { Text("Winner").font(.caption).foregroundStyle(Theme.gold) }
                                     }
                                     Spacer()
-                                    Text(entry.score.isEmpty ? "No score" : entry.score)
-                                        .font(entry.score.isEmpty ? .caption : .title3.weight(.semibold))
-                                        .foregroundStyle(entry.score.isEmpty ? .secondary : Theme.ink)
+                                    Text(finalScore ?? String(localized: "No score"))
+                                        .font(finalScore == nil ? .caption : .title3.weight(.semibold))
+                                        .foregroundStyle(finalScore == nil ? .secondary : Theme.ink)
                                 }
                                 if entry.id != session.entries.last?.id { Divider() }
                             }

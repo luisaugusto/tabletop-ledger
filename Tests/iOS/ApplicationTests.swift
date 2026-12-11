@@ -233,6 +233,20 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(unreadablePreview.output).item.data, plain.item.data)
     }
 
+    func testRecapShowsBreakdownTotalsAndBlankScores() throws {
+        let (store, _, session) = try fixture()
+        let buildings = ScoreCategory(name: "Buildings")
+        let penalties = ScoreCategory(name: "Penalties")
+        var breakdown = session
+        breakdown.scoreFormat = .breakdown
+        breakdown.scoreCategories = [buildings, penalties]
+        breakdown.entries[0].subtotals = [buildings.id: "36", penalties.id: "-4"]
+
+        let recap = SessionRecap(session: breakdown, store: store)
+        XCTAssertEqual(recap.rows.map(\.score), [Decimal(32).formatted(), nil, nil])
+        XCTAssertEqual(recap.rows.map(\.isWinner), [true, true, false])
+    }
+
     func testPlayerProfileAndHeadToHeadReflectOutcomes() throws {
         let (store, alex, _) = try fixture()
         let before = try render(NavigationStack { PlayerDetail(player: alex) }.environment(store))

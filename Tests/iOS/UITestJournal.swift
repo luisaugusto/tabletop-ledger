@@ -9,6 +9,16 @@ enum UITestJournal {
         let journal = environment["TABLETOP_LEDGER_TEST_JOURNAL"]
 
         #if targetEnvironment(simulator)
+        if journal == "temporary",
+           let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)) {
+            let url = URL.temporaryDirectory.appending(path: "ledger-ui-test-\(id.uuidString).json")
+            if let seed = environment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"],
+               !FileManager.default.fileExists(atPath: url.path) {
+                try? Data(seed.utf8).write(to: url, options: .atomic)
+            }
+            return JournalStore(url: url)
+        }
+
         if let journal, let fixtureID = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] {
             guard let id = UUID(uuidString: fixtureID),
                   let bytes = Data(base64Encoded: journal) else {
@@ -21,6 +31,11 @@ enum UITestJournal {
 
         if let run = environment["LEDGER_UI_TEST_RUN"].flatMap(UUID.init(uuidString:)) {
             let url = URL.temporaryDirectory.appending(path: "ledger-ui-\(run.uuidString).json")
+            return JournalStore(url: url)
+        }
+
+        if journal == nil, environment["XCTestConfigurationFilePath"] != nil {
+            let url = URL.temporaryDirectory.appending(path: "ledger-hosted-\(UUID()).json")
             return JournalStore(url: url)
         }
         #endif

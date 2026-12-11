@@ -295,9 +295,9 @@ final class ApplicationTests: XCTestCase {
         try store.save(GameSession(game: "Synthetic win", entries: [Entry(playerID: store.me.id, isWinner: true),
                        Entry(playerID: alex.id)]), players: [])
         XCTAssertNotEqual(before, try render(NavigationStack { PlayerDetail(player: alex) }.environment(store)))
-        let profile = try render(ProfileView().environment(store))
+        let profile = try render(ProfileView(onShowPlayers: {}).environment(store))
         try store.renameMe("Synthetic renamed player")
-        XCTAssertNotEqual(profile, try render(ProfileView().environment(store)))
+        XCTAssertNotEqual(profile, try render(ProfileView(onShowPlayers: {}).environment(store)))
     }
 
     func testProfileSessionCountUpdatesWhenRecordsAreAddedAndRemoved() throws {
@@ -313,7 +313,7 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNil(SessionHistoryHeading(totalCount: nil).accessibilityCountLabel)
         XCTAssertEqual(countLabel(), "0 logged sessions")
 
-        try withHostedWindow(ProfileView().environment(store)) { window in
+        try withHostedWindow(ProfileView(onShowPlayers: {}).environment(store)) { window in
             let empty = try snapshot(window)
             try store.save(first, players: [opponent])
             XCTAssertEqual(countLabel(), "1 logged session")

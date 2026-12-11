@@ -24,7 +24,7 @@ struct SessionEditor: View {
     @State private var importing = false
     @State private var discard = false
     var creationSource: SessionCreationSource = .manual
-    var onSave: () -> Void = {}
+    var onSave: (UUID) -> Void = { _ in }
 
     var body: some View {
             ScrollView {
@@ -67,7 +67,9 @@ struct SessionEditor: View {
                     section("Notes · optional") { TextField("The highlights, the rivalries, the rematch…", text: $session.notes, axis: .vertical).lineLimit(4...8).padding(13).background(fieldBackground) }
                     Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }.disabled(session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.entries.isEmpty || importing)
                 }.padding(22)
-            }.background(Theme.cream).foregroundStyle(Theme.ink).navigationTitle(store.data.sessions.contains { $0.id == session.id } ? "Edit session" : "Log a game").navigationBarTitleDisplayMode(.inline)
+            }
+                .accessibilityIdentifier("session-editor-scroll")
+                .background(Theme.cream).foregroundStyle(Theme.ink).navigationTitle(store.data.sessions.contains { $0.id == session.id } ? "Edit session" : "Log a game").navigationBarTitleDisplayMode(.inline)
                 .navigationBarBackButtonHidden(true)
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { discard = true } } }
@@ -291,7 +293,7 @@ struct SessionEditor: View {
         do {
             let sessionPlayers = players.filter { player in session.entries.contains { $0.playerID == player.id } }
             try store.save(session, players: sessionPlayers, creationSource: creationSource)
-            onSave()
+            onSave(session.id)
             dismiss()
         } catch {
             self.error = "Your session was not saved. \(error.localizedDescription)"

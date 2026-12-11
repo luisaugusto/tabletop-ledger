@@ -11,11 +11,16 @@ private extension EnvironmentValues {
     }
 }
 
+enum HistoryDestination: Hashable {
+    case allSessions
+    case session(UUID)
+}
+
 @main struct GameJournalApp: App {
     private enum Tab: Hashable { case history, players, profile }
 
     @State private var selectedTab: Tab = .history
-    @State private var historyPath: [UUID] = []
+    @State private var historyPath: [HistoryDestination] = []
     @State private var store = makeStore()
 
     @MainActor private static func makeStore() -> JournalStore {
@@ -60,7 +65,7 @@ private extension EnvironmentValues {
 }
 struct HistoryView: View {
     @Environment(JournalStore.self) var store
-    @Binding var path: [UUID]
+    @Binding var path: [HistoryDestination]
     @State private var editing: GameSession?
     var body: some View {
         NavigationStack(path: $path) {
@@ -75,7 +80,21 @@ struct HistoryView: View {
                     }.frame(height: 165)
                     VStack(spacing: 20) {
                     StatsCard(player: store.me).padding(.horizontal, 20)
-                    HStack { Text("Recent sessions").font(.title2.bold()); Spacer(); Text("\(store.data.sessions.count) logged").font(.caption).foregroundStyle(.secondary) }.padding(.horizontal, 22)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Recent sessions").font(.title2.bold())
+                            Text("\(store.data.sessions.count) logged").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        NavigationLink(value: HistoryDestination.allSessions) {
+                            Text("All Sessions")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.forest)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("open-all-sessions")
+                    }.padding(.horizontal, 22)
                     if store.data.sessions.isEmpty {
                         VStack(spacing: 12) {
                             Image(systemName: "dice").font(.system(size: 44)).foregroundStyle(Theme.forest)
@@ -84,7 +103,7 @@ struct HistoryView: View {
                         }.padding(28)
                     }
                     ForEach(store.data.sessions.sorted { $0.date > $1.date }) { session in
-                        NavigationLink(value: session.id) { SessionCard(session: session) }
+                        NavigationLink(value: HistoryDestination.session(session.id)) { SessionCard(session: session) }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("history-session-\(session.id.uuidString)")
                             .padding(.horizontal, 20)
@@ -95,60 +114,15 @@ struct HistoryView: View {
                     .padding(.top, -26)
                 }
             }.coordinateSpace(name: "journalScroll").scrollBounceBehavior(.always).background(Theme.cream).toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
+                .navigationDestination(for: HistoryDestination.self) { destination in
+                    switch destination {
+                    case .allSessions: AllSessionsView()
+                    case .session(let id): SessionDetail(sessionID: id)
+                    }
+                }
                 .safeAreaInset(edge: .bottom) { Button { editing = GameSession(entries: [Entry(playerID: store.me.id)]) } label: { Label("Log game", systemImage: "plus").font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity).frame(minHeight: 44).background(Theme.rust, in: RoundedRectangle(cornerRadius: 14)) }.padding(.horizontal, 20).padding(.vertical, 6).background(Theme.cream.opacity(0.96)) }
                 .sheet(item: $editing) { draft in NavigationStack { SessionEditor(session: draft, players: store.data.players) } }
         }
-    }
-}
-struct AllSessionsView: View {
-    @Environment(JournalStore.self) private var store
-    private let initialFilter: SessionFilter?
-
-    init(initialFilter: SessionFilter? = nil) {
-        self.initialFilter = initialFilter
-    }
-
-    var body: some View {
-        let journal = store.data
-        let count = journal.sessions.count
-        let countText: LocalizedStringKey = count == 1 ? "\(count) logged session" : "\(count) logged sessions"
-        let sessions = journal.sessionsNewestFirst(matching: initialFilter)
-
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(countText)
-                        .foregroundStyle(.secondary)
-                    if case .gameTitle(let title)? = initialFilter {
-                        Text("Showing \(title)")
-                            .foregroundStyle(Theme.forest)
-                    }
-                }
-                .font(.subheadline)
-
-                if sessions.isEmpty {
-                    ContentUnavailableView(count == 0 ? "No sessions yet" : "No matching sessions", systemImage: "dice")
-                        .frame(maxWidth: .infinity)
-                }
-
-                ForEach(sessions) { session in
-                    NavigationLink {
-                        SessionDetail(sessionID: session.id)
-                    } label: {
-                        SessionCard(session: session)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 20)
-        }
-        .background(Theme.cream)
-        .navigationTitle("All Sessions")
-        .navigationBarTitleDisplayMode(.large)
-        .toolbar(.visible, for: .navigationBar)
     }
 }
 struct StatsCard: View {
@@ -173,13 +147,16 @@ struct StatsCard: View {
 }
 struct SessionCard: View {
     @Environment(JournalStore.self) var store
+    @Environment(\.calendar) private var calendar
+    @Environment(\.timeZone) private var timeZone
     var session: GameSession
     var body: some View {
         HStack(spacing: 13) {
             PhotoTile(data: session.photo).frame(width: 82, height: 100).clipShape(RoundedRectangle(cornerRadius: 14))
             VStack(alignment: .leading, spacing: 6) {
                 Text(session.game).font(.headline).foregroundStyle(Theme.forest)
-                Text(session.date, format: .dateTime.month(.abbreviated).day().year()).font(.caption).foregroundStyle(.secondary)
+                Text(session.date, format: Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: timeZone))
+                    .font(.caption).foregroundStyle(.secondary)
                 Label("\(session.entries.count) players", systemImage: "person.2").font(.caption)
                 if session.rating > 0 { Stars(rating: session.rating).font(.caption) }
                 let winners = session.entries.filter(\.isWinner)

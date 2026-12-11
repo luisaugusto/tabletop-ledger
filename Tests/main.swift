@@ -56,3 +56,45 @@ assert(browserJournal.sessionsNewestFirst(matching: .gameTitle("North Star")) ==
 assert(browserJournal.sessionsNewestFirst(matching: .gameTitle("Unplayed game")).isEmpty)
 assert(JournalData().sessionsNewestFirst().isEmpty)
 print("PASS: all sessions by play date, same-date order, repeat plays, normalized game filter, and empty results")
+
+var playCalendar = Calendar(identifier: .gregorian)
+playCalendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+func playDate(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+    playCalendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour, minute: minute))!
+}
+
+let friendWithSameName = Player(name: friend.name)
+let myWin = Entry(playerID: me.id, isWinner: true)
+let friendWin = Entry(playerID: friend.id, isWinner: true)
+let sharedOnFrom = GameSession(game: " pine\t CIRCUIT ", date: playDate(7, 0), entries: [myWin, friendWin])
+let winOnThrough = GameSession(game: "Pine Circuit", date: playDate(8, 23, 59), entries: [myWin, Entry(playerID: friend.id)])
+let winBefore = GameSession(game: "Pine Circuit", date: playDate(6, 23, 59), entries: [myWin, friendWin])
+let winAfter = GameSession(game: "Pine Circuit", date: playDate(9, 0), entries: [myWin, friendWin])
+let otherTitle = GameSession(game: "Pine Circuit Duel", date: playDate(8, 16), entries: [myWin, friendWin])
+let otherPlayer = GameSession(game: "Pine Circuit", date: playDate(8, 14), entries: [myWin, Entry(playerID: friendWithSameName.id)])
+let noWinner = GameSession(game: "Pine Circuit", date: playDate(8, 12), entries: [Entry(playerID: me.id), Entry(playerID: friend.id)])
+let lost = GameSession(game: "Pine Circuit", date: playDate(8, 10), entries: [Entry(playerID: me.id), friendWin])
+let absent = GameSession(game: "Pine Circuit", date: playDate(8, 8), entries: [friendWin])
+let filterJournal = JournalData(players: [friend, friendWithSameName, me], sessions: [
+    winBefore, sharedOnFrom, winOnThrough, winAfter, otherTitle, otherPlayer, noWinner, lost, absent
+])
+
+assert(filterJournal.sessionGameTitles == ["Pine Circuit", "Pine Circuit Duel"])
+let allFilters = SessionFilters(gameTitle: "PINE  circuit", outcome: .wins, playerID: friend.id,
+                                playDates: playDate(7, 12)...playDate(8, 12))
+assert(allFilters.count == 4)
+assert(allFilters.sessions(in: filterJournal, calendar: playCalendar) == [winOnThrough, sharedOnFrom])
+
+var filtered = allFilters
+filtered.outcome = .losses
+assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [lost])
+filtered.outcome = nil
+assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [winOnThrough, noWinner, lost, absent, sharedOnFrom])
+filtered.playDates = playDate(8, 12)...playDate(8, 12)
+assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [winOnThrough, noWinner, lost, absent])
+
+let noMarkedCurrentPlayer = JournalData(players: [friend], sessions: [absent])
+assert(SessionFilters(outcome: .wins).sessions(in: noMarkedCurrentPlayer, calendar: playCalendar).isEmpty)
+assert(SessionFilters(outcome: .losses).sessions(in: noMarkedCurrentPlayer, calendar: playCalendar).isEmpty)
+assert(SessionFilters().sessions(in: noMarkedCurrentPlayer, calendar: playCalendar) == [absent])
+print("PASS: combined filters, normalized choices, player identity, shared wins, losses, undecided and absent outcomes, and inclusive local dates across daylight saving")

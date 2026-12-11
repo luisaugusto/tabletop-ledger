@@ -495,6 +495,8 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     on_exit(fn -> File.rm_rf!(root) end)
     File.ln_s!("app.swift", Path.join(root, "GameJournal/link.swift"))
     assert PRRepair.safe_path?("GameJournal/app.swift", root)
+    assert PRRepair.safe_path?("Tests/FoundationSources.json", root)
+    refute PRRepair.safe_path?("scripts/ci/foundation-tests.sh", root)
     assert PRRepair.safe_path?("GameJournal.xcodeproj/project.pbxproj", root)
     assert PRRepair.safe_path?("GameJournal.xcodeproj/xcshareddata/xcschemes/GameJournal.xcscheme", root)
     refute PRRepair.safe_path?("GameJournal.xcodeproj/xcshareddata/xcschemes/Other.xcscheme", root)
@@ -502,6 +504,45 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
                  "GameJournal/.git/config", "GameJournal/../main.swift", "GameJournal.xcodeproj/evil.swift"] do
       refute PRRepair.safe_path?(file, root)
     end
+  end
+
+  test "manifest merge conflicts reach the worker but runner script conflicts name the guarded file" do
+    root = Path.join(System.tmp_dir!(), "repair-manifest-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf!(root) end)
+    git = fn args ->
+      assert {out, 0} = System.cmd("/usr/bin/git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid" | args], cd: root)
+      String.trim(out)
+    end
+    git.(["init", "-qb", "main"])
+    manifest = "Tests/FoundationSources.json"
+    script = "scripts/ci/foundation-tests.sh"
+    commit = fn paths, content ->
+      for path <- paths do
+        file = Path.join(root, path)
+        File.mkdir_p!(Path.dirname(file))
+        File.write!(file, content <> "\n")
+      end
+      git.(["add", "."])
+      git.(["commit", "--no-gpg-sign", "-qm", "fixture"])
+      git.(["rev-parse", "HEAD"])
+    end
+    common = commit.([manifest, script], "original")
+    base = commit.([manifest, script], "main")
+    git.(["checkout", "-qb", "feature", common])
+    head = commit.([manifest], "feature")
+    plan = %{base: base, head: head, conflict: true, pr: 40, failed_checks: []}
+    assert :ok = PRRepair.prepare_merge(root, plan)
+    assert git.(["diff", "--name-only", "--diff-filter=U"]) == manifest
+    git.(["merge", "--abort"])
+    commit.([script], "feature script")
+    assert {:error, {:protected_conflict, [^script]}} = PRRepair.prepare_merge(root, plan)
+    assert {"Human Input Required", message} =
+      PRRepair.handoff_message({:protected_conflict, [script, "../private", "fake\"\n@someone"]}, plan)
+    assert message =~ "`scripts/ci/foundation-tests.sh`"
+    assert message =~ "2 more omitted"
+    refute message =~ "@someone"
+    assert message =~ "A comment alone cannot override"
   end
 
   test "a real local conflict keeps both published histories and refuses unapproved edits" do

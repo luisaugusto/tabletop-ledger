@@ -16,25 +16,30 @@ private extension EnvironmentValues {
 
     @State private var store = GameJournalApp.makeStore()
     @State private var selectedTab: Tab = .history
-    @State private var historyPath: [UUID] = []
+    @State private var historyPath: [HistoryView.Route] = []
+    @State private var profileNavigationID: UUID?
 
     var body: some Scene {
         WindowGroup {
             LaunchExperience {
                 TabView(selection: $selectedTab) {
-                    HistoryView(path: $historyPath)
-                        .tabItem { Label("History", systemImage: "calendar") }
-                        .tag(Tab.history)
+                    HistoryView(path: $historyPath) {
+                        profileNavigationID = UUID()
+                        selectedTab = .profile
+                    }
+                    .tabItem { Label("History", systemImage: "calendar") }
+                    .tag(Tab.history)
                     PlayersView()
                         .tabItem { Label("Players", systemImage: "person.2") }
                         .tag(Tab.players)
-                    ProfileView { selectedTab = .players }
+                    ProfileView(navigationID: profileNavigationID) { selectedTab = .players }
                         .tabItem { Label("Me", systemImage: "person.crop.circle") }
                         .tag(Tab.profile)
                 }
                 .environment(\.openSavedSession) { sessionID in
-                    if historyPath != [sessionID] {
-                        historyPath = [sessionID]
+                    let savedPath: [HistoryView.Route] = [.session(sessionID)]
+                    if historyPath != savedPath {
+                        historyPath = savedPath
                     }
                     selectedTab = .history
                 }
@@ -43,7 +48,7 @@ private extension EnvironmentValues {
         }
     }
 
-    private static func makeStore() -> JournalStore {
+    @MainActor private static func makeStore() -> JournalStore {
         #if DEBUG
         if let fixture = UITestJournal.open() { return fixture }
         #endif
@@ -51,10 +56,18 @@ private extension EnvironmentValues {
     }
 }
 struct HistoryView: View {
-    @Environment(JournalStore.self) var store
-    @Binding var path: [UUID]
+    enum Route: Hashable {
+        case session(UUID)
+        case allSessions
+    }
+
+    @Environment(JournalStore.self) private var store
+    @Environment(\.calendar) private var calendar
+    @Binding var path: [Route]
+    let openMe: () -> Void
     @State private var editing: GameSession?
     @State private var savedSessionID: UUID?
+
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
@@ -65,43 +78,249 @@ struct HistoryView: View {
                         ForestHeader(stretch: stretch)
                             .frame(height: 165 + stretch)
                             .offset(y: offset > 0 ? -offset : -offset * 0.28)
-                    }.frame(height: 165)
-                    VStack(spacing: 20) {
-                    StatsCard(player: store.me).padding(.horizontal, 20)
-                    HStack { Text("Recent sessions").font(.title2.bold()); Spacer(); Text("\(store.data.sessions.count) logged").font(.caption).foregroundStyle(.secondary) }.padding(.horizontal, 22)
-                    if store.data.sessions.isEmpty {
-                        VStack(spacing: 12) {
-                            Image(systemName: "dice").font(.system(size: 44)).foregroundStyle(Theme.forest)
-                            Text("Your next game night starts here").font(.headline)
-                            Text("Keep the scores, the stories, and the people who made it memorable.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        }.padding(28)
                     }
-                    ForEach(store.data.sessions.sorted { $0.date > $1.date }) { session in
-                        NavigationLink(value: session.id) { SessionCard(session: session) }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("history-session-\(session.id.uuidString)")
-                            .padding(.horizontal, 20)
+                    .frame(height: 165)
+
+                    VStack(alignment: .leading, spacing: 18) {
+                        TimelineView(.everyMinute) { context in
+                            let summary = HistorySummary(playerID: store.me.id, sessions: store.data.sessions,
+                                                         now: context.date, calendar: calendar)
+                            HistorySummaryCard(summary: summary, openMe: openMe)
+                        }
+                        recentSessions
                     }
-                }.padding(.top, 14).padding(.bottom, 20)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
                     .background(Theme.cream, in: Theme.sheetShape)
                     .padding(.top, -26)
                 }
-            }.coordinateSpace(name: "journalScroll").scrollBounceBehavior(.always).background(Theme.cream).toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
-                .safeAreaInset(edge: .bottom) { Button { editing = GameSession(entries: [Entry(playerID: store.me.id)]) } label: { Label("Log game", systemImage: "plus").font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity).frame(minHeight: 44).background(Theme.rust, in: RoundedRectangle(cornerRadius: 14)) }.padding(.horizontal, 20).padding(.vertical, 6).background(Theme.cream.opacity(0.96)) }
-                .sheet(item: $editing, onDismiss: {
-                    guard let savedSessionID else { return }
-                    self.savedSessionID = nil
-                    path = [savedSessionID]
-                }) { draft in
-                    NavigationStack {
-                        SessionEditor(session: draft, players: store.data.players) { savedSessionID = $0 }
-                    }
+            }
+            .coordinateSpace(name: "journalScroll")
+            .scrollBounceBehavior(.always)
+            .background(Theme.cream)
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .session(let id): SessionDetail(sessionID: id)
+                case .allSessions: AllSessionsView()
                 }
+            }
+            .safeAreaInset(edge: .bottom) { logGame }
+            .sheet(item: $editing, onDismiss: {
+                guard let savedSessionID else { return }
+                self.savedSessionID = nil
+                path = [.session(savedSessionID)]
+            }) { draft in
+                NavigationStack {
+                    SessionEditor(session: draft, players: store.data.players) { savedSessionID = $0 }
+                }
+            }
         }
     }
+
+    private var recentSessions: some View {
+        let sessions = store.data.sessionsNewestFirst().prefix(3)
+        let count = store.data.sessions.count
+        let footer: LocalizedStringKey = count == 1 ? "See all \(count) session" : "See all \(count) sessions"
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Recent sessions")
+                .font(.title2.bold())
+                .foregroundStyle(Theme.forest)
+                .accessibilityAddTraits(.isHeader)
+
+            VStack(spacing: 0) {
+                if sessions.isEmpty {
+                    Text("No sessions yet")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                    rowSeparator
+                }
+                ForEach(sessions) { session in
+                    NavigationLink(value: Route.session(session.id)) { sessionRow(session) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("history-session-\(session.id.uuidString)")
+                    rowSeparator
+                }
+                NavigationLink(value: Route.allSessions) {
+                    HStack(spacing: 8) {
+                        Text(footer)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        recentChevron
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.forest)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .background(.white.opacity(0.58), in: RoundedRectangle(cornerRadius: 18))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18)
+                    .strokeBorder(Theme.ink.opacity(0.08))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func sessionRow(_ session: GameSession) -> some View {
+        let count = session.entries.count
+        let players: LocalizedStringKey = count == 1 ? "\(count) player" : "\(count) players"
+        let date = session.date
+
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(session.game).font(.headline).foregroundStyle(Theme.forest)
+                Text("\(date, format: .dateTime.month(.abbreviated).day()) · \(Text(players))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            recentChevron
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .frame(minHeight: 61)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("\(session.game), \(date, format: .dateTime.month(.wide).day().year()), \(Text(players))"))
+    }
+
+    private var rowSeparator: some View {
+        Rectangle().fill(Theme.ink.opacity(0.09))
+            .frame(height: 1)
+            .padding(.horizontal, 16)
+            .accessibilityHidden(true)
+    }
+
+    private var recentChevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.forest.opacity(0.67))
+            .accessibilityHidden(true)
+    }
+
+    private var logGame: some View {
+        Button {
+            editing = GameSession(entries: [Entry(playerID: store.me.id)])
+        } label: {
+            Label("Log game", systemImage: "plus")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 44)
+                .background(Theme.rust, in: RoundedRectangle(cornerRadius: 14))
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 6)
+        .background(Theme.cream.opacity(0.96))
+    }
 }
+
+private struct HistorySummaryCard: View {
+    @Environment(\.calendar) private var calendar
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let summary: HistorySummary
+    let openMe: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            heading
+            metrics
+        }
+        .padding(20)
+        .foregroundStyle(Theme.cream)
+        .background(
+            LinearGradient(colors: [Theme.forest, Color(red: 0.17, green: 0.33, blue: 0.24)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 22)
+        )
+    }
+
+    private var heading: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 8))
+        let rangeFormat = Date.IntervalFormatStyle(calendar: calendar, timeZone: calendar.timeZone)
+            .month(.abbreviated).day()
+
+        return layout {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Last 30 days")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text(summary.start..<summary.today, format: rangeFormat)
+                    .font(.caption)
+                    .foregroundStyle(Theme.cream.opacity(0.82))
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: openMe) {
+                HStack(spacing: 6) {
+                    Text("Full stats").fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.bold))
+                        .accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(Theme.cream.opacity(0.15), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var metrics: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+
+        return layout {
+            metric("Games played", value: summary.stats.played.formatted())
+            metricSeparator
+            metric("Played with", value: summary.companionCount.formatted())
+            metricSeparator
+            metric("Win rate", value: summary.stats.rate)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var metricSeparator: some View {
+        if !typeSize.isAccessibilitySize {
+            Rectangle().fill(Theme.cream.opacity(0.30))
+                .frame(width: 1)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func metric(_ label: LocalizedStringKey, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(value).font(.title2.bold().monospacedDigit())
+            Text(label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Theme.cream.opacity(0.86))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(Text(value))
+    }
+}
+
 struct AllSessionsView: View {
     @Environment(JournalStore.self) private var store
     private let initialFilter: SessionFilter?
@@ -134,9 +353,7 @@ struct AllSessionsView: View {
                 }
 
                 ForEach(sessions) { session in
-                    NavigationLink {
-                        SessionDetail(sessionID: session.id)
-                    } label: {
+                    NavigationLink(value: HistoryView.Route.session(session.id)) {
                         SessionCard(session: session)
                     }
                     .buttonStyle(.plain)
@@ -159,8 +376,7 @@ struct StatsCard: View {
 
     var body: some View {
         let stats = PlayerStats.calculate(player.id, sessions: store.data.sessions)
-        let playedWith = Set(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }
-            .flatMap { $0.entries.map(\.playerID) }).subtracting([player.id]).count
+        let playedWith = PlayerStats.companionCount(player.id, sessions: store.data.sessions)
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading) { Text(player.isMe ? "Your stats" : "\(player.name)’s stats").font(.headline); Text("All time").font(.caption).opacity(0.8) }
             HStack(spacing: 0) {
@@ -412,6 +628,7 @@ struct SessionHistoryHeading: View {
 }
 struct ProfileView: View {
     @Environment(JournalStore.self) var store
+    var navigationID: UUID? = nil
     let onShowPlayers: () -> Void
     @State private var name = ""
     @State private var renaming = false
@@ -424,5 +641,6 @@ struct ProfileView: View {
                 .alert("Your name", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Save") { let clean = name.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty { do { try store.renameMe(clean) } catch { self.error = error.localizedDescription } } } }
                 .alert("Couldn’t save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         }
+        .id(navigationID)
     }
 }

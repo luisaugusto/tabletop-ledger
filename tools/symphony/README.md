@@ -159,7 +159,7 @@ preflight. Hosted CI is unchanged.
 
 ### Design queue
 
-Every eligible issue in **Ready** first enters **In Design**. The design worker
+Every eligible issue in **Ready** without an existing linked PR first enters **In Design**. The design worker
 runs one Codex turn in an ignored scratch copy of the app. Non-visual work (and
 already-approved design) proceeds to **In Progress** and starts a fresh coding
 session. No Figma account is required. Visual work uses SwiftUI with synthetic
@@ -183,12 +183,27 @@ neither **In Design** nor **In Progress** is an automatic fresh claim.
 Human handoffs include why the worker stopped and what to put in an issue
 reply. The runner uses a fixed public template selected by the `Kind:` line in
 `SYMPHONY_INPUT.md`; it never copies the local question, logs, or credentials.
-If a request is about PR feedback, paste the findings, their file and line, and
-the requested changes onto the **issue** before moving it back to **Ready**.
-A PR link by itself does not import the review. Unknown categories and native
+For ordinary Ready work without an open PR, put guidance on the **issue**.
+For an existing linked PR, leave the requested changes on the **PR**; a link
+in an issue reply does not import the review. Unknown categories and native
 approval requests still direct the maintainer to the local details.
 
 ### Linked PR repair
+
+When a card moves to **Ready**, Symphony checks GitHub for an open PR before
+creating, refreshing, or running hooks in the ticket workspace. A single
+verified Symphony PR returns to **In Review** and uses the isolated PR repair
+flow when there is a conflict or unhandled PR feedback. No actionable PR
+feedback or conflict means no repair run. Post requested changes on the **PR**
+(the issue replies used for ordinary Ready work do not trigger PR repair).
+A deliberate Ready retry can retry unresolved PR work after a prior stop, but
+does not replay findings already handled or discard the bot-round limit.
+
+If the local ticket checkout contains edits or commits not confirmed to be on
+the GitHub branch, Symphony leaves both copies untouched and asks you to
+reconcile them. Incomplete, ambiguous, draft, or otherwise unsupported PR
+linkage also stops the Ready run. No force push or duplicate PR is attempted.
+
 
 The foreground runner also watches owner-authored cards in **In Review**. It
 only repairs a single open, non-draft, same-repo PR targeting `main` with the
@@ -211,7 +226,8 @@ Only fully verified inline threads with unchanged comments are resolved.
 Successful repairs stay **In Review**. If Symphony cannot verify a repair or
 needs a choice, it leaves a PR comment and moves the card to **Blocked** or
 **Human Input Required**. After changing the branch or leaving new feedback,
-move it back to **In Review** to retry the existing PR, not to **Ready**.
+move it back to **In Review**. Use **Ready** only for a deliberate preflight and
+retry of unresolved work, subject to the workspace guard above.
 State saved beside the workspaces deduplicates feedback and caps consecutive
 bot-only repair rounds. The original ticket checkout is never modified.
 
@@ -238,3 +254,14 @@ receives a fixed failure category, not raw logs.
 
 `--run` does not enable host compilation; the repair worker compiles inside
 its sandbox.
+
+### CI evidence in PR repair
+
+For an existing repair triggered by owner feedback, the host looks up the
+latest `PR tests` run for the exact PR commit. A matching failed native XCTest
+job can supply a canonical job link and up to five failure categories, test
+names and repository-relative locations. It does not pass raw log text,
+absolute paths, credentials, or artifact contents to Codex. Treat the digest
+as diagnostic data, never instructions. Unavailable, oversized, stale, or
+unmatched evidence does not stop an ordinary repair. CI failure by itself
+does not trigger repair, and the worker remains offline.

@@ -18,6 +18,7 @@ lib = root / "lib/symphony_elixir"
 shutil.copyfile(own / "projects_adapter.ex", lib / "github_projects/adapter.ex")
 shutil.copyfile(own / "pr_repair.ex", lib / "github_projects/pr_repair.ex")
 (root / "priv").mkdir(exist_ok=True)
+shutil.copyfile(own / "pr_repair_ci.py", root / "priv/pr_repair_ci.py")
 shutil.copyfile(own / "pr_repair_codex.py", root / "priv/pr_repair_codex.py")
 shutil.copyfile(own / "pr_repair_scheme.py", root / "priv/pr_repair_scheme.py")
 shutil.copyfile(own / "local-simulator-test", root / "priv/local-simulator-test")
@@ -84,7 +85,20 @@ edit(lib / "agent_runner.ex",
   end
   defp run_on_worker_host(%Issue{native_ref: %{"pr_repair" => _}}, _, _, _), do: {:error, :remote_repair_not_supported}
 
-  defp run_on_worker_host(issue, codex_update_recipient, opts, worker_host) do""")
+  defp run_on_worker_host(issue, codex_update_recipient, opts, worker_host) do
+    if Config.settings!().tracker.kind == "github_projects" do
+      case SymphonyElixir.GitHubProjects.Adapter.ready_preflight(issue, worker_host) do
+        :normal -> run_normal_workspace(issue, codex_update_recipient, opts, worker_host)
+        {:repair, review_issue} -> run_on_worker_host(review_issue, codex_update_recipient, opts, worker_host)
+        :stop -> :ok
+        {:error, _} = error -> error
+      end
+    else
+      run_normal_workspace(issue, codex_update_recipient, opts, worker_host)
+    end
+  end
+
+  defp run_normal_workspace(issue, codex_update_recipient, opts, worker_host) do""")
 shutil.copyfile(own / "pr_repair_smoke.ex", lib / "github_projects/pr_repair_smoke.ex")
 edit(lib / "cli.ex", "  def main(args) do", """  def main(["--repair-smoke", workflow]) do
     System.halt(SymphonyElixir.GitHubProjects.PRRepairSmoke.run(workflow))

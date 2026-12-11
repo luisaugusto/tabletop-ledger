@@ -65,7 +65,7 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
   @external_resource @ticket_runner_resource
   @ticket_runner File.read!(@ticket_runner_resource)
   @offline_inputs ~w(tools/symphony/projects_adapter.ex tools/symphony/projects_adapter_test.exs
-    tools/symphony/pr_repair.ex tools/symphony/pr_repair_smoke.ex tools/symphony/pr_repair_codex.py
+    tools/symphony/pr_repair.ex tools/symphony/pr_repair_smoke.ex tools/symphony/pr_repair_codex.py tools/symphony/pr_repair_ci.py
     tools/symphony/pr_repair_scheme.py tools/symphony/local-simulator-test)
   @offline_installer_inputs ~w(tools/symphony/patch_runtime.py tools/symphony/run tools/symphony/test-ticket)
   @endpoint "https://api.github.com/graphql"
@@ -117,6 +117,63 @@ defmodule SymphonyElixir.GitHubProjects.Adapter do
           :ok
       end
     end
+  end
+
+  # Run before workspace creation or hooks so an existing PR never starts an
+  # implementation from the old checkout.
+  def ready_preflight(%Issue{state: @ready} = issue, worker_host) do
+    case PRRepair.ready_pr(issue) do
+      :no_pr -> :normal
+      {:ok, plan} when is_nil(worker_host) ->
+        workspace = Path.join(Config.local_workspace_root(), SymphonyElixir.Workspace.workspace_key(issue))
+        case PRRepair.ready_workspace(workspace, plan) do
+          :ok ->
+            with :ok <- change(issue.id, @ready, @review) do
+              receipt = plan |> Map.take([:pr, :head]) |> Map.put(:ready_retry, true)
+              {:repair, %{issue | state: @review, native_ref: Map.put(issue.native_ref, "pr_repair", receipt)}}
+            end
+          {:error, reason} -> ready_handoff(issue, reason)
+        end
+      {:ok, _} -> ready_handoff(issue, :remote_workspace_unverified)
+      {:error, reason} -> ready_handoff(issue, reason)
+    end
+    |> case do
+      {:error, :card_status_changed} -> :stop
+      result -> result
+    end
+  end
+  def ready_preflight(_, _), do: :normal
+
+  defp ready_handoff(issue, reason) do
+    {status, note} = ready_handoff_message(reason)
+    with :ok <- change(issue.id, @ready, status) do
+      if add_handoff_comment(issue, @comment_marker <> "\nSymphony Ready preflight: " <> note) != :ok do
+        Logger.warning("Symphony Ready preflight note not confirmed issue=#{issue.identifier}")
+      end
+      :stop
+    end
+  end
+
+  @doc false
+  def ready_handoff_message(:unpublished_workspace) do
+    {@human, "An existing PR is open, but the local ticket workspace has changes or commits that could not be verified as published. " <>
+      "I left the workspace and PR untouched. Inspect and reconcile that work with the PR branch, then return this card to Ready."}
+  end
+  def ready_handoff_message(:remote_workspace_unverified) do
+    {@human, "An existing PR is open, but this worker cannot verify or preserve its remote ticket workspace. " <>
+      "Use the local runner or reconcile the workspace manually; no workspace or PR was changed."}
+  end
+  def ready_handoff_message(:unconfirmed_existing_pr) do
+    {@human, "The open PR linkage is ambiguous or not a supported Symphony PR. " <>
+      "Confirm that exactly one non-draft PR from the issue’s Symphony branch targets main and closes this issue, then return the card to Ready."}
+  end
+  def ready_handoff_message(:unknown_mergeability) do
+    {@blocked, "GitHub has not confirmed mergeability for the existing PR. No workspace or PR was changed. " <>
+      "Wait for GitHub’s merge status, then return the card to Ready."}
+  end
+  def ready_handoff_message(_) do
+    {@blocked, "GitHub did not return a complete answer about existing PRs. No workspace or PR was changed. " <>
+      "Check GitHub access and return the card to Ready."}
   end
 
   def claim(%Issue{id: id} = issue) do

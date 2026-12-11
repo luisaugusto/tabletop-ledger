@@ -3,6 +3,7 @@ import SwiftUI
 struct ProfileView: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
+    let onShowPlayers: () -> Void
     @State private var name = ""
     @State private var renaming = false
     @State private var error: String?
@@ -18,7 +19,7 @@ struct ProfileView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatsCard(player: me)
+                        StatsCard(player: me, onShowPlayers: onShowPlayers)
                         Text("Win rate uses sessions with a recorded winner. Shared wins count.")
                             .font(.caption)
                             .foregroundStyle(profileSecondary)

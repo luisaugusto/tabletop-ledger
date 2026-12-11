@@ -14,26 +14,9 @@ private extension EnvironmentValues {
 @main struct GameJournalApp: App {
     private enum Tab: Hashable { case history, players, profile }
 
+    @State private var store = GameJournalApp.makeStore()
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [UUID] = []
-    @State private var store = makeStore()
-
-    @MainActor private static func makeStore() -> JournalStore {
-        #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] != nil,
-           let fixture = UITestJournal.open() {
-            return fixture
-        }
-        #endif
-        #if DEBUG
-        if let testJournal = ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_JOURNAL"] {
-            // UI tests reuse this ID across launches to verify persistence in isolation.
-            let id = UUID(uuidString: testJournal) ?? UUID()
-            return JournalStore(url: .temporaryDirectory.appending(path: "test-journal-\(id).json"))
-        }
-        #endif
-        return JournalStore()
-    }
 
     var body: some Scene {
         WindowGroup {
@@ -45,7 +28,7 @@ private extension EnvironmentValues {
                     PlayersView()
                         .tabItem { Label("Players", systemImage: "person.2") }
                         .tag(Tab.players)
-                    ProfileView()
+                    ProfileView { selectedTab = .players }
                         .tabItem { Label("Me", systemImage: "person.crop.circle") }
                         .tag(Tab.profile)
                 }
@@ -56,6 +39,13 @@ private extension EnvironmentValues {
             }.environment(store).tint(Theme.forest).preferredColorScheme(.light)
                 .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
         }
+    }
+
+    private static func makeStore() -> JournalStore {
+        #if DEBUG
+        if let fixture = UITestJournal.open() { return fixture }
+        #endif
+        return JournalStore()
     }
 }
 struct HistoryView: View {
@@ -154,21 +144,54 @@ struct AllSessionsView: View {
 struct StatsCard: View {
     @Environment(JournalStore.self) var store
     var player: Player
+    var onShowPlayers: (() -> Void)? = nil
+
     var body: some View {
         let stats = PlayerStats.calculate(player.id, sessions: store.data.sessions)
+        let playedWith = Set(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }
+            .flatMap { $0.entries.map(\.playerID) }).subtracting([player.id]).count
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading) { Text(player.isMe ? "Your stats" : "\(player.name)’s stats").font(.headline); Text("All time").font(.caption).opacity(0.8) }
             HStack(spacing: 0) {
                 metric("dice.fill", "\(stats.played)", "Games played")
                 Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
-                metric("person.2", "\(Set(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.flatMap { $0.entries.map(\.playerID) }).subtracting([player.id]).count)", "Played with")
+                if let onShowPlayers {
+                    Button(action: onShowPlayers) {
+                        metric("person.2", "\(playedWith)", "Played with", showsChevron: true)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Played with")
+                    .accessibilityValue("\(playedWith)")
+                    .accessibilityHint("Opens the Players tab.")
+                } else {
+                    metric("person.2", "\(playedWith)", "Played with")
+                }
                 Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
                 metric("trophy", stats.rate, "Win rate")
             }
         }.padding(20).foregroundStyle(Theme.cream).background(LinearGradient(colors: [Theme.forest, Theme.forest.opacity(0.9)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 22))
     }
-    func metric(_ icon: String, _ value: String, _ label: String) -> some View {
-        VStack(spacing: 7) { Image(systemName: icon).font(.title2).foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53)); Text(value).font(.title2.bold()); Text(label).font(.caption).lineLimit(1).minimumScaleFactor(0.8) }.frame(maxWidth: .infinity).multilineTextAlignment(.center)
+
+    private func metric(_ icon: String, _ value: String, _ label: String, showsChevron: Bool = false) -> some View {
+        VStack(spacing: 7) {
+            Image(systemName: icon)
+                .font(.title2)
+                .foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53))
+            Text(value).font(.title2.bold())
+            HStack(spacing: 4) {
+                Text(label).lineLimit(1).minimumScaleFactor(0.8)
+                if showsChevron {
+                    Image(systemName: "chevron.forward")
+                        .font(.caption2.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.caption)
+        }
+        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
     }
 }
 struct SessionCard: View {

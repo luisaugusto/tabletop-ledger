@@ -80,9 +80,11 @@ final class SessionEditorUITests: XCTestCase {
         }
 
         app.tabBars.buttons["Me"].tap()
-        let heading = app.descendants(matching: .any).matching(identifier: "session-history-heading").firstMatch
-        XCTAssertTrue(heading.waitForExistence(timeout: 8))
-        XCTAssertTrue(heading.label.contains("3 logged sessions"), "Expected the profile heading to expose the total session count.")
+        XCTAssertTrue(app.navigationBars["Me"].waitForExistence(timeout: 8))
+        let allSessions = app.descendants(matching: .any).matching(identifier: "profile-all-sessions").firstMatch
+        for _ in 0..<6 where !allSessions.isHittable { app.swipeUp() }
+        XCTAssertTrue(allSessions.isHittable)
+        XCTAssertEqual(allSessions.value as? String, "3 logged sessions")
     }
 
     private func discardChanges(in app: XCUIApplication) {

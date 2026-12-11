@@ -15,8 +15,8 @@ let data = try JSONEncoder().encode(journal)
 let roundtrip = try JSONDecoder().decode(JournalData.self, from: data)
 assert(roundtrip.sessions == journal.sessions && roundtrip.players == journal.players)
 assert(roundtrip.sessions[0].photo == withPhoto.photo)
-let scratch = CommandLine.arguments.dropFirst().first ?? NSTemporaryDirectory()
-let url = URL(fileURLWithPath: scratch, isDirectory: true).appendingPathComponent(UUID().uuidString)
+let scratchPath = CommandLine.arguments.dropFirst().first ?? NSTemporaryDirectory()
+let url = URL(fileURLWithPath: scratchPath, isDirectory: true).appendingPathComponent(UUID().uuidString)
 try data.write(to: url, options: .atomic)
 let disk = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url))
 assert(disk.sessions[0].photo == withPhoto.photo)
@@ -179,6 +179,65 @@ assert(browserJournal.sessionsNewestFirst(matching: .gameTitle("North Star")) ==
 assert(browserJournal.sessionsNewestFirst(matching: .gameTitle("Unplayed game")).isEmpty)
 assert(JournalData().sessionsNewestFirst().isEmpty)
 print("PASS: all sessions by play date, same-date order, repeat plays, normalized game filter, and empty results")
+
+func date(in calendar: Calendar, _ year: Int, _ month: Int, _ day: Int, hour: Int = 0, minute: Int = 0) -> Date {
+    calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+}
+
+var mondayCalendar = Calendar(identifier: .gregorian)
+mondayCalendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+mondayCalendar.firstWeekday = 2
+let today = date(in: mondayCalendar, 2027, 1, 4, hour: 12)
+let boundaryJournal = JournalData(players: [me, friend], sessions: [
+    GameSession(date: date(in: mondayCalendar, 2026, 10, 18, hour: 23, minute: 59), entries: [Entry(playerID: me.id)]),
+    GameSession(date: date(in: mondayCalendar, 2026, 10, 19), entries: [Entry(playerID: me.id)]),
+    GameSession(date: date(in: mondayCalendar, 2026, 11, 1, hour: 23, minute: 59), entries: [Entry(playerID: me.id)]),
+    GameSession(date: date(in: mondayCalendar, 2026, 11, 2), entries: [Entry(playerID: me.id), Entry(playerID: me.id)]),
+    GameSession(date: date(in: mondayCalendar, 2026, 11, 2), entries: [Entry(playerID: me.id)]),
+    GameSession(date: date(in: mondayCalendar, 2027, 1, 4, hour: 23, minute: 59), entries: [Entry(playerID: me.id)]),
+    GameSession(date: today, entries: [Entry(playerID: friend.id)]),
+    GameSession(date: date(in: mondayCalendar, 2027, 1, 5), entries: [Entry(playerID: me.id)])
+])
+let weekly = MeProfileStats(journal: boundaryJournal, playerID: me.id, calendar: mondayCalendar, today: today).weeks
+assert(weekly.map(\.count) == [1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+assert(weekly.first?.start == date(in: mondayCalendar, 2026, 10, 19))
+assert(weekly.last?.start == date(in: mondayCalendar, 2027, 1, 4))
+
+var sundayCalendar = Calendar(identifier: .gregorian)
+sundayCalendar.timeZone = TimeZone(identifier: "America/Sao_Paulo")!
+sundayCalendar.firstWeekday = 1
+let transitionDay = date(in: sundayCalendar, 2018, 11, 4, hour: 12)
+let transitionJournal = JournalData(players: [me], sessions: [
+    GameSession(date: date(in: sundayCalendar, 2018, 10, 28), entries: [Entry(playerID: me.id)]),
+    GameSession(date: date(in: sundayCalendar, 2018, 11, 4, hour: 23, minute: 59), entries: [Entry(playerID: me.id)]),
+    GameSession(date: date(in: sundayCalendar, 2018, 11, 5), entries: [Entry(playerID: me.id)])
+])
+let transition = MeProfileStats(journal: transitionJournal, playerID: me.id, calendar: sundayCalendar, today: transitionDay)
+assert(transition.weeks.count == 12 && transition.weeks.suffix(2).map(\.count) == [1, 1])
+assert(transition.weeks.last?.start == date(in: sundayCalendar, 2018, 11, 4, hour: 1))
+assert(transition.mostPlayedGame.names.isEmpty && transition.mostPlayedWith.names.isEmpty)
+let emptyProfile = MeProfileStats(journal: JournalData(), playerID: me.id, calendar: mondayCalendar, today: today)
+assert(emptyProfile.weeks.map(\.count) == Array(repeating: 0, count: 12))
+assert(emptyProfile.mostPlayedGame.count == 0 && emptyProfile.mostPlayedWith.count == 0)
+print("PASS: 12-week Me activity, sparse and empty weeks, play dates, calendar and year boundaries, midnight daylight saving, and tomorrow exclusion")
+
+let firstLinden = Player(name: "Linden")
+let secondLinden = Player(name: "Linden")
+let sable = Player(name: "Sable")
+let unknown = UUID()
+let highlightsJournal = JournalData(players: [me, firstLinden, secondLinden, sable], sessions: [
+    GameSession(game: "copper viaduct", date: older, entries: [me.id, firstLinden.id, firstLinden.id, sable.id, unknown].map { Entry(playerID: $0) }),
+    GameSession(game: " Copper\n Viaduct ", date: newest, entries: [me.id, firstLinden.id, unknown].map { Entry(playerID: $0) }),
+    GameSession(game: "meridian grove", date: older, entries: [me.id, secondLinden.id, sable.id, unknown].map { Entry(playerID: $0) }),
+    GameSession(game: "Meridian Grove", date: newest, entries: [me.id, secondLinden.id, unknown].map { Entry(playerID: $0) }),
+    GameSession(game: " \t\n ", date: tied, entries: [Entry(playerID: me.id), Entry(playerID: unknown)]),
+    GameSession(game: "Copper Viaduct", date: newest, entries: [Entry(playerID: sable.id)])
+])
+let highlights = MeProfileStats(journal: highlightsJournal, playerID: me.id, calendar: mondayCalendar, today: today)
+assert(highlights.weeks.allSatisfy { $0.count == 0 })
+assert(highlights.mostPlayedGame.names == ["Copper Viaduct", "Meridian Grove"] && highlights.mostPlayedGame.count == 2)
+assert(highlights.mostPlayedWith.names == ["Linden", "Linden", "Sable"] && highlights.mostPlayedWith.count == 2)
+print("PASS: all-time game and companion ties, shared title normalization, newest cleaned spelling, duplicate companion names, and one play per ID per session")
 
 var calendar = Calendar(identifier: .gregorian)
 calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!

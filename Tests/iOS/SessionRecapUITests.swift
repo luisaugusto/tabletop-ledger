@@ -103,10 +103,16 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(image.label, "\(summary) Session photo excluded")
         attachPreview(app, named: "forest-photo-off")
 
+        // SwiftUI may expose the native switch inside the accessibility row.
         let photoSwitch = includePhoto.switches.firstMatch
         let toggleControl = photoSwitch.exists ? photoSwitch : includePhoto
+        XCTAssertTrue(toggleControl.wait(for: \.isHittable, toEqual: true, timeout: 8))
         toggleControl.tap()
-        XCTAssertEqual(includePhoto.value as? String, "1")
+        let photoEnabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "1"), object: includePhoto
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [photoEnabled], timeout: 8), .completed,
+                       "The recap should include the photo only after explicit opt-in.")
         XCTAssertEqual(image.label, "\(summary) Session photo included")
         attachPreview(app, named: "forest-photo-on")
 

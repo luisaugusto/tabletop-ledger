@@ -345,23 +345,35 @@ struct PlayerDetail: View {
                     Text(myWins + theirWins == 0 ? "No head-to-head results yet" : "Your head-to-head win rate: \(Int((Double(myWins) / Double(myWins + theirWins) * 100).rounded()))%") .font(.subheadline.bold())
                     Text("Shared wins and sessions without a winner are excluded. Team membership is not tracked in v1.").font(.caption).foregroundStyle(.secondary)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Session history").font(.title2.bold())
-                    if showsTotalSessionCount {
-                        let count = store.data.sessions.count
-                        let countText: LocalizedStringKey = count == 1 ? "\(count) session" : "\(count) sessions"
-                        let countLabel: LocalizedStringKey = count == 1 ? "\(count) logged session" : "\(count) logged sessions"
-                        Text(countText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(Text(countLabel))
-                    }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
+                SessionHistoryHeading(totalCount: showsTotalSessionCount ? store.data.sessions.count : nil)
                 ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { s in NavigationLink { SessionDetail(sessionID: s.id) } label: { SessionCard(session: s) }.buttonStyle(.plain) }
             }.padding(20)
         }.background(Theme.cream).navigationTitle(player.name)
+    }
+}
+struct SessionHistoryHeading: View {
+    let totalCount: Int?
+
+    var accessibilityCountLabel: String? {
+        totalCount.map { count in
+            count == 1 ? String(localized: "\(count) logged session") : String(localized: "\(count) logged sessions")
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("Session history").font(.title2.bold())
+            if let count = totalCount, let countLabel = accessibilityCountLabel {
+                let countText: LocalizedStringKey = count == 1 ? "\(count) session" : "\(count) sessions"
+                Text(countText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(verbatim: countLabel))
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("session-history-heading")
     }
 }
 struct ProfileView: View {

@@ -18,6 +18,7 @@ lib = root / "lib/symphony_elixir"
 shutil.copyfile(own / "projects_adapter.ex", lib / "github_projects/adapter.ex")
 shutil.copyfile(own / "pr_repair.ex", lib / "github_projects/pr_repair.ex")
 (root / "priv").mkdir(exist_ok=True)
+shutil.copyfile(own / "pr_repair_ci.py", root / "priv/pr_repair_ci.py")
 shutil.copyfile(own / "pr_repair_codex.py", root / "priv/pr_repair_codex.py")
 shutil.copyfile(own / "pr_repair_scheme.py", root / "priv/pr_repair_scheme.py")
 shutil.copyfile(own / "local-simulator-test", root / "priv/local-simulator-test")

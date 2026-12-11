@@ -306,21 +306,33 @@ final class ApplicationTests: XCTestCase {
         let first = GameSession(game: "Synthetic rematch", entries: [Entry(playerID: opponent.id)])
         let second = GameSession(game: first.game, entries: [Entry(playerID: opponent.id)])
 
-        // These records leave the profile's personal stats and rows unchanged.
+        // Both records are for the same game and only include the opponent.
+        func countLabel() -> String? {
+            SessionHistoryHeading(totalCount: store.data.sessions.count).accessibilityCountLabel
+        }
+        XCTAssertNil(SessionHistoryHeading(totalCount: nil).accessibilityCountLabel)
+        XCTAssertEqual(countLabel(), "0 logged sessions")
+
         try withHostedWindow(ProfileView().environment(store)) { window in
             let empty = try snapshot(window)
             try store.save(first, players: [opponent])
+            XCTAssertEqual(countLabel(), "1 logged session")
             let single = try snapshot(window)
             XCTAssertNotEqual(empty, single, "Saving the first record updates the heading.")
+
             try store.save(second, players: [])
+            XCTAssertEqual(countLabel(), "2 logged sessions")
+            XCTAssertEqual(PlayerStats.calculate(store.me.id, sessions: store.data.sessions).played, 0)
             let multiple = try snapshot(window)
             XCTAssertNotEqual(single, multiple, "A repeat session updates the heading.")
             XCTAssertNotEqual(empty, multiple)
 
             store.data.sessions.removeAll { $0.id == second.id }
+            XCTAssertEqual(countLabel(), "1 logged session")
             let afterRemoval = try snapshot(window)
             XCTAssertNotEqual(multiple, afterRemoval, "Removing a record updates the heading.")
             store.data.sessions.removeAll { $0.id == first.id }
+            XCTAssertEqual(countLabel(), "0 logged sessions")
             XCTAssertNotEqual(afterRemoval, try snapshot(window), "Removing the last record updates the heading.")
         }
     }

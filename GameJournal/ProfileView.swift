@@ -1,12 +1,9 @@
 import SwiftUI
 
-private enum ProfileDestination: Hashable {
-    case allSessions
-}
-
 struct ProfileView: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
+    var navigationID: UUID? = nil
     let onShowPlayers: () -> Void
     @State private var name = ""
     @State private var renaming = false
@@ -39,7 +36,7 @@ struct ProfileView: View {
             }
             .background(Theme.cream)
             .navigationTitle(me.name)
-            .navigationDestination(for: ProfileDestination.self) { _ in AllSessionsView() }
+            .navigationDestination(for: SessionRoute.self) { $0.destination }
             .toolbarBackground(Theme.cream, for: .navigationBar)
             .toolbar {
                 Button("Edit name") {
@@ -66,6 +63,7 @@ struct ProfileView: View {
                 Text(error ?? "")
             }
         }
+        .id(navigationID)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             today = Date()
         }
@@ -91,7 +89,7 @@ struct ProfileSessionsLink: View {
     var body: some View {
         let countLabel = Text("\(count) logged").font(.subheadline).foregroundStyle(profileSecondary)
         let shape = RoundedRectangle(cornerRadius: 16)
-        NavigationLink(value: ProfileDestination.allSessions) {
+        NavigationLink(value: SessionRoute.allSessions) {
             HStack(spacing: 12) {
                 Image(systemName: "list.bullet").accessibilityHidden(true)
                 ViewThatFits(in: .horizontal) {

@@ -45,6 +45,24 @@ final class SessionRecapUITests: XCTestCase {
         assertBackReturnsToHistory(sessionCount: 1, in: app)
     }
 
+    func testEditingFromAllSessionsOpensUpdatedDetailFromHistoryRoot() throws {
+        let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
+        let app = try launch(journalWith: session)
+        let seeAll = app.buttons["See all 1 session"]
+        XCTAssertTrue(seeAll.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        seeAll.tap()
+        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 8))
+        let saved = app.staticTexts[session.game]
+        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        saved.tap()
+
+        enterScoreAndSaveSession(in: app)
+
+        assertSessionDetail(session.game, in: app)
+        XCTAssertTrue(app.staticTexts["81"].waitForExistence(timeout: 8))
+        assertBackReturnsToHistory(sessionCount: 1, in: app)
+    }
+
     func testEditingFromPlayerHistoryOpensUpdatedDetailInHistory() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
         let app = try launch(journalWith: session)
@@ -148,15 +166,7 @@ final class SessionRecapUITests: XCTestCase {
         share.tap()
         let shareSheet = app.otherElements["ShareSheet.RemoteContainerView"].firstMatch
         XCTAssertTrue(shareSheet.waitForExistence(timeout: 12), "Expected the native iOS share sheet")
-        let close = shareSheet.buttons["Close"].firstMatch
-        if close.isHittable {
-            close.tap()
-        } else {
-            let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
-            XCTAssertTrue(dismissRegion.exists)
-            dismissRegion.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
-        }
-        XCTAssertTrue(shareSheet.waitForNonExistence(timeout: 8))
+        dismissShareSheet(shareSheet, in: app)
         XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected the preview after cancelling the share sheet")
         XCTAssertEqual(includePhoto.value as? String, "1")
         XCTAssertEqual(image.label, "\(summary) Session photo included")
@@ -176,6 +186,38 @@ final class SessionRecapUITests: XCTestCase {
         openSavedSession(session, in: app)
         XCTAssertTrue(app.buttons["session-actions"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts[session.notes].exists)
+    }
+
+    private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        let close = shareSheet.buttons["Close"].firstMatch
+        if close.exists && close.isHittable {
+            close.tap()
+            if shareSheet.waitForNonExistence(timeout: 4) { return }
+        }
+
+        // The system can present the share UI as a popover with no Close
+        // button. Tap its dismissal overlay above the live popover frame.
+        // Retry the gesture once if it arrives during the presentation animation.
+        let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
+        for fraction in [0.70, 0.40] {
+            guard shareSheet.exists, dismissRegion.exists else { break }
+            let overlay = dismissRegion.frame
+            let sheet = shareSheet.frame
+            let gap = sheet.minY - overlay.minY
+            guard overlay.height > 0, sheet.height > 0, gap > 44 else { break }
+            dismissRegion.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: gap * fraction / overlay.height)).tap()
+            if shareSheet.waitForNonExistence(timeout: 4) { return }
+        }
+
+        // A bottom sheet may handle an interactive downward dismissal instead.
+        if shareSheet.exists, shareSheet.isHittable {
+            let start = shareSheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06))
+            let end = shareSheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        XCTAssertTrue(shareSheet.waitForNonExistence(timeout: 8),
+                      "Expected the native iOS share sheet to dismiss", file: file, line: line)
     }
 
     private func makeSession(game: String, scores: [String], winners: Set<Int> = [], photo: Data? = nil) -> GameSession {
@@ -223,7 +265,8 @@ final class SessionRecapUITests: XCTestCase {
 
     private func assertBackReturnsToHistory(sessionCount: Int, in app: XCUIApplication) {
         app.returnToHistoryFromSession()
-        XCTAssertTrue(app.staticTexts["\(sessionCount) logged"].exists)
+        let seeAll = sessionCount == 1 ? "See all 1 session" : "See all \(sessionCount) sessions"
+        XCTAssertTrue(app.buttons[seeAll].exists)
     }
 
     private func openPreview(for session: GameSession, in app: XCUIApplication) {

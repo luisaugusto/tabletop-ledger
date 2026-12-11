@@ -54,7 +54,7 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertFalse(recentGames.exists)
         discardChanges(in: app)
 
-        app.staticTexts["Atlas of Glass"].tap()
+        recentSession("Atlas of Glass", in: app).tap()
         let sessionActions = app.buttons["session-actions"]
         XCTAssertTrue(sessionActions.wait(for: \.isHittable, toEqual: true, timeout: 12))
         sessionActions.tap()
@@ -74,9 +74,9 @@ final class SessionEditorUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.staticTexts["3 logged"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["See all 3 sessions"].waitForExistence(timeout: 10))
         for name in titles {
-            XCTAssertTrue(app.staticTexts[name].exists)
+            XCTAssertTrue(recentSession(name, in: app).exists)
         }
 
         app.tabBars.buttons["Me"].tap()
@@ -85,6 +85,13 @@ final class SessionEditorUITests: XCTestCase {
         for _ in 0..<6 where !allSessions.isHittable { app.swipeUp() }
         XCTAssertTrue(allSessions.isHittable)
         XCTAssertEqual(allSessions.value as? String, "3 logged sessions")
+    }
+
+    private func recentSession(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
+                                  "history-session-", "\(title),"))
+            .firstMatch
     }
 
     private func discardChanges(in app: XCUIApplication) {

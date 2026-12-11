@@ -32,6 +32,14 @@ inside this checkout. The test launches use temporary journals with synthetic
 records. On a managed worker sharing a personal simulator set, use the trusted
 Symphony helper below, a supervised disposable test environment, or hosted CI.
 
+### Adding a fast Swift source
+
+Add extra Foundation-compatible Swift files to the appropriate list in
+`Tests/FoundationSources.json`. The manifest is data only: it accepts existing
+regular `.swift` files under `GameJournal/` and `Tests/`, not flags, shell
+commands, or Simulator-only tests. Keep each suite’s required inputs. Symphony
+can reconcile manifest conflicts without changing the protected test script.
+
 ### Symphony local verification
 
 For a normal Symphony ticket, run the relevant Python and Foundation checks above

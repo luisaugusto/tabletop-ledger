@@ -1,0 +1,11 @@
+{
+  "model-tests": [
+    "GameJournal/Models.swift",
+    "Tests/main.swift"
+  ],
+  "store-tests": [
+    "GameJournal/Models.swift",
+    "GameJournal/Store.swift",
+    "Tests/StoreTests.swift"
+  ]
+}

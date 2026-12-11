@@ -28,5 +28,13 @@ run_suite() {
 
 collect_coverage=no
 if [[ "${1:-}" == --coverage ]]; then collect_coverage=yes; fi
-run_suite model-tests GameJournal/Models.swift Tests/main.swift
-run_suite store-tests GameJournal/Models.swift GameJournal/Store.swift Tests/StoreTests.swift
+# Validate both lists before compiling. Pass each path as a literal argument,
+# never as shell code, compiler options, or a Swift response file.
+model_sources="$(python3 scripts/ci/foundation_sources.py model-tests)"
+store_sources="$(python3 scripts/ci/foundation_sources.py store-tests)"
+model_args=()
+while IFS= read -r path; do model_args+=("$path"); done <<< "$model_sources"
+store_args=()
+while IFS= read -r path; do store_args+=("$path"); done <<< "$store_sources"
+run_suite model-tests "${model_args[@]}"
+run_suite store-tests "${store_args[@]}"

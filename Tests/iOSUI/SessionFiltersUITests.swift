@@ -28,7 +28,10 @@ final class SessionFiltersUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
 
-        tap(app.buttons["open-all-sessions"])
+        let allSessions = app.buttons["open-all-sessions"]
+        XCTAssertTrue(allSessions.waitForExistence(timeout: 12))
+        if !allSessions.isHittable { app.swipeUp() }
+        tap(allSessions)
         let resultCount = app.staticTexts["session-result-count"]
         let filters = app.buttons["session-filters"]
         let apply = app.buttons["apply-session-filters"]

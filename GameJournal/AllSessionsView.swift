@@ -6,10 +6,12 @@ struct AllSessionsView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @Environment(\.locale) private var locale
+    private let sessionRoute: ((UUID) -> HistoryView.Route)?
     @State private var filters: SessionFilters
     @State private var showingFilters = false
 
-    init(initialFilter: SessionFilter? = nil) {
+    init(initialFilter: SessionFilter? = nil, sessionRoute: ((UUID) -> HistoryView.Route)? = nil) {
+        self.sessionRoute = sessionRoute
         if case .gameTitle(let title)? = initialFilter {
             _filters = State(initialValue: SessionFilters(gameTitle: JournalData.gameTitleLabel(title)))
         } else {
@@ -45,10 +47,17 @@ struct AllSessionsView: View {
                     emptyResults
                 }
                 ForEach(sessions) { session in
-                    NavigationLink {
-                        SessionDetail(sessionID: session.id)
-                    } label: {
-                        SessionCard(session: session)
+                    Group {
+                        let card = SessionCard(session: session)
+                        if let sessionRoute {
+                            NavigationLink(value: sessionRoute(session.id)) { card }
+                        } else {
+                            NavigationLink {
+                                SessionDetail(sessionID: session.id)
+                            } label: {
+                                card
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("all-sessions-session-\(session.id.uuidString)")

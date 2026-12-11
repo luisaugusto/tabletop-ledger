@@ -256,9 +256,9 @@ final class ApplicationTests: XCTestCase {
         try store.save(GameSession(game: "Synthetic win", entries: [Entry(playerID: store.me.id, isWinner: true),
                        Entry(playerID: alex.id)]), players: [])
         XCTAssertNotEqual(before, try render(NavigationStack { PlayerDetail(player: alex) }.environment(store)))
-        let profile = try render(ProfileView().environment(store))
+        let profile = try render(ProfileView(onShowPlayers: {}).environment(store))
         try store.renameMe("Synthetic renamed player")
-        XCTAssertNotEqual(profile, try render(ProfileView().environment(store)))
+        XCTAssertNotEqual(profile, try render(ProfileView(onShowPlayers: {}).environment(store)))
     }
 
     func testProfileSessionCountUpdatesWhenRecordsAreAddedAndRemoved() throws {
@@ -267,22 +267,23 @@ final class ApplicationTests: XCTestCase {
         let first = GameSession(game: "Synthetic rematch", entries: [Entry(playerID: opponent.id)])
         let second = GameSession(game: first.game, entries: [Entry(playerID: opponent.id)])
 
-        // These records leave the profile's personal stats and rows unchanged.
-        try withHostedWindow(ProfileView().environment(store)) { window in
-            let empty = try snapshot(window)
-            try store.save(first, players: [opponent])
-            let single = try snapshot(window)
-            XCTAssertNotEqual(empty, single, "Saving the first record updates the heading.")
-            try store.save(second, players: [])
-            let multiple = try snapshot(window)
-            XCTAssertNotEqual(single, multiple, "A repeat session updates the heading.")
-            XCTAssertNotEqual(empty, multiple)
-
-            store.data.sessions.removeAll { $0.id == second.id }
-            XCTAssertEqual(single, try snapshot(window), "Removing a record restores the prior count.")
-            store.data.sessions.removeAll { $0.id == first.id }
-            XCTAssertNotEqual(single, try snapshot(window), "Removing the last record updates the heading.")
+        // Neither record includes Me. The heading counts all records, not games or personal plays.
+        func countLabel() -> String? {
+            SessionHistoryHeading(totalCount: store.data.sessions.count).accessibilityCountLabel
         }
+        XCTAssertNil(SessionHistoryHeading(totalCount: nil).accessibilityCountLabel)
+        XCTAssertEqual(countLabel(), "0 logged sessions")
+
+        try store.save(first, players: [opponent])
+        XCTAssertEqual(countLabel(), "1 logged session")
+        try store.save(second, players: [])
+        XCTAssertEqual(countLabel(), "2 logged sessions")
+        XCTAssertEqual(PlayerStats.calculate(store.me.id, sessions: store.data.sessions).played, 0)
+
+        store.data.sessions.removeAll { $0.id == second.id }
+        XCTAssertEqual(countLabel(), "1 logged session")
+        store.data.sessions.removeAll { $0.id == first.id }
+        XCTAssertEqual(countLabel(), "0 logged sessions")
     }
 
     func testArtworkRatingsPhotosAndLaunch() throws {

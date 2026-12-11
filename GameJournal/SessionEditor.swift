@@ -35,9 +35,9 @@ struct SessionEditor: View {
     @State private var error: String?
     @State private var importing = false
     @State private var discard = false
-    private let onSave: () -> Void
+    private let onSave: (UUID) -> Void
 
-    init(session: GameSession, players: [Player], onSave: @escaping () -> Void = {}) {
+    init(session: GameSession, players: [Player], onSave: @escaping (UUID) -> Void = { _ in }) {
         _session = State(initialValue: session)
         _players = State(initialValue: players)
         _selectedScoreFormat = State(initialValue: session.scoreFormat)
@@ -68,6 +68,7 @@ struct SessionEditor: View {
                     Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }.disabled(session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.entries.isEmpty || importing)
                 }.padding(22)
             }
+            .accessibilityIdentifier("session-editor-scroll")
             .scrollDismissesKeyboard(.interactively)
             .task(id: subtotalToReveal) {
                 if let field = subtotalToReveal {
@@ -612,7 +613,7 @@ struct SessionEditor: View {
         guard session.scoreFormat == .single || validateSubtotals() else { return }
         do {
             try store.save(session, players: players.filter { p in session.entries.contains { $0.playerID == p.id } })
-            onSave()
+            onSave(session.id)
             dismiss()
         } catch {
             self.error = "Your session was not saved. \(error.localizedDescription)"

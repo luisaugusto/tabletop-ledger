@@ -396,11 +396,14 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     case git(tmp, ["merge", "--no-ff", "--no-commit", plan.base]) do
       {_, 0} -> :ok
       _ ->
-        with {files, 0} when files != "" <- git(tmp, ["diff", "--name-only", "--diff-filter=U", "-z"]),
-             true <- Enum.all?(paths(files), &safe_path?(&1, tmp)) do
-          :ok
-        else
-          _ -> {:error, :protected_conflict}
+        case git(tmp, ["diff", "--name-only", "--diff-filter=U", "-z"]) do
+          {files, 0} when files != "" ->
+            case Enum.reject(paths(files), &safe_path?(&1, tmp)) do
+              [] -> :ok
+              protected -> {:error, {:protected_conflict, protected}}
+            end
+
+          _ -> {:error, :merge_failed}
         end
     end
   end
@@ -415,7 +418,9 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     Never use network, Git writes (including add/commit), GitHub tools, or anything outside this checkout.
     Amend only regular app and test files. For Xcode, you may update project.pbxproj and the shared
     GameJournal.xcscheme, but the scheme must reference only this project and contain no executable
-    actions, custom launch commands, or external paths. Preserve known synthetic-journal test settings;
+    actions, custom launch commands, or external paths. To reconcile fast Swift compiler inputs,
+    edit Tests/FoundationSources.json (source paths only), not scripts/ci/foundation-tests.sh.
+    Preserve required test files and run the relevant fast suites. Preserve known synthetic-journal test settings;
     no other environment overrides are allowed. Do not edit automation.
     #{verification_instructions(host_verification?())}
     Use checkout-local derived data and remove generated output before handing off.
@@ -803,7 +808,11 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
             {"Human Input Required", "The worker requested input without a verified patch.",
              "Reply on the PR with the expected behavior or a reproduction, then return the card to In Review."}
           end
-        :protected_conflict -> {"Human Input Required", "A merge conflict touches a file outside the automated app/test scope. Resolve it manually or confirm the intended change."}
+        {:protected_conflict, paths} ->
+          {"Human Input Required", protected_conflict_message(paths),
+           "Resolve the listed conflicts on the PR branch, then return the card to In Review. A comment alone cannot override the file guard."}
+        :merge_failed ->
+          {"Blocked", "Git could not start the merge and reported no conflicted paths.", "Check the branch and retry the merge before returning the card to In Review."}
         :tests -> {"Blocked", "Local verification did not pass. Review the conflict and required tests before retrying."}
         :unsafe_local_verification -> {"Human Input Required", "The candidate could not be safely exported for host Xcode verification, or uses protected project settings."}
         :xcode_timeout -> {"Blocked", "Host Xcode exceeded its 15-minute compile limit. Check private repair diagnostics on the Mac."}
@@ -825,6 +834,27 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     end
     {status, "**What stopped:** #{cause}" <> checks <>
       "\n\n**Next step:** #{next} [PR ##{plan.pr} checks](#{checks_url}). No repair push was confirmed in this attempt."}
+  end
+
+  defp protected_conflict_message(paths) do
+    # Git paths are untrusted even in a public repository. Publish only bounded
+    # relative paths with no Markdown, control characters, mentions or URLs.
+    {visible, hidden} = paths
+      |> Enum.uniq()
+      |> Enum.split_with(fn path ->
+        byte_size(path) <= 180 and
+          Regex.match?(~r/\A[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\z/, path) and
+          Enum.all?(String.split(path, "/"), &(&1 not in [".", ".."]))
+      end)
+    shown = Enum.take(visible, 5)
+    omitted = length(visible) - length(shown) + length(hidden)
+    locations = Enum.map_join(shown, ", ", &"`#{&1}`")
+    details = case {locations, omitted} do
+      {"", _} -> " Filenames omitted from the public comment."
+      {names, 0} -> " Conflicting files: #{names}."
+      {names, count} -> " Conflicting files: #{names}; #{count} more omitted."
+    end
+    "A merge conflict touches files outside the automated app/test scope." <> details
   end
 
   defp stop(plan, reason, handoff) do

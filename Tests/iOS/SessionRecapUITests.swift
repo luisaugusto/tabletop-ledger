@@ -14,7 +14,59 @@ final class SessionRecapUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testDiscardingPlayAgainKeepsDetailAndSavingReturnsToHistory() throws {
+    func testLoggingGameOpensNewDetailAndBackReturnsToHistory() throws {
+        let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
+        let app = try launch(journalWith: session)
+        let logGame = app.buttons["Log game"]
+        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        logGame.tap()
+        XCTAssertTrue(app.navigationBars["Log a game"].waitForExistence(timeout: 8))
+
+        let title = "Fernhaven Market"
+        let name = app.textFields["Game name"]
+        XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        name.tap()
+        name.typeText(title + "\n")
+        app.tapSaveSession()
+
+        assertSessionDetail(title, in: app)
+        assertBackReturnsToHistory(sessionCount: 2, in: app)
+    }
+
+    func testEditingSessionUpdatesDetailAndBackReturnsToHistory() throws {
+        let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
+        let app = try launch(journalWith: session)
+        openSavedSession(session, in: app)
+
+        enterScoreAndSaveSession(in: app)
+
+        assertSessionDetail(session.game, in: app)
+        XCTAssertTrue(app.staticTexts["81"].waitForExistence(timeout: 8))
+        assertBackReturnsToHistory(sessionCount: 1, in: app)
+    }
+
+    func testEditingFromPlayerHistoryOpensUpdatedDetailInHistory() throws {
+        let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
+        let app = try launch(journalWith: session)
+        let playersTab = app.tabBars.buttons["Players"]
+        XCTAssertTrue(playersTab.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        playersTab.tap()
+        let player = app.staticTexts[players[1].name]
+        XCTAssertTrue(player.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        player.tap()
+        let saved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", session.game)).firstMatch
+        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        saved.tap()
+
+        enterScoreAndSaveSession(in: app)
+
+        XCTAssertTrue(app.tabBars.buttons["History"].wait(for: \.isSelected, toEqual: true, timeout: 8))
+        assertSessionDetail(session.game, in: app)
+        XCTAssertTrue(app.staticTexts["81"].waitForExistence(timeout: 8))
+        assertBackReturnsToHistory(sessionCount: 1, in: app)
+    }
+
+    func testDiscardingPlayAgainKeepsOriginalDetailAndSavingOpensNewDetail() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
         let app = try launch(journalWith: session)
         openSavedSession(session, in: app)
@@ -25,18 +77,17 @@ final class SessionRecapUITests: XCTestCase {
         editor.buttons["Cancel"].tap()
         app.buttons["Discard changes"].tap()
 
+        assertSessionDetail(session.game, in: app)
+        XCTAssertTrue(app.staticTexts["72"].exists)
+
         tapSessionAction("Play Again", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
-        let save = app.buttons["Save session"]
-        for _ in 0..<4 where !save.isHittable { app.swipeUp() }
-        XCTAssertTrue(save.isHittable)
-        save.tap()
+        app.tapSaveSession()
 
-        XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 8),
-                      "Expected History after saving a replay")
-        XCTAssertTrue(app.staticTexts["2 logged"].exists)
-        XCTAssertTrue(app.descendants(matching: .any)
-            .matching(identifier: "history-session-\(session.id.uuidString)").firstMatch.exists)
+        assertSessionDetail(session.game, in: app)
+        XCTAssertTrue(app.staticTexts["No score"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["72"].exists)
+        assertBackReturnsToHistory(sessionCount: 2, in: app)
 
         openPreview(for: session, in: app)
         XCTAssertFalse(app.switches["include-session-photo"].exists)
@@ -55,12 +106,11 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(image.label, "\(summary) Session photo excluded")
         attachPreview(app, named: "forest-photo-off")
 
-        // SwiftUI may expose a row containing the native switch. Target the
-        // actual control rather than a guessed point near the row's edge.
-        let nativeSwitch = includePhoto.switches.firstMatch
-        let photoControl = nativeSwitch.exists ? nativeSwitch : includePhoto
-        XCTAssertTrue(photoControl.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        photoControl.tap()
+        // SwiftUI may expose the native switch inside the accessibility row.
+        let photoSwitch = includePhoto.switches.firstMatch
+        let toggleControl = photoSwitch.exists ? photoSwitch : includePhoto
+        XCTAssertTrue(toggleControl.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        toggleControl.tap()
         let photoEnabled = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", "1"), object: includePhoto
         )
@@ -72,15 +122,7 @@ final class SessionRecapUITests: XCTestCase {
         share.tap()
         let shareSheet = app.otherElements["ShareSheet.RemoteContainerView"].firstMatch
         XCTAssertTrue(shareSheet.waitForExistence(timeout: 12), "Expected the native iOS share sheet")
-        let close = shareSheet.buttons["Close"].firstMatch
-        if close.isHittable {
-            close.tap()
-        } else {
-            let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
-            XCTAssertTrue(dismissRegion.exists)
-            dismissRegion.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
-        }
-        XCTAssertTrue(shareSheet.waitForNonExistence(timeout: 8))
+        dismissShareSheet(shareSheet, in: app)
         XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected the preview after cancelling the share sheet")
         XCTAssertEqual(includePhoto.value as? String, "1")
         XCTAssertEqual(image.label, "\(summary) Session photo included")
@@ -100,6 +142,38 @@ final class SessionRecapUITests: XCTestCase {
         openSavedSession(session, in: app)
         XCTAssertTrue(app.buttons["session-actions"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts[session.notes].exists)
+    }
+
+    private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        let close = shareSheet.buttons["Close"].firstMatch
+        if close.exists && close.isHittable {
+            close.tap()
+            if shareSheet.waitForNonExistence(timeout: 4) { return }
+        }
+
+        // The system can present the share UI as a popover with no Close
+        // button. Tap its dismissal overlay above the live popover frame.
+        // Retry the gesture once if it arrives during the presentation animation.
+        let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
+        for fraction in [0.70, 0.40] {
+            guard shareSheet.exists, dismissRegion.exists else { break }
+            let overlay = dismissRegion.frame
+            let sheet = shareSheet.frame
+            let gap = sheet.minY - overlay.minY
+            guard overlay.height > 0, sheet.height > 0, gap > 44 else { break }
+            dismissRegion.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: gap * fraction / overlay.height)).tap()
+            if shareSheet.waitForNonExistence(timeout: 4) { return }
+        }
+
+        // A bottom sheet may handle an interactive downward dismissal instead.
+        if shareSheet.exists, shareSheet.isHittable {
+            let start = shareSheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06))
+            let end = shareSheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        XCTAssertTrue(shareSheet.waitForNonExistence(timeout: 8),
+                      "Expected the native iOS share sheet to dismiss", file: file, line: line)
     }
 
     private func makeSession(game: String, scores: [String], winners: Set<Int> = [], photo: Data? = nil) -> GameSession {
@@ -127,6 +201,27 @@ final class SessionRecapUITests: XCTestCase {
             .matching(identifier: "history-session-\(session.id.uuidString)").firstMatch
         XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 15), "Expected the saved session in History")
         saved.tap()
+    }
+
+    private func enterScoreAndSaveSession(in app: XCUIApplication) {
+        tapSessionAction("Edit", in: app)
+        XCTAssertTrue(app.navigationBars["Edit session"].waitForExistence(timeout: 8))
+        let score = app.textFields["Score for \(players[0].name)"]
+        XCTAssertTrue(score.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        score.tap()
+        score.typeText("81")
+        app.tapSaveSession()
+    }
+
+    private func assertSessionDetail(_ game: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["session-actions"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.staticTexts[game].waitForExistence(timeout: 8))
+    }
+
+    private func assertBackReturnsToHistory(sessionCount: Int, in app: XCUIApplication) {
+        app.returnToHistoryFromSession()
+        XCTAssertTrue(app.staticTexts["\(sessionCount) logged"].exists)
     }
 
     private func openPreview(for session: GameSession, in app: XCUIApplication) {
@@ -188,5 +283,27 @@ final class SessionRecapUITests: XCTestCase {
                 UIBezierPath(ovalIn: rect).fill()
             }
         }
+    }
+}
+
+@MainActor
+extension XCUIApplication {
+    func tapSaveSession() {
+        let editor = scrollViews["session-editor-scroll"]
+        XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let save = editor.buttons["Save session"]
+        for _ in 0..<4 where !save.isHittable {
+            editor.swipeUp()
+        }
+        XCTAssertTrue(save.isHittable, "Expected Save session to be reachable by scrolling the editor")
+        save.tap()
+    }
+
+    func returnToHistoryFromSession() {
+        let back = navigationBars["Session"].buttons
+            .matching(NSPredicate(format: "identifier != %@", "session-actions")).firstMatch
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        back.tap()
+        XCTAssertTrue(buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 8))
     }
 }

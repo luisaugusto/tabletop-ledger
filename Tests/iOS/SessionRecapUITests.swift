@@ -84,6 +84,32 @@ final class SessionRecapUITests: XCTestCase {
         assertBackReturnsToHistory(sessionCount: 1, in: app)
     }
 
+    func testEditingFromAllSessionsOpensUpdatedDetailInHistory() throws {
+        let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
+        let app = try launch(journalWith: session)
+        let meTab = app.tabBars.buttons["Me"]
+        XCTAssertTrue(meTab.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        meTab.tap()
+        XCTAssertTrue(app.navigationBars[players[0].name].waitForExistence(timeout: 8))
+
+        let allSessions = app.descendants(matching: .any).matching(identifier: "profile-all-sessions").firstMatch
+        for _ in 0..<6 where !allSessions.isHittable { app.swipeUp() }
+        XCTAssertTrue(allSessions.isHittable)
+        allSessions.tap()
+        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 8))
+
+        let saved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", session.game)).firstMatch
+        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        saved.tap()
+
+        enterScoreAndSaveSession(in: app)
+
+        XCTAssertTrue(app.tabBars.buttons["History"].wait(for: \.isSelected, toEqual: true, timeout: 8))
+        assertSessionDetail(session.game, in: app)
+        XCTAssertTrue(app.staticTexts["81"].waitForExistence(timeout: 8))
+        assertBackReturnsToHistory(sessionCount: 1, in: app)
+    }
+
     func testDiscardingPlayAgainKeepsOriginalDetailAndSavingOpensNewDetail() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
         let app = try launch(journalWith: session, recordAnalytics: true)

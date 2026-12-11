@@ -154,10 +154,9 @@ struct StoreTests {
                   "A reload keeps both the original and replay")
 
         let countStore = JournalStore(url: root.appendingPathComponent("count.json"))
-        func countLabel() -> String? {
+        func countLabel() -> String {
             SessionHistoryCount.accessibilityLabel(for: countStore.data.sessions.count)
         }
-        try check(SessionHistoryCount.accessibilityLabel(for: nil) == nil, "Other profiles omit total")
         try check(countLabel() == "0 logged sessions", "Empty journal shows zero sessions")
         try countStore.save(source, players: [friend])
         try check(countLabel() == "1 logged session", "Singular session label")

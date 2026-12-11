@@ -78,34 +78,6 @@ final class ApplicationTests: XCTestCase {
         }
     }
 
-    func testStatisticsAndPersistence() throws {
-        let (store, alex, session) = try fixture()
-        let stats = PlayerStats.calculate(store.me.id, sessions: store.data.sessions)
-        XCTAssertEqual(stats.played, 3)
-        XCTAssertEqual(stats.wins, 1)
-        XCTAssertEqual(stats.decided, 2)
-        XCTAssertEqual(stats.rate, "50%")
-        XCTAssertEqual(PlayerStats.calculate(alex.id, sessions: store.data.sessions).rate, "100%")
-        XCTAssertEqual(PlayerStats.calculate(UUID(), sessions: store.data.sessions).rate, "—")
-        XCTAssertEqual(store.name(alex.id), "Synthetic Alex")
-        XCTAssertEqual(store.name(UUID()), "Unknown player")
-        try store.renameMe("Synthetic Me")
-        XCTAssertEqual(store.me.name, "Synthetic Me")
-        var edited = session
-        edited.photo = nil
-        edited.notes = "Edited synthetic notes"
-        try store.save(edited, players: [alex, alex])
-        XCTAssertEqual(store.data.sessions.count, 3)
-        XCTAssertEqual(store.data.players.count, 3)
-        XCTAssertNil(store.data.sessions[0].photo)
-        let url = try scratch().appendingPathComponent("roundtrip.json")
-        try JSONEncoder().encode(store.data).write(to: url, options: .atomic)
-        let reopened = JournalStore(url: url)
-        XCTAssertNil(reopened.error)
-        XCTAssertEqual(reopened.data.players, store.data.players)
-        XCTAssertEqual(reopened.data.sessions, store.data.sessions)
-    }
-
     func testSyncMigratesAndRetriesWithoutDuplicates() async throws {
         try await SyncStorageScenarios.migrationAndRetry(in: scratch())
     }
@@ -167,23 +139,6 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNotEqual(signedOut, try page())
     }
 
-    func testCorruptJournalAndFailedWriteArePreserved() throws {
-        let root = try scratch()
-        let url = root.appendingPathComponent("corrupt.json")
-        let bytes = Data("invalid synthetic JSON".utf8)
-        try bytes.write(to: url)
-        let corrupt = JournalStore(url: url)
-        XCTAssertNotNil(corrupt.error)
-        XCTAssertThrowsError(try corrupt.renameMe("Do not save"))
-        XCTAssertThrowsError(try corrupt.save(GameSession(game: "Blocked"), players: []))
-        XCTAssertEqual(try Data(contentsOf: url), bytes)
-        let failed = JournalStore(url: root.appendingPathComponent("missing/journal.json"))
-        let original = failed.me
-        XCTAssertThrowsError(try failed.renameMe("Do not save"))
-        XCTAssertEqual(failed.me, original)
-        XCTAssertTrue(failed.data.sessions.isEmpty)
-    }
-
     func testHistoryAndPlayersReflectSavedRecords() throws {
         let store = JournalStore(url: try scratch().appendingPathComponent("empty.json"))
         let emptyHistory = try render(HistoryView(path: .constant([])).environment(store))
@@ -237,48 +192,6 @@ final class ApplicationTests: XCTestCase {
         }.environment(store)))
     }
 
-    func testPlayAgainDraftPrefillsGameAndPlayersAndResetsResults() throws {
-        let (_, _, source) = try fixture()
-        let calendar = Calendar.current
-        let before = Date()
-        let draft = source.playAgainDraft()
-        let after = Date()
-
-        XCTAssertEqual(draft.game, source.game)
-        XCTAssertEqual(draft.entries.map(\.playerID), source.entries.map(\.playerID))
-        XCTAssertTrue(calendar.isDate(draft.date, inSameDayAs: before) ||
-                      calendar.isDate(draft.date, inSameDayAs: after))
-        XCTAssertTrue(draft.entries.allSatisfy { $0.score.isEmpty && !$0.isWinner })
-        XCTAssertEqual(draft.rating, 0)
-        XCTAssertEqual(draft.notes, "")
-        XCTAssertNil(draft.photo)
-
-        let nextDraft = source.playAgainDraft()
-        XCTAssertEqual(Set([source.id, draft.id, nextDraft.id]).count, 3)
-        let allEntryIDs = (source.entries + draft.entries + nextDraft.entries).map(\.id)
-        XCTAssertEqual(Set(allEntryIDs).count, allEntryIDs.count)
-    }
-
-    func testPlayAgainDraftDoesNotWriteUntilSavedAndSavePreservesSource() throws {
-        let url = try scratch().appendingPathComponent("replay.json")
-        let (store, _, source) = try fixture(journalURL: url)
-        let originalSessions = store.data.sessions
-        let originalBytes = try Data(contentsOf: url)
-
-        let discarded = source.playAgainDraft()
-        XCTAssertEqual(store.data.sessions, originalSessions)
-        XCTAssertEqual(try Data(contentsOf: url), originalBytes)
-
-        var saved = source.playAgainDraft()
-        XCTAssertNotEqual(saved.id, discarded.id)
-        saved.entries[0].score = "81"
-        saved.notes = "New session notes"
-        try store.save(saved, players: store.data.players)
-
-        XCTAssertEqual(store.data.sessions, originalSessions + [saved])
-        XCTAssertEqual(JournalStore(url: url).data.sessions, originalSessions + [saved])
-    }
-
     func testRecapExportsThePreviewAsPNG() async throws {
         let (store, _, session) = try fixture()
         let recap = SessionRecap(session: session, store: store)
@@ -308,8 +221,15 @@ final class ApplicationTests: XCTestCase {
         edited.rating = 1
         edited.photo = nil
         let editedRecap = SessionRecap(session: edited, store: store)
+        XCTAssertNil(editedRecap.photo)
         let editedPreview = RecapRendering(recap: editedRecap, includePhoto: false)
         XCTAssertEqual(try XCTUnwrap(editedPreview.output).item.data, plain.item.data)
+        edited.photo = Data([0x00])
+        let unreadable = SessionRecap(session: edited, store: store)
+        XCTAssertNil(unreadable.photo)
+        let unreadablePreview = RecapRendering(recap: unreadable, includePhoto: true)
+        XCTAssertFalse(unreadablePreview.includesPhoto)
+        XCTAssertEqual(try XCTUnwrap(unreadablePreview.output).item.data, plain.item.data)
     }
 
     func testPlayerProfileAndHeadToHeadReflectOutcomes() throws {
@@ -321,31 +241,6 @@ final class ApplicationTests: XCTestCase {
         let profile = try render(ProfileView(onShowPlayers: {}).environment(store))
         try store.renameMe("Synthetic renamed player")
         XCTAssertNotEqual(profile, try render(ProfileView(onShowPlayers: {}).environment(store)))
-    }
-
-    func testProfileSessionCountUpdatesWhenRecordsAreAddedAndRemoved() throws {
-        let store = JournalStore(url: try scratch().appendingPathComponent("synthetic.json"))
-        let opponent = Player(name: "Synthetic opponent")
-        let first = GameSession(game: "Synthetic rematch", entries: [Entry(playerID: opponent.id)])
-        let second = GameSession(game: first.game, entries: [Entry(playerID: opponent.id)])
-
-        // Neither record includes Me. The heading counts all records, not games or personal plays.
-        func countLabel() -> String? {
-            SessionHistoryHeading(totalCount: store.data.sessions.count).accessibilityCountLabel
-        }
-        XCTAssertNil(SessionHistoryHeading(totalCount: nil).accessibilityCountLabel)
-        XCTAssertEqual(countLabel(), "0 logged sessions")
-
-        try store.save(first, players: [opponent])
-        XCTAssertEqual(countLabel(), "1 logged session")
-        try store.save(second, players: [])
-        XCTAssertEqual(countLabel(), "2 logged sessions")
-        XCTAssertEqual(PlayerStats.calculate(store.me.id, sessions: store.data.sessions).played, 0)
-
-        try store.deleteSession(second.id)
-        XCTAssertEqual(countLabel(), "1 logged session")
-        try store.deleteSession(first.id)
-        XCTAssertEqual(countLabel(), "0 logged sessions")
     }
 
     func testArtworkRatingsPhotosAndLaunch() throws {

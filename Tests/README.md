@@ -15,9 +15,12 @@ Run from the repository root:
 
 ```sh
 python3 -B -m unittest discover -s Tests -p 'test_*.py' -v
-bash scripts/ci/foundation-tests.sh
+bash scripts/ci/foundation-tests.sh --coverage
 bash scripts/ci/ios-tests.sh --disposable-host
-python3 scripts/ci/coverage_gate.py build/ci/coverage.json --summary build/ci/coverage.md
+python3 scripts/ci/coverage_gate.py build/ci/coverage.json \
+  --native-lcov build/ci/foundation/model-tests.lcov \
+  --native-lcov build/ci/foundation/store-tests.lcov \
+  --xcresult build/ci/TestResults.xcresult --summary build/ci/coverage.md
 ```
 
 The iOS script requires `--disposable-host` to make this environment requirement
@@ -40,12 +43,11 @@ xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
   CODE_SIGNING_ALLOWED=NO build-for-testing
 ```
 
-The PR checks run the full native suite and enforce 70% app coverage. Report
-XCTest results from a test run. For an optional targeted run during debugging or
-screenshot capture in the full-access workflow, invoke the trusted host helper
-supplied with the ticket from the checkout and pass
-`--only-testing <target>/<class>/<method>`. The helper uses its dedicated iPhone
-or an owned temporary iPhone if that phone is busy.
+The PR checks run the fast Swift and iOS suites and enforce 70% combined app line coverage. Do not
+report a compile as a passing XCTest run. A targeted native run is optional for
+debugging or screenshots; use the trusted Symphony helper in the full-access
+workflow with `--only-testing <target>/<class>/<method>`. It uses its dedicated
+iPhone or an owned temporary iPhone if that phone is busy.
 
 A repeat run refuses to reuse `build/ci/TestResults.xcresult`; move that bundle
 aside first. Reports from an earlier run are cleared before testing. Any compiler
@@ -55,7 +57,7 @@ failure to report missing coverage; it cannot turn a failed test job green.
 ## What is measured
 
 The shared scheme instruments the **GameJournal application target**. The iOS
-XCTest suite runs production persistence/statistics code and renders the actual
+XCTest suite exercises platform integration and renders the actual
 SwiftUI history, player list, session details, editor, profiles, launch, and
 artwork with synthetic fixtures. Image comparisons check that changing records
 changes the rendered screens. Tests also cover the iCloud Sync page at the
@@ -73,7 +75,11 @@ points, keyboard dismissal, and persistence across launches.
 preview, native share sheet, and saved journal bytes after dismissal.
 
 `Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
-regression executables. The [two-device checklist](../docs/icloud-sync.md#two-device-checks)
+regression executables. They check model and persistence behavior, including
+replay, recap text, profile counts, and invalid or unwritable journals.
+Use `--coverage` to collect per-source-line LCOV reports via Apple’s Swift
+compiler and LLVM tools. For a fast Symphony check, omit the flag.
+The [two-device checklist](../docs/icloud-sync.md#two-device-checks)
 covers live CloudKit and provisioning verification.
 
 `xccov view --report --json` exports the result bundle. The gate inventories
@@ -83,7 +89,11 @@ An unbuilt or missing production file, empty report, malformed counts, duplicate
 entry, or inconsistent fraction fails the job. The threshold applies to the
 aggregate across all production Swift files.
 
-Only executable application lines are in the denominator. `Tests/`, generated
+The gate combines the Xcode archive’s physical source-line counts with both
+fast Swift reports by source path and line number, from the same checkout.
+A line is covered if either runtime executes it and is counted only once.
+The denominator is the union of executable application lines, including
+all iOS-only code. Missing or invalid required reports fail the job. `Tests/`, generated
 build/toolchain sources, and third-party files outside the application source
 tree do not count. There are currently no third-party application sources. Do not
 move application code out of the source tree or add exclusions to meet the gate.
@@ -92,13 +102,16 @@ The gate prints per-file and aggregate **covered lines / executable lines** and
 the aggregate percentage. It sums line counts, rather than averaging file
 percentages. It passes exactly when `covered * 10 >= total * 7`, so even 69.999%
 fails. The Markdown table appears in the Actions job summary; the JSON, Markdown,
-and `.xcresult` are retained as workflow artifacts for 14 days.
+the two LCOV reports, and `.xcresult` are retained as workflow artifacts for 14 days.
 
 To re-check an existing result bundle:
 
 ```sh
 xcrun xccov view --report --json build/ci/TestResults.xcresult > build/ci/coverage.json
-python3 scripts/ci/coverage_gate.py build/ci/coverage.json --summary build/ci/coverage.md
+python3 scripts/ci/coverage_gate.py build/ci/coverage.json \
+  --native-lcov build/ci/foundation/model-tests.lcov \
+  --native-lcov build/ci/foundation/store-tests.lcov \
+  --xcresult build/ci/TestResults.xcresult --summary build/ci/coverage.md
 ```
 
 The Python gate suite invokes the real CLI with synthetic xccov reports and

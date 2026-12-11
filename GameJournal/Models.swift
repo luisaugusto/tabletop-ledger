@@ -101,3 +101,48 @@ struct PlayerStats {
         return .init(played: played.count, wins: wins.count, decided: decided.count)
     }
 }
+
+enum SessionHistoryCount {
+    static func accessibilityLabel(for totalCount: Int?) -> String? {
+        totalCount.map { count in
+            count == 1 ? String(localized: "\(count) logged session") : String(localized: "\(count) logged sessions")
+        }
+    }
+}
+
+struct SessionRecapContent {
+    struct Row: Identifiable {
+        let id: UUID
+        let name: String
+        let score: String
+        let isWinner: Bool
+
+        var hasScore: Bool { !score.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    let game: String
+    let rows: [Row]
+    let winnerCount: Int
+
+    var winnerLabel: String { winnerCount > 1 ? "Co-winner" : "Winner" }
+
+    init(session: GameSession, playerName: (UUID) -> String) {
+        game = session.game
+        rows = session.entries.map { entry in
+            Row(id: entry.id, name: playerName(entry.playerID), score: entry.score, isWinner: entry.isWinner)
+        }
+        winnerCount = rows.filter(\.isWinner).count
+    }
+
+    func accessibilitySummary(includesPhoto: Bool) -> String {
+        var parts = [game]
+        for row in rows {
+            parts.append(row.name)
+            parts.append(row.hasScore ? row.score : "No score")
+            if row.isWinner { parts.append(winnerLabel) }
+        }
+        if winnerCount == 0 { parts.append("No winner recorded") }
+        parts.append(includesPhoto ? "Session photo included" : "Session photo excluded")
+        return parts.joined(separator: ". ")
+    }
+}

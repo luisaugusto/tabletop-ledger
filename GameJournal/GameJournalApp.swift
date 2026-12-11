@@ -78,7 +78,7 @@ enum SessionRoute: Hashable {
     @MainActor @ViewBuilder var destination: some View {
         switch self {
         case .session(let id): SessionDetail(sessionID: id)
-        case .allSessions: AllSessionsView()
+        case .allSessions: AllSessionsView(sessionRoute: SessionRoute.session)
         }
     }
 }
@@ -178,6 +178,7 @@ struct HistoryView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("open-all-sessions")
             }
             .background(.white.opacity(0.58), in: RoundedRectangle(cornerRadius: 18))
             .overlay {
@@ -339,55 +340,6 @@ private struct HistorySummaryCard: View {
     }
 }
 
-struct AllSessionsView: View {
-    @Environment(JournalStore.self) private var store
-    private let initialFilter: SessionFilter?
-
-    init(initialFilter: SessionFilter? = nil) {
-        self.initialFilter = initialFilter
-    }
-
-    var body: some View {
-        let journal = store.data
-        let count = journal.sessions.count
-        let countText: LocalizedStringKey = count == 1 ? "\(count) logged session" : "\(count) logged sessions"
-        let sessions = journal.sessionsNewestFirst(matching: initialFilter)
-
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(countText)
-                        .foregroundStyle(.secondary)
-                    if case .gameTitle(let title)? = initialFilter {
-                        Text("Showing \(title)")
-                            .foregroundStyle(Theme.forest)
-                    }
-                }
-                .font(.subheadline)
-
-                if sessions.isEmpty {
-                    ContentUnavailableView(count == 0 ? "No sessions yet" : "No matching sessions", systemImage: "dice")
-                        .frame(maxWidth: .infinity)
-                }
-
-                ForEach(sessions) { session in
-                    NavigationLink(value: SessionRoute.session(session.id)) {
-                        SessionCard(session: session)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("all-sessions-session-\(session.id.uuidString)")
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 20)
-        }
-        .background(Theme.cream)
-        .navigationTitle("All Sessions")
-        .navigationBarTitleDisplayMode(.large)
-        .toolbar(.visible, for: .navigationBar)
-    }
-}
 struct StatsCard: View {
     @Environment(JournalStore.self) var store
     var player: Player
@@ -442,13 +394,16 @@ struct StatsCard: View {
 }
 struct SessionCard: View {
     @Environment(JournalStore.self) var store
+    @Environment(\.calendar) private var calendar
+    @Environment(\.timeZone) private var timeZone
     var session: GameSession
     var body: some View {
         HStack(spacing: 13) {
             PhotoTile(data: session.photo).frame(width: 82, height: 100).clipShape(RoundedRectangle(cornerRadius: 14))
             VStack(alignment: .leading, spacing: 6) {
                 Text(session.game).font(.headline).foregroundStyle(Theme.forest)
-                Text(session.date, format: .dateTime.month(.abbreviated).day().year()).font(.caption).foregroundStyle(.secondary)
+                Text(session.date, format: Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: timeZone))
+                    .font(.caption).foregroundStyle(.secondary)
                 Label("\(session.entries.count) players", systemImage: "person.2").font(.caption)
                 if session.rating > 0 { Stars(rating: session.rating).font(.caption) }
                 let winners = session.entries.filter(\.isWinner)

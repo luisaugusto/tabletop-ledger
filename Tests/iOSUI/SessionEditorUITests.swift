@@ -5,6 +5,7 @@ final class SessionEditorUITests: XCTestCase {
     func testRecentTitlesAndManualEntry() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
         app.launch()
         defer { app.terminate() }
@@ -77,6 +78,11 @@ final class SessionEditorUITests: XCTestCase {
         for name in titles {
             XCTAssertTrue(app.staticTexts[name].exists)
         }
+
+        app.tabBars.buttons["Me"].tap()
+        let heading = app.descendants(matching: .any).matching(identifier: "session-history-heading").firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 8))
+        XCTAssertTrue(heading.label.contains("3 logged sessions"), "Expected the profile heading to expose the total session count.")
     }
 
     private func discardChanges(in app: XCUIApplication) {

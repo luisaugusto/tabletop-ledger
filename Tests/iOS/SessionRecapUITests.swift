@@ -45,6 +45,24 @@ final class SessionRecapUITests: XCTestCase {
         assertBackReturnsToHistory(sessionCount: 1, in: app)
     }
 
+    func testEditingFromAllSessionsOpensUpdatedDetailFromHistoryRoot() throws {
+        let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
+        let app = try launch(journalWith: session)
+        let seeAll = app.buttons["See all 1 session"]
+        XCTAssertTrue(seeAll.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        seeAll.tap()
+        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 8))
+        let saved = app.staticTexts[session.game]
+        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        saved.tap()
+
+        enterScoreAndSaveSession(in: app)
+
+        assertSessionDetail(session.game, in: app)
+        XCTAssertTrue(app.staticTexts["81"].waitForExistence(timeout: 8))
+        assertBackReturnsToHistory(sessionCount: 1, in: app)
+    }
+
     func testEditingFromPlayerHistoryOpensUpdatedDetailInHistory() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
         let app = try launch(journalWith: session)
@@ -239,7 +257,8 @@ final class SessionRecapUITests: XCTestCase {
 
     private func assertBackReturnsToHistory(sessionCount: Int, in app: XCUIApplication) {
         app.returnToHistoryFromSession()
-        XCTAssertTrue(app.staticTexts["\(sessionCount) logged"].exists)
+        let seeAll = sessionCount == 1 ? "See all 1 session" : "See all \(sessionCount) sessions"
+        XCTAssertTrue(app.buttons[seeAll].exists)
     }
 
     private func openPreview(for session: GameSession, in app: XCUIApplication) {

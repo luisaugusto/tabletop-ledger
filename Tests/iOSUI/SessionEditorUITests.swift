@@ -54,7 +54,7 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertFalse(recentGames.exists)
         discardChanges(in: app)
 
-        app.staticTexts["Atlas of Glass"].tap()
+        recentSession("Atlas of Glass", in: app).tap()
         let sessionActions = app.buttons["session-actions"]
         XCTAssertTrue(sessionActions.wait(for: \.isHittable, toEqual: true, timeout: 12))
         sessionActions.tap()
@@ -74,15 +74,22 @@ final class SessionEditorUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.staticTexts["3 logged"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["See all 3 sessions"].waitForExistence(timeout: 10))
         for name in titles {
-            XCTAssertTrue(app.staticTexts[name].exists)
+            XCTAssertTrue(recentSession(name, in: app).exists)
         }
 
         app.tabBars.buttons["Me"].tap()
         let heading = app.descendants(matching: .any).matching(identifier: "session-history-heading").firstMatch
         XCTAssertTrue(heading.waitForExistence(timeout: 8))
         XCTAssertTrue(heading.label.contains("3 logged sessions"), "Expected the profile heading to expose the total session count.")
+    }
+
+    private func recentSession(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
+                                  "history-session-", "\(title),"))
+            .firstMatch
     }
 
     private func discardChanges(in app: XCUIApplication) {

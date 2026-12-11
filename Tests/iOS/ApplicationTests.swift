@@ -79,12 +79,13 @@ final class ApplicationTests: XCTestCase {
 
     func testHistoryAndPlayersReflectSavedRecords() throws {
         let store = JournalStore(url: try scratch().appendingPathComponent("empty.json"))
-        let emptyHistory = try render(HistoryView(path: .constant([])).environment(store))
+        let history = HistoryView(path: .constant([]), openMe: {}).environment(store)
+        let emptyHistory = try render(history)
         let emptyPlayers = try render(PlayersView().environment(store))
         let alex = Player(name: "Synthetic Alex")
         try store.save(GameSession(game: "Synthetic game", entries: [Entry(playerID: store.me.id),
                        Entry(playerID: alex.id, isWinner: true)], rating: 3), players: [alex])
-        XCTAssertNotEqual(emptyHistory, try render(HistoryView(path: .constant([])).environment(store)))
+        XCTAssertNotEqual(emptyHistory, try render(history))
         XCTAssertNotEqual(emptyPlayers, try render(PlayersView().environment(store)))
     }
 
@@ -207,6 +208,20 @@ final class ApplicationTests: XCTestCase {
         let unreadablePreview = RecapRendering(recap: unreadable, includePhoto: true)
         XCTAssertFalse(unreadablePreview.includesPhoto)
         XCTAssertEqual(try XCTUnwrap(unreadablePreview.output).item.data, plain.item.data)
+    }
+
+    func testRecapShowsBreakdownTotalsAndBlankScores() throws {
+        let (store, _, session) = try fixture()
+        let buildings = ScoreCategory(name: "Buildings")
+        let penalties = ScoreCategory(name: "Penalties")
+        var breakdown = session
+        breakdown.scoreFormat = .breakdown
+        breakdown.scoreCategories = [buildings, penalties]
+        breakdown.entries[0].subtotals = [buildings.id: "36", penalties.id: "-4"]
+
+        let recap = SessionRecap(session: breakdown, store: store)
+        XCTAssertEqual(recap.rows.map(\.score), [Decimal(32).formatted(), nil, nil])
+        XCTAssertEqual(recap.rows.map(\.isWinner), [true, true, false])
     }
 
     func testPlayerProfileAndHeadToHeadReflectOutcomes() throws {

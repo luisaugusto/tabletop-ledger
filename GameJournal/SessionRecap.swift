@@ -262,7 +262,7 @@ private struct ForestRecapCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(row.hasScore ? row.score : "—")
+            Text(row.score ?? "—")
                 .font(.system(size: 24, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(row.hasScore ? Theme.forest : Theme.ink.opacity(0.60))

@@ -10,7 +10,40 @@ struct Entry: Identifiable, Codable, Hashable {
     var playerID: UUID
     var score: String = ""
     var isWinner = false
+    var subtotals: [UUID: String] = [:]
+
+    func subtotal(for categoryID: UUID) -> ScoreSubtotal {
+        ScoreSubtotal(subtotals[categoryID, default: ""])
+    }
 }
+
+enum ScoreFormat: String, Codable {
+    case single
+    case breakdown
+}
+
+struct ScoreCategory: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+}
+
+enum ScoreSubtotal: Equatable {
+    case blank
+    case points(Int)
+    case invalid
+
+    init(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            self = .blank
+        } else if let points = Int(trimmed.replacingOccurrences(of: "−", with: "-")) {
+            self = .points(points)
+        } else {
+            self = .invalid
+        }
+    }
+}
+
 struct GameSession: Identifiable, Codable, Hashable {
     var id = UUID()
     var game: String = ""
@@ -19,6 +52,41 @@ struct GameSession: Identifiable, Codable, Hashable {
     var rating = 0
     var notes = ""
     var photo: Data? = nil
+    var scoreFormat: ScoreFormat = .single
+    var scoreCategories: [ScoreCategory] = []
+
+    func breakdownTotal(for entry: Entry) -> Decimal? {
+        var total = Decimal.zero
+        var hasSubtotal = false
+        for category in scoreCategories {
+            switch entry.subtotal(for: category.id) {
+            case .blank:
+                continue
+            case .points(let points):
+                total += Decimal(points)
+                hasSubtotal = true
+            case .invalid:
+                return nil
+            }
+        }
+        return hasSubtotal ? total : nil
+    }
+
+    func finalScore(for entry: Entry) -> String? {
+        switch scoreFormat {
+        case .single:
+            return entry.score.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : entry.score
+        case .breakdown:
+            return breakdownTotal(for: entry)?.formatted()
+        }
+    }
+
+    mutating func removeScoreCategory(_ id: UUID) {
+        scoreCategories.removeAll { $0.id == id }
+        for index in entries.indices {
+            entries[index].subtotals.removeValue(forKey: id)
+        }
+    }
 
     static func recentTitles(in sessions: [GameSession], matching query: String) -> [String] {
         let foldedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -41,6 +109,34 @@ struct GameSession: Identifiable, Codable, Hashable {
         GameSession(game: game, entries: entries.map { Entry(playerID: $0.playerID) })
     }
 }
+
+// Journals written before score breakdowns omit the new keys.
+extension Entry {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        playerID = try container.decode(UUID.self, forKey: .playerID)
+        score = try container.decode(String.self, forKey: .score)
+        isWinner = try container.decode(Bool.self, forKey: .isWinner)
+        subtotals = try container.decodeIfPresent([UUID: String].self, forKey: .subtotals) ?? [:]
+    }
+}
+
+extension GameSession {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        game = try container.decode(String.self, forKey: .game)
+        date = try container.decode(Date.self, forKey: .date)
+        entries = try container.decode([Entry].self, forKey: .entries)
+        rating = try container.decode(Int.self, forKey: .rating)
+        notes = try container.decode(String.self, forKey: .notes)
+        photo = try container.decodeIfPresent(Data.self, forKey: .photo)
+        scoreFormat = try container.decodeIfPresent(ScoreFormat.self, forKey: .scoreFormat) ?? .single
+        scoreCategories = try container.decodeIfPresent([ScoreCategory].self, forKey: .scoreCategories) ?? []
+    }
+}
+
 enum SessionFilter {
     case gameTitle(String)
 }
@@ -76,6 +172,30 @@ struct PlayerStats {
         let wins = decided.filter { $0.entries.contains { $0.playerID == playerID && $0.isWinner } }
         return .init(played: played.count, wins: wins.count, decided: decided.count)
     }
+
+    static func companionCount(_ playerID: UUID, sessions: [GameSession]) -> Int {
+        let played = sessions.filter { $0.entries.contains { $0.playerID == playerID } }
+        return Set(played.flatMap { $0.entries.map(\.playerID) }).subtracting([playerID]).count
+    }
+}
+
+struct HistorySummary {
+    let start: Date
+    let today: Date
+    let stats: PlayerStats
+    let companionCount: Int
+
+    init(playerID: UUID, sessions: [GameSession], now: Date, calendar: Calendar) {
+        let today = calendar.startOfDay(for: now)
+        let start = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -29, to: today) ?? today)
+        let tomorrow = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: today) ?? today)
+        let window = sessions.filter { $0.date >= start && $0.date < tomorrow }
+
+        self.start = start
+        self.today = today
+        stats = PlayerStats.calculate(playerID, sessions: window)
+        companionCount = PlayerStats.companionCount(playerID, sessions: window)
+    }
 }
 
 enum SessionHistoryCount {
@@ -90,10 +210,10 @@ struct SessionRecapContent {
     struct Row: Identifiable {
         let id: UUID
         let name: String
-        let score: String
+        let score: String?
         let isWinner: Bool
 
-        var hasScore: Bool { !score.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        var hasScore: Bool { score != nil }
     }
 
     let game: String
@@ -105,7 +225,7 @@ struct SessionRecapContent {
     init(session: GameSession, playerName: (UUID) -> String) {
         game = session.game
         rows = session.entries.map { entry in
-            Row(id: entry.id, name: playerName(entry.playerID), score: entry.score, isWinner: entry.isWinner)
+            Row(id: entry.id, name: playerName(entry.playerID), score: session.finalScore(for: entry), isWinner: entry.isWinner)
         }
         winnerCount = rows.filter(\.isWinner).count
     }
@@ -114,7 +234,7 @@ struct SessionRecapContent {
         var parts = [game]
         for row in rows {
             parts.append(row.name)
-            parts.append(row.hasScore ? row.score : "No score")
+            parts.append(row.score ?? "No score")
             if row.isWinner { parts.append(winnerLabel) }
         }
         if winnerCount == 0 { parts.append("No winner recorded") }

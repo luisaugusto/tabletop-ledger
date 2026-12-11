@@ -1,5 +1,9 @@
 import SwiftUI
 
+private enum ProfileDestination: Hashable {
+    case allSessions
+}
+
 struct ProfileView: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
@@ -35,6 +39,7 @@ struct ProfileView: View {
             }
             .background(Theme.cream)
             .navigationTitle(me.name)
+            .navigationDestination(for: ProfileDestination.self) { _ in AllSessionsView() }
             .toolbarBackground(Theme.cream, for: .navigationBar)
             .toolbar {
                 Button("Edit name") {
@@ -86,9 +91,7 @@ struct ProfileSessionsLink: View {
     var body: some View {
         let countLabel = Text("\(count) logged").font(.subheadline).foregroundStyle(profileSecondary)
         let shape = RoundedRectangle(cornerRadius: 16)
-        NavigationLink {
-            AllSessionsView()
-        } label: {
+        NavigationLink(value: ProfileDestination.allSessions) {
             HStack(spacing: 12) {
                 Image(systemName: "list.bullet").accessibilityHidden(true)
                 ViewThatFits(in: .horizontal) {

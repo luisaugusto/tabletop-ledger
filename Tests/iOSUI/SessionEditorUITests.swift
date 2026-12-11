@@ -29,8 +29,10 @@ final class SessionEditorUITests: XCTestCase {
             title.typeText("\n")
             XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Done should dismiss the keyboard")
             XCTAssertEqual(title.value as? String, name)
-            app.buttons["Save session"].tap()
-            XCTAssertTrue(logGame.waitForExistence(timeout: 5))
+            app.tapSaveSession()
+            XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 8))
+            app.returnToHistoryFromSession()
         }
 
         logGame.tap()

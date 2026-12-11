@@ -6,11 +6,11 @@ struct AllSessionsView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @Environment(\.locale) private var locale
-    private let sessionRoute: ((UUID) -> HistoryView.Route)?
+    private let sessionRoute: ((UUID) -> SessionRoute)?
     @State private var filters: SessionFilters
     @State private var showingFilters = false
 
-    init(initialFilter: SessionFilter? = nil, sessionRoute: ((UUID) -> HistoryView.Route)? = nil) {
+    init(initialFilter: SessionFilter? = nil, sessionRoute: ((UUID) -> SessionRoute)? = nil) {
         self.sessionRoute = sessionRoute
         if case .gameTitle(let title)? = initialFilter {
             _filters = State(initialValue: SessionFilters(gameTitle: JournalData.gameTitleLabel(title)))

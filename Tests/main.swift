@@ -23,6 +23,47 @@ assert(disk.sessions[0].photo == withPhoto.photo)
 try FileManager.default.removeItem(at: url)
 print("PASS: photo byte persistence, atomic disk read/write, multiple winners, loss, no-result exclusion, empty denominator, JSON round-trip")
 
+let buildings = ScoreCategory(name: "Buildings")
+let milestones = ScoreCategory(name: "Milestones")
+let penalties = ScoreCategory(name: "Penalties")
+var breakdown = GameSession(
+    entries: [Entry(playerID: me.id, score: "2nd", isWinner: true)],
+    scoreFormat: .breakdown,
+    scoreCategories: [buildings, milestones, penalties]
+)
+assert(breakdown.finalScore(for: breakdown.entries[0]) == nil, "Every subtotal is blank")
+breakdown.entries[0].subtotals[buildings.id] = "0"
+assert(breakdown.breakdownTotal(for: breakdown.entries[0]) == 0, "Explicit zero is a score")
+breakdown.entries[0].subtotals = [buildings.id: "4", penalties.id: "−4"]
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "0", "Entered subtotals sum to zero")
+breakdown.entries[0].subtotals = [buildings.id: " 36 ", milestones.id: "+0", penalties.id: "-4"]
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "32", "Signed subtotals add up")
+for invalid in ["-", "1.5", "text", "\(Int.max)0"] {
+    breakdown.entries[0].subtotals[penalties.id] = invalid
+    assert(breakdown.entries[0].subtotal(for: penalties.id) == .invalid)
+    assert(breakdown.finalScore(for: breakdown.entries[0]) == nil, "Invalid subtotal masks the total")
+}
+breakdown.entries[0].subtotals = [buildings.id: String(Int.max), milestones.id: "1", penalties.id: "-1"]
+assert(breakdown.breakdownTotal(for: breakdown.entries[0]) == Decimal(Int.max), "Totals avoid intermediate overflow")
+breakdown.entries[0].subtotals = [buildings.id: "36", milestones.id: "0", penalties.id: "-4"]
+breakdown.scoreFormat = .single
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "2nd", "Single scores keep their original text")
+breakdown.scoreFormat = .breakdown
+breakdown.scoreCategories[0].name = "Structures"
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "32", "Renaming keeps the subtotal")
+breakdown.removeScoreCategory(penalties.id)
+assert(breakdown.entries[0].subtotals[penalties.id] == nil)
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "36", "Removal recomputes the total")
+assert(breakdown.entries[0].isWinner, "Score changes keep the selected winner")
+print("PASS: score parsing, blank and zero totals, signed sums, overflow, format switching, category rename and removal")
+
+let scoringReplay = breakdown.playAgainDraft()
+assert(scoringReplay.scoreFormat == .single && scoringReplay.scoreCategories.isEmpty, "Replay starts with the default scoring format")
+assert(scoringReplay.entries.map(\.playerID) == breakdown.entries.map(\.playerID), "Replay keeps the players")
+assert(scoringReplay.entries.allSatisfy { $0.score.isEmpty && $0.subtotals.isEmpty && !$0.isWinner }, "Replay clears both kinds of scores and the winner")
+assert(breakdown.finalScore(for: breakdown.entries[0]) == "36", "Replay leaves the source breakdown intact")
+print("PASS: Play Again from a scored breakdown creates a draft with fresh scoring")
+
 let older = Date(timeIntervalSince1970: 1)
 let tied = Date(timeIntervalSince1970: 2)
 let newest = Date(timeIntervalSince1970: 3)

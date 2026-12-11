@@ -79,6 +79,9 @@ checks keyboard dismissal, and relaunches to verify the saved sessions. It opens
 a saved session from History, exercises the recap preview and native share sheet,
 and verifies saved journal bytes after dismissal.
 
+`ScoringUITests` drives taps and keyboard input in the session editor, then
+relaunches the app against the same isolated journal to verify saved scores.
+
 `Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
 regression executables. They check model and persistence behavior, including
 replay, recap text, profile counts, and invalid or unwritable journals.

@@ -8,6 +8,12 @@ struct SessionEditor: View {
         let categoryID: UUID
     }
 
+    private struct PlayerChoice: Identifiable {
+        let name: String
+        var clearsManualName = false
+        var id: String { name }
+    }
+
     @Environment(JournalStore.self) var store
     @Environment(\.dismiss) var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -21,6 +27,9 @@ struct SessionEditor: View {
     @State private var playerToRemove: Entry?
     @State private var subtotalToReveal: SubtotalField?
     @FocusState private var focusedSubtotal: SubtotalField?
+    @State private var showContacts = false
+    @State private var showMissingName = false
+    @State private var playerChoice: PlayerChoice?
     @State private var photoItem: PhotosPickerItem?
     @State private var showCamera = false
     @State private var error: String?
@@ -75,6 +84,18 @@ struct SessionEditor: View {
         .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) { Button("Discard changes", role: .destructive) { dismiss() }; Button("Keep editing", role: .cancel) {} }
         .alert("Couldn’t complete that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         .sheet(isPresented: $showCamera) { CameraPicker { image in if let image { session.photo = resized(image) }; showCamera = false } }
+        .background {
+            ContactPicker(isPresented: showContacts) { outcome in
+                showContacts = false
+                resolvePickedContact(outcome)
+            }
+        }
+        .sheet(item: $playerChoice, content: playerChoiceSheet)
+        .alert("No name to add", isPresented: $showMissingName) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("You can enter the player’s name in the editor.")
+        }
         .task(id: photoItem) {
             guard let photoItem else { return }
             importing = true
@@ -378,7 +399,7 @@ struct SessionEditor: View {
         return VStack(spacing: 10) {
             Menu {
                 ForEach(availablePlayers) { player in
-                    Button(player.name) { session.entries.append(Entry(playerID: player.id)) }
+                    Button(playerLabel(player)) { addPlayer(player) }
                 }
             } label: {
                 Label("Add existing player", systemImage: "person.badge.plus")
@@ -393,10 +414,11 @@ struct SessionEditor: View {
                     .padding(.horizontal, 12)
                     .frame(minHeight: 44)
                     .background(fieldBackground)
-                Button("Add") { addPlayer() }
+                Button("Add", action: addManualPlayer)
                     .frame(minHeight: 44)
                     .disabled(newPlayer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            contactsButton
         }
     }
 
@@ -412,15 +434,164 @@ struct SessionEditor: View {
         }
     }
 
-    private func playerName(_ id: UUID) -> String { players.first { $0.id == id }?.name ?? "Player" }
+    private func playerName(_ id: UUID) -> String {
+        players.first { $0.id == id }.map(playerLabel) ?? "Player"
+    }
 
-    private func addPlayer() {
+    private var contactsButton: some View {
+        Button {
+            showContacts = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "person.crop.rectangle").font(.title3).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Choose from Contacts").font(.subheadline.weight(.semibold))
+                    Text("Uses only the selected name").font(.caption).foregroundStyle(.secondary)
+                }.fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.forest)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .background(fieldBackground)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Choose from Contacts")
+        .accessibilityHint("Uses only the selected name")
+    }
+
+    private func resolvePickedContact(_ outcome: ContactPicker.Outcome) {
+        switch outcome {
+        case .selectedName(let name):
+            if matchingPlayers(named: name).isEmpty {
+                addPlayer(Player(name: name))
+            } else {
+                playerChoice = PlayerChoice(name: name)
+            }
+        case .missingName:
+            showMissingName = true
+        case .cancelled:
+            break
+        }
+    }
+
+    private func playerChoiceSheet(for choice: PlayerChoice) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Players with this name").font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(matchingPlayers(named: choice.name)) { player in
+                        playerChoiceRow(player, choice: choice)
+                        Divider()
+                    }
+                    Button {
+                        finishPlayerChoice(choice, with: Player(name: choice.name))
+                    } label: {
+                        Label("Create a new player", systemImage: "person.badge.plus")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.forest)
+                }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 12)
+            }
+            .background(Theme.cream)
+            .foregroundStyle(Theme.ink)
+            .navigationTitle("Add \(choice.name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { playerChoice = nil }
+                }
+            }
+        }
+        .tint(Theme.forest)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Theme.cream)
+    }
+
+    private func playerChoiceRow(_ player: Player, choice: PlayerChoice) -> some View {
+        let name = playerLabel(player)
+        let added = isInSession(player)
+        let latestGame = store.data.sessions.lazy.filter { past in
+            past.entries.contains { $0.playerID == player.id }
+        }.max { $0.date < $1.date }?.game
+        let detail = added ? "In this session" : latestGame.map { "Last played \($0)" } ?? "No past sessions"
+
+        return Button {
+            finishPlayerChoice(choice, with: player)
+        } label: {
+            HStack(spacing: 11) {
+                Image(systemName: "person.crop.circle").font(.title3).foregroundStyle(Theme.forest)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name).font(.subheadline.weight(.semibold))
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }.fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Image(systemName: added ? "checkmark" : "chevron.right")
+                    .font(.caption.weight(.semibold)).foregroundStyle(Theme.forest)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 6)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(added)
+        .accessibilityLabel(name)
+        .accessibilityValue(detail)
+    }
+
+    private func finishPlayerChoice(_ choice: PlayerChoice, with player: Player) {
+        addPlayer(player)
+        if choice.clearsManualName { newPlayer = "" }
+        playerChoice = nil
+    }
+
+    private func matchingPlayers(named name: String) -> [Player] {
+        players.filter {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+
+    private func playerLabel(_ player: Player) -> String {
+        let name = player.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = matchingPlayers(named: name)
+        if matches.count > 1, let index = matches.firstIndex(where: { $0.id == player.id }) {
+            return "\(name) (\(index + 1))"
+        }
+        return name
+    }
+
+    private func isInSession(_ player: Player) -> Bool {
+        session.entries.contains { $0.playerID == player.id }
+    }
+
+    private func addManualPlayer() {
         let name = newPlayer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        let player = players.first { $0.name.caseInsensitiveCompare(name) == .orderedSame } ?? Player(name: name)
-        if !players.contains(where: { $0.id == player.id }) { players.append(player) }
-        if !session.entries.contains(where: { $0.playerID == player.id }) { session.entries.append(Entry(playerID: player.id)) }
+        let matches = matchingPlayers(named: name)
+        if matches.count > 1 {
+            playerChoice = PlayerChoice(name: name, clearsManualName: true)
+            return
+        }
+        addPlayer(matches.first ?? Player(name: name))
         newPlayer = ""
+    }
+
+    private func addPlayer(_ player: Player) {
+        guard !isInSession(player) else { return }
+        if !players.contains(where: { $0.id == player.id }) { players.append(player) }
+        session.entries.append(Entry(playerID: player.id))
     }
 
     private func validateSubtotals() -> Bool {

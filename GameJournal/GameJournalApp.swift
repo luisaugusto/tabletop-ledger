@@ -117,6 +117,56 @@ struct HistoryView: View {
         }
     }
 }
+struct AllSessionsView: View {
+    @Environment(JournalStore.self) private var store
+    private let initialFilter: SessionFilter?
+
+    init(initialFilter: SessionFilter? = nil) {
+        self.initialFilter = initialFilter
+    }
+
+    var body: some View {
+        let journal = store.data
+        let count = journal.sessions.count
+        let countText: LocalizedStringKey = count == 1 ? "\(count) logged session" : "\(count) logged sessions"
+        let sessions = journal.sessionsNewestFirst(matching: initialFilter)
+
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(countText)
+                        .foregroundStyle(.secondary)
+                    if case .gameTitle(let title)? = initialFilter {
+                        Text("Showing \(title)")
+                            .foregroundStyle(Theme.forest)
+                    }
+                }
+                .font(.subheadline)
+
+                if sessions.isEmpty {
+                    ContentUnavailableView(count == 0 ? "No sessions yet" : "No matching sessions", systemImage: "dice")
+                        .frame(maxWidth: .infinity)
+                }
+
+                ForEach(sessions) { session in
+                    NavigationLink {
+                        SessionDetail(sessionID: session.id)
+                    } label: {
+                        SessionCard(session: session)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 20)
+        }
+        .background(Theme.cream)
+        .navigationTitle("All Sessions")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar(.visible, for: .navigationBar)
+    }
+}
 struct StatsCard: View {
     @Environment(JournalStore.self) var store
     var player: Player

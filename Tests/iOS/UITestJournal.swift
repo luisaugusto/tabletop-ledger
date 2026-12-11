@@ -1,4 +1,4 @@
-#if DEBUG && targetEnvironment(simulator)
+#if DEBUG
 import Foundation
 
 /// Selects a scratch journal when the UI test runner supplies a fixture.
@@ -6,27 +6,55 @@ import Foundation
 enum UITestJournal {
     static func open() -> JournalStore? {
         let environment = ProcessInfo.processInfo.environment
-        guard let encoded = environment["TABLETOP_LEDGER_TEST_JOURNAL"],
-              let fixtureID = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] else { return nil }
-        guard let id = UUID(uuidString: fixtureID),
-              let bytes = Data(base64Encoded: encoded) else {
-            preconditionFailure("Invalid UI test journal fixture")
+        let journal = environment["TABLETOP_LEDGER_TEST_JOURNAL"]
+
+        #if targetEnvironment(simulator)
+        if let journal, let fixtureID = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] {
+            guard let id = UUID(uuidString: fixtureID),
+                  let bytes = Data(base64Encoded: journal) else {
+                preconditionFailure("Invalid UI test journal fixture")
+            }
+
+            let url = URL.temporaryDirectory.appending(path: "ui-test-journal-\(id.uuidString).json")
+            return openFixture(bytes, at: url, verifyOnly: environment["TABLETOP_LEDGER_VERIFY_JOURNAL"] == "1")
         }
 
-        let url = URL.temporaryDirectory.appending(path: "ui-test-journal-\(id.uuidString).json")
+        if let run = environment["LEDGER_UI_TEST_RUN"].flatMap(UUID.init(uuidString:)) {
+            let url = URL.temporaryDirectory.appending(path: "ledger-ui-\(run.uuidString).json")
+            return JournalStore(url: url)
+        }
+        #endif
+
+        guard let journal else { return nil }
+
+        // A journal UUID lets persistence tests reopen the same scratch file.
+        let journalID = UUID(uuidString: journal)
+        let id = journalID ?? UUID()
+        let url = URL.temporaryDirectory.appending(path: "test-journal-\(id.uuidString).json")
+        #if targetEnvironment(simulator)
+        if journalID == nil, journal != "empty", journal != "temporary" {
+            return openFixture(Data(journal.utf8), at: url, verifyOnly: false)
+        }
+        #endif
+        return JournalStore(url: url)
+    }
+
+    #if targetEnvironment(simulator)
+    private static func openFixture(_ bytes: Data, at url: URL, verifyOnly: Bool) -> JournalStore {
         do {
-            if environment["TABLETOP_LEDGER_VERIFY_JOURNAL"] == "1" {
+            if verifyOnly {
                 let saved = try Data(contentsOf: url)
                 precondition(saved == bytes, "The UI test journal bytes changed")
             } else {
                 try bytes.write(to: url, options: .atomic)
             }
-            let store = JournalStore(url: url)
-            precondition(store.error == nil, "The UI test journal could not be decoded")
-            return store
         } catch {
             preconditionFailure("Could not open the UI test journal at its scratch URL")
         }
+        let store = JournalStore(url: url)
+        precondition(store.error == nil, "The UI test journal could not be decoded")
+        return store
     }
+    #endif
 }
 #endif

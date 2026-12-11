@@ -20,7 +20,7 @@
       <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A00000000000000000000005" BuildableName="GameJournal.app" BlueprintName="GameJournal" ReferencedContainer="container:GameJournal.xcodeproj"/>
     </CodeCoverageTargets>
     <EnvironmentVariables>
-      <EnvironmentVariable key="TABLETOP_LEDGER_TEST_JOURNAL" value="temporary" isEnabled="YES"/>
+      <EnvironmentVariable key="TABLETOP_LEDGER_TEST_JOURNAL" value="empty" isEnabled="YES"/>
     </EnvironmentVariables>
   </TestAction>
   <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugDocumentVersioning="YES" debugServiceExtension="internal" allowLocationSimulation="YES">

@@ -25,11 +25,9 @@ explicit. It creates a **new disposable iPhone 16 Pro simulator** on a compatibl
 available runtime, runs the shared GameJournal scheme, and deletes only that
 simulator on exit. It never selects a pre-existing device. Simulator storage is managed by
 CoreSimulator; compiler products, reports, and result bundles go in `build/ci/`
-inside this checkout. The hosted app starts with an empty sandbox. Each test
-store uses a separate explicit URL containing synthetic records; camera and
-photo-library access are not requested. Do not run this script in a managed
-worker sharing a personal simulator set; use the trusted Symphony helper below,
-a supervised disposable test environment, or hosted CI.
+inside this checkout. The test launches use temporary journals with synthetic
+records. On a managed worker sharing a personal simulator set, use the trusted
+Symphony helper below, a supervised disposable test environment, or hosted CI.
 
 ### Symphony local verification
 
@@ -66,10 +64,13 @@ and the PNG exported from the recap preview.
 
 The UI suites use synthetic journals in Debug simulator builds.
 `SyncInteractionTests` exercises the Me sync settings and confirmation alerts
-using an in-memory cloud transport. `SessionRecapUITests` verifies the recap
-preview, native share sheet and saved journal bytes after dismissal.
-`SessionEditorUITests` checks title entry and suggestions, keyboard dismissal,
-and persistence across launches.
+using an in-memory cloud transport. `ProfileNavigationTests` checks the
+accessibility label and count on Profile’s Played with stat and taps it to open
+the Players tab with either the player list or its empty state.
+`SessionEditorUITests` checks title entry, suggestions in both editor entry
+points, keyboard dismissal, and persistence across launches.
+`SessionRecapUITests` opens a saved session from History and verifies the recap
+preview, native share sheet, and saved journal bytes after dismissal.
 
 `Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
 regression executables. The [two-device checklist](../docs/icloud-sync.md#two-device-checks)

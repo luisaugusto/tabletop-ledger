@@ -1,3 +1,5 @@
+import Contacts
+import ContactsUI
 import CoreTransferable
 import ImageIO
 import XCTest
@@ -368,5 +370,59 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(delivered.count, 2)
         XCTAssertNil(delivered[0])
         XCTAssertTrue(delivered[1] === image)
+    }
+
+    func testContactPickerDeliversOnlyTheSelectedPersonalName() throws {
+        var delivered: [ContactPicker.Outcome] = []
+        let picker = ContactPicker { delivered.append($0) }
+        let coordinator = picker.makeCoordinator()
+        let controller = CNContactPickerViewController()
+        let contact = CNMutableContact()
+        contact.givenName = " \nLark  "
+        contact.organizationName = "Synthetic Organization"
+        contact.phoneNumbers = [CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "555-0101"))]
+        contact.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "lark@example.invalid")]
+
+        coordinator.contactPicker(controller, didSelect: contact)
+        XCTAssertEqual(delivered, [.selectedName("Lark")])
+
+        let url = try scratch().appendingPathComponent("contact-player.json")
+        let store = JournalStore(url: url)
+        guard case .selectedName(let name) = delivered.first else { return XCTFail("Expected a personal name") }
+        let player = Player(name: name)
+        let session = GameSession(game: "Synthetic journal", entries: [Entry(playerID: player.id)])
+        try store.save(session, players: [player])
+
+        let reopened = JournalStore(url: url)
+        XCTAssertEqual(reopened.data.players.last, player)
+        XCTAssertEqual(reopened.data.sessions.first?.entries.first?.playerID, player.id)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let savedRoster = try XCTUnwrap(json["players"] as? [[String: Any]])
+        let record = try XCTUnwrap(savedRoster.last)
+        XCTAssertEqual(Set(record.keys), ["id", "name", "isMe"])
+        XCTAssertEqual(record["name"] as? String, "Lark")
+        XCTAssertEqual(record["id"] as? String, player.id.uuidString)
+    }
+
+    func testContactPickerReportsNamesAbsentFromContactAndCancellation() {
+        var delivered: [ContactPicker.Outcome] = []
+        let coordinator = ContactPicker { delivered.append($0) }.makeCoordinator()
+        let controller = CNContactPickerViewController()
+        let contact = CNMutableContact()
+        contact.givenName = " \n "
+        contact.namePrefix = "Dr."
+        contact.organizationName = "Synthetic Organization"
+        contact.phoneNumbers = [CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "555-0102"))]
+        contact.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "unnamed@example.invalid")]
+
+        coordinator.contactPicker(controller, didSelect: contact)
+        contact.givenName = "unnamed@example.invalid"
+        contact.familyName = "555-0102"
+        coordinator.contactPicker(controller, didSelect: contact)
+        contact.nickname = " Wren "
+        coordinator.contactPicker(controller, didSelect: contact)
+        coordinator.contactPickerDidCancel(controller)
+
+        XCTAssertEqual(delivered, [.missingName, .missingName, .selectedName("Wren"), .cancelled])
     }
 }

@@ -463,6 +463,18 @@ def run_archive_command(args, handoff):
         raise ValueError(handoff) from None
 
 
+def verify_archive_sdk(executable):
+    build_versions = command("xcrun", "vtool", "-show-build", str(executable))
+    platforms = re.findall(r"^[ \t]*platform[ \t]+(\S+)[ \t]*$", build_versions, re.MULTILINE)
+    sdks = re.findall(r"^[ \t]*sdk[ \t]+(\S+)[ \t]*$", build_versions, re.MULTILINE)
+    if not sdks or platforms != ["IOS"] * len(sdks) or any(
+        not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", sdk) or int(sdk.split(".", 1)[0]) < 27
+        for sdk in sdks
+    ):
+        raise ValueError(f"The production archive must use the iOS 27 SDK or later.\n{build_versions}")
+    print(f"Verified iOS SDK {', '.join(sdks)} in the production archive.")
+
+
 def archive_and_upload(intent, key, scratch):
     if command("git", "rev-parse", "HEAD") != intent["sha"]:
         raise ValueError("The checkout does not match the reserved production archive commit.")
@@ -485,6 +497,7 @@ def archive_and_upload(intent, key, scratch):
         raise ValueError("The archive's bundle, version, or build number does not match the production plan.")
     if app.get("ITSAppUsesNonExemptEncryption") is not False:
         raise ValueError("The production archive must contain ITSAppUsesNonExemptEncryption as Boolean false.")
+    verify_archive_sdk(app_path / app["CFBundleExecutable"])
     run_archive_command(["codesign", "--verify", "--deep", "--strict", str(app_path)],
                         "The production archive signature failed validation. Verify production signing before rerunning.")
     options = scratch / "ExportOptions.plist"

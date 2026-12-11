@@ -6,8 +6,9 @@ import Foundation
 enum UITestJournal {
     static func open() -> JournalStore? {
         let environment = ProcessInfo.processInfo.environment
-        guard let encoded = environment["TABLETOP_LEDGER_TEST_JOURNAL"] else { return nil }
-        guard let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)),
+        guard let encoded = environment["TABLETOP_LEDGER_TEST_JOURNAL"],
+              let fixtureID = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] else { return nil }
+        guard let id = UUID(uuidString: fixtureID),
               let bytes = Data(base64Encoded: encoded) else {
             preconditionFailure("Invalid UI test journal fixture")
         }

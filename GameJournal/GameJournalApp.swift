@@ -21,14 +21,15 @@ private extension EnvironmentValues {
         #if DEBUG && targetEnvironment(simulator)
         let environment = ProcessInfo.processInfo.environment
         let run = environment["LEDGER_UI_TEST_RUN"].flatMap(UUID.init(uuidString:))
-        let testStore = UITestJournal.open() ?? run.map { run in
-            let url = URL.temporaryDirectory.appendingPathComponent("ledger-ui-\(run.uuidString).json")
-            return JournalStore(url: url)
-        }
-        let editorStore = environment["TABLETOP_LEDGER_TEST_JOURNAL"].flatMap(UUID.init(uuidString:)).map { id in
-            JournalStore(url: .temporaryDirectory.appendingPathComponent("test-journal-\(id).json"))
-        }
-        if let store = testStore ?? editorStore {
+        let testStore = UITestJournal.open()
+            ?? run.map { id in
+                JournalStore(url: .temporaryDirectory.appendingPathComponent("ledger-ui-\(id.uuidString).json"))
+            }
+            ?? environment["TABLETOP_LEDGER_TEST_JOURNAL"].map { setting in
+                let id = UUID(uuidString: setting) ?? UUID()
+                return JournalStore(url: .temporaryDirectory.appendingPathComponent("test-journal-\(id.uuidString).json"))
+            }
+        if let store = testStore {
             _store = State(initialValue: store)
             _sync = State(initialValue: JournalSync(store: store, cloud: SimulatorJournalCloud()))
             return

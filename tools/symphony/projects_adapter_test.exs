@@ -496,6 +496,11 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     File.ln_s!("app.swift", Path.join(root, "GameJournal/link.swift"))
     assert PRRepair.safe_path?("GameJournal/app.swift", root)
     assert PRRepair.safe_path?("Tests/FoundationSources.json", root)
+    assert PRRepair.safe_path?("README.md", root)
+    assert PRRepair.safe_path?("docs/preview.md", root)
+    refute PRRepair.safe_path?("WORKFLOW.md", root)
+    refute PRRepair.safe_path?("docs/setup.sh", root)
+    refute PRRepair.safe_path?("docs/.hidden/guide.md", root)
     refute PRRepair.safe_path?("scripts/ci/foundation-tests.sh", root)
     assert PRRepair.safe_path?("GameJournal.xcodeproj/project.pbxproj", root)
     assert PRRepair.safe_path?("GameJournal.xcodeproj/xcshareddata/xcschemes/GameJournal.xcscheme", root)
@@ -543,6 +548,71 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     assert message =~ "2 more omitted"
     refute message =~ "@someone"
     assert message =~ "A comment alone cannot override"
+  end
+
+  test "a legacy Foundation source-list conflict migrates additive paths but not shell edits" do
+    root = Path.join(System.tmp_dir!(), "repair-legacy-sources-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf!(root) end)
+    git = fn args ->
+      assert {out, 0} = System.cmd("/usr/bin/git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid" | args], cd: root)
+      out
+    end
+    write = fn path, content ->
+      file = Path.join(root, path)
+      File.mkdir_p!(Path.dirname(file))
+      File.write!(file, content)
+    end
+    commit = fn ->
+      git.(["add", "."])
+      git.(["commit", "--no-gpg-sign", "-qm", "fixture"])
+      String.trim(git.(["rev-parse", "HEAD"]))
+    end
+    git.(["init", "-qb", "main"])
+    script = "scripts/ci/foundation-tests.sh"
+    manifest = "Tests/FoundationSources.json"
+    prefix = "#!/bin/bash\nset -euo pipefail\n"
+    legacy = "run_suite model-tests GameJournal/Models.swift Tests/main.swift\n" <>
+      "run_suite store-tests GameJournal/Models.swift GameJournal/Store.swift Tests/StoreTests.swift\n"
+    write.(script, prefix <> legacy)
+    write.("README.md", "Before both changes\n")
+    shared = commit.()
+    modern = prefix <> "python3 scripts/ci/foundation_sources.py model-tests\n" <>
+      "python3 scripts/ci/foundation_sources.py store-tests\n"
+    write.(script, modern)
+    write.(manifest, Jason.encode!(%{
+      "model-tests" => ["GameJournal/Models.swift", "GameJournal/MainExtra.swift", "Tests/main.swift"],
+      "store-tests" => ["GameJournal/Models.swift", "GameJournal/Store.swift", "Tests/StoreTests.swift"]
+    }) <> "\n")
+    write.("README.md", "Main documentation\n")
+    base = commit.()
+    git.(["checkout", "-qb", "feature", shared])
+    write.("GameJournal/LegacyExtra.swift", "// Fixture\n")
+    feature = String.replace(legacy, "Tests/main.swift", "GameJournal/LegacyExtra.swift Tests/main.swift")
+    write.(script, prefix <> feature)
+    write.("README.md", "Feature documentation\n")
+    head = commit.()
+    plan = %{base: base, head: head, conflict: true, pr: 40, failed_checks: []}
+    assert :ok = PRRepair.prepare_merge(root, plan)
+    assert git.(["diff", "--name-only", "--diff-filter=U"]) == "README.md\n"
+    assert git.(["show", ":" <> script]) == modern
+    assert Jason.decode!(File.read!(Path.join(root, manifest)))["model-tests"] ==
+      ["GameJournal/Models.swift", "GameJournal/MainExtra.swift", "GameJournal/LegacyExtra.swift", "Tests/main.swift"]
+    git.(["merge", "--abort"])
+
+    for altered <- [
+      prefix <> "printf unsafe\n" <> feature,
+      prefix <> String.replace(feature, "GameJournal/Models.swift ", "", global: false),
+      prefix <> String.replace(feature, "GameJournal/LegacyExtra.swift", "-Xfrontend"),
+      prefix <> String.replace(feature, "GameJournal/LegacyExtra.swift", "Tests/NotThere.swift")
+    ] do
+      write.(script, altered)
+      altered_head = commit.()
+      assert {:error, {:protected_conflict, [^script]}} =
+        PRRepair.prepare_merge(root, %{plan | head: altered_head})
+      assert git.(["diff", "--name-only", "--diff-filter=U"]) =~ script
+      git.(["merge", "--abort"])
+    end
   end
 
   test "a real local conflict keeps both published histories and refuses unapproved edits" do

@@ -14,9 +14,9 @@ private extension EnvironmentValues {
 @main struct GameJournalApp: App {
     private enum Tab: Hashable { case history, players, profile }
 
+    @State private var store = GameJournalApp.makeStore()
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [UUID] = []
-    @State private var store = GameJournalApp.makeStore()
 
     var body: some Scene {
         WindowGroup {
@@ -28,7 +28,7 @@ private extension EnvironmentValues {
                     PlayersView()
                         .tabItem { Label("Players", systemImage: "person.2") }
                         .tag(Tab.players)
-                    ProfileView()
+                    ProfileView { selectedTab = .players }
                         .tabItem { Label("Me", systemImage: "person.crop.circle") }
                         .tag(Tab.profile)
                 }
@@ -54,28 +54,7 @@ private extension EnvironmentValues {
 
     @MainActor private static func makeStore() -> JournalStore {
         #if DEBUG
-        let environment = ProcessInfo.processInfo.environment
-        #if targetEnvironment(simulator)
-        if environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] != nil,
-           let store = UITestJournal.open() {
-            return store
-        }
-        #endif
-        if let fixture = environment["TABLETOP_LEDGER_TEST_JOURNAL"] {
-            // A journal UUID lets UI tests reopen the same scratch file after relaunching.
-            let journalID = UUID(uuidString: fixture)
-            let store = JournalStore(url: .temporaryDirectory.appending(path: "test-journal-\(journalID ?? UUID()).json"))
-            #if targetEnvironment(simulator)
-            if journalID == nil, fixture != "empty", fixture != "temporary" {
-                do {
-                    store.data = try JSONDecoder().decode(JournalData.self, from: Data(fixture.utf8))
-                } catch {
-                    store.error = "The test journal could not be opened."
-                }
-            }
-            #endif
-            return store
-        }
+        if let fixture = UITestJournal.open() { return fixture }
         #endif
         return JournalStore()
     }
@@ -177,10 +156,11 @@ struct StatsCard: View {
     @Environment(JournalStore.self) var store
     var player: Player
     var linksToGames = false
+    var onShowPlayers: (() -> Void)? = nil
 
     var body: some View {
         let stats = PlayerStats.calculate(player.id, sessions: store.data.sessions)
-        let friends = Set(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }
+        let playedWith = Set(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }
             .flatMap { $0.entries.map(\.playerID) }).subtracting([player.id]).count
         let gamesPlayed = metric("dice.fill", "\(stats.played)", "Games played")
 
@@ -199,24 +179,41 @@ struct StatsCard: View {
                     gamesPlayed
                 }
                 Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
-                metric("person.2", "\(friends)", "Played with")
+                if let onShowPlayers {
+                    Button(action: onShowPlayers) {
+                        metric("person.2", "\(playedWith)", "Played with", showsChevron: true)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Played with")
+                    .accessibilityValue("\(playedWith)")
+                    .accessibilityHint("Opens the Players tab.")
+                } else {
+                    metric("person.2", "\(playedWith)", "Played with")
+                }
                 Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
                 metric("trophy", stats.rate, "Win rate")
             }
         }.padding(20).foregroundStyle(Theme.cream).background(LinearGradient(colors: [Theme.forest, Theme.forest.opacity(0.9)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 22))
     }
 
-    private func metric(_ icon: String, _ value: String, _ label: String) -> some View {
+    private func metric(_ icon: String, _ value: String, _ label: String, showsChevron: Bool = false) -> some View {
         VStack(spacing: 7) {
             Image(systemName: icon)
                 .font(.title2)
                 .foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53))
                 .accessibilityHidden(true)
             Text(value).font(.title2.bold())
-            Text(label)
-                .font(.caption)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            HStack(spacing: 4) {
+                Text(label).lineLimit(1).minimumScaleFactor(0.8)
+                if showsChevron {
+                    Image(systemName: "chevron.forward")
+                        .font(.caption2.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.caption)
         }
         .frame(maxWidth: .infinity)
         .multilineTextAlignment(.center)
@@ -380,12 +377,13 @@ struct PlayerDetail: View {
     @Environment(JournalStore.self) var store
     var player: Player
     var linksToGames = false
+    var onShowPlayers: (() -> Void)? = nil
     var showsTotalSessionCount = false
     @State private var editing: GameSession?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                StatsCard(player: player, linksToGames: linksToGames)
+                StatsCard(player: player, linksToGames: linksToGames, onShowPlayers: onShowPlayers)
                 Text("Win rates include sessions with a recorded winner. Ties and team wins count as wins for each selected winner.").font(.caption).foregroundStyle(.secondary)
                 if !player.isMe {
                     let shared = store.data.sessions.filter { s in s.entries.contains { $0.playerID == player.id } && s.entries.contains { $0.playerID == store.me.id } }
@@ -396,33 +394,51 @@ struct PlayerDetail: View {
                     Text(myWins + theirWins == 0 ? "No head-to-head results yet" : "Your head-to-head win rate: \(Int((Double(myWins) / Double(myWins + theirWins) * 100).rounded()))%") .font(.subheadline.bold())
                     Text("Shared wins and sessions without a winner are excluded. Team membership is not tracked in v1.").font(.caption).foregroundStyle(.secondary)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Session history").font(.title2.bold())
-                    if showsTotalSessionCount {
-                        let count = store.data.sessions.count
-                        let countText: LocalizedStringKey = count == 1 ? "\(count) session" : "\(count) sessions"
-                        let countLabel: LocalizedStringKey = count == 1 ? "\(count) logged session" : "\(count) logged sessions"
-                        Text(countText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(Text(countLabel))
-                    }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
+                SessionHistoryHeading(totalCount: showsTotalSessionCount ? store.data.sessions.count : nil)
                 ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { s in NavigationLink { SessionDetail(sessionID: s.id) } label: { SessionCard(session: s) }.buttonStyle(.plain) }
             }.padding(20)
         }.background(Theme.cream).navigationTitle(player.name)
     }
 }
+struct SessionHistoryHeading: View {
+    let totalCount: Int?
+
+    var accessibilityCountLabel: String? {
+        totalCount.map { count in
+            count == 1 ? String(localized: "\(count) logged session") : String(localized: "\(count) logged sessions")
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("Session history").font(.title2.bold())
+            if let count = totalCount, let countLabel = accessibilityCountLabel {
+                let countText: LocalizedStringKey = count == 1 ? "\(count) session" : "\(count) sessions"
+                Text(countText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(verbatim: countLabel))
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("session-history-heading")
+    }
+}
 struct ProfileView: View {
     @Environment(JournalStore.self) var store
+    let onShowPlayers: () -> Void
     @State private var name = ""
     @State private var renaming = false
     @State private var error: String?
     var body: some View {
         NavigationStack {
-            PlayerDetail(player: store.me, linksToGames: true, showsTotalSessionCount: true)
+            PlayerDetail(
+                player: store.me,
+                linksToGames: true,
+                onShowPlayers: onShowPlayers,
+                showsTotalSessionCount: true
+            )
                 .navigationDestination(for: ProfileRoute.self) { route in
                     switch route {
                     case .gamesPlayed: GamesPlayedView()

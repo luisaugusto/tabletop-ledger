@@ -25,11 +25,9 @@ explicit. It creates a **new disposable iPhone 16 Pro simulator** on a compatibl
 available runtime, runs the shared GameJournal scheme, and deletes only that
 simulator on exit. It never selects a pre-existing device. Simulator storage is managed by
 CoreSimulator; compiler products, reports, and result bundles go in `build/ci/`
-inside this checkout. The hosted app starts with an empty sandbox. Each test
-store uses a separate explicit URL containing synthetic records; camera and
-photo-library access are not requested. Do not run this script in a managed
-worker sharing a personal simulator set; use the trusted Symphony helper below,
-a supervised disposable test environment, or hosted CI.
+inside this checkout. The test launches use temporary journals with synthetic
+records. On a managed worker sharing a personal simulator set, use the trusted
+Symphony helper below, a supervised disposable test environment, or hosted CI.
 
 ### Symphony local verification
 
@@ -59,13 +57,15 @@ The shared scheme instruments the **GameJournal application target**. The iOS
 XCTest suite runs production persistence/statistics code and renders the actual
 SwiftUI history, player list, session details, editor, profiles, launch, and
 artwork with synthetic fixtures. Image comparisons check that changing records
-changes the rendered screens. The suite also checks the PNG exported from the
+changes the rendered screens, and the suite checks the PNG exported from the
 recap preview.
 
 The UI test target uses isolated synthetic journals supplied at launch in Debug
 simulator builds. It taps through Me, Games Played, session history, and Session,
 edits a title, verifies both empty states, and attaches screenshots to the result
-bundle. It types and saves titles, taps suggestions in both editor entry points,
+bundle. It checks the accessibility label and count on Profile’s Played with
+stat and taps it to open the Players tab with either the player list or its empty
+state. It types and saves titles, taps suggestions in both editor entry points,
 checks keyboard dismissal, and relaunches to verify the saved sessions. It also
 opens a saved session from History, exercises the recap preview and native share
 sheet, and verifies saved journal bytes after dismissal.

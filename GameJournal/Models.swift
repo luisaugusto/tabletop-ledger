@@ -157,9 +157,13 @@ struct JournalData: Codable {
         return matches.sorted { $0.date > $1.date }
     }
 
-    private static func gameTitleKey(_ title: String) -> String {
-        title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    fileprivate static func gameTitleKey(_ title: String) -> String {
+        cleanedGameTitle(title)
             .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    fileprivate static func cleanedGameTitle(_ title: String) -> String {
+        title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }
 
@@ -222,11 +226,81 @@ struct HistorySummary {
     }
 }
 
-enum SessionHistoryCount {
-    static func accessibilityLabel(for totalCount: Int?) -> String? {
-        totalCount.map { count in
-            count == 1 ? String(localized: "\(count) logged session") : String(localized: "\(count) logged sessions")
+struct MeProfileStats {
+    static let weekCount = 12
+
+    struct Week: Identifiable {
+        let start: Date
+        let count: Int
+        var id: Date { start }
+    }
+
+    struct Highlight {
+        let names: [String]
+        let count: Int
+
+        init(leadersOf candidates: [(name: String, count: Int)]) {
+            let maximum = candidates.map(\.count).max() ?? 0
+            names = candidates.filter { $0.count == maximum }.map(\.name).sorted { lhs, rhs in
+                let order = lhs.localizedStandardCompare(rhs)
+                return order == .orderedSame ? lhs < rhs : order == .orderedAscending
+            }
+            count = maximum
         }
+    }
+
+    let weeks: [Week]
+    let mostPlayedGame: Highlight
+    let mostPlayedWith: Highlight
+
+    init(journal: JournalData, playerID: UUID, calendar: Calendar, today: Date) {
+        let played = journal.sessionsNewestFirst().filter { session in
+            session.entries.contains { $0.playerID == playerID }
+        }
+        weeks = Self.weeklyActivity(played, calendar: calendar, today: today)
+
+        let titles = Dictionary(grouping: played) { JournalData.gameTitleKey($0.game) }
+        mostPlayedGame = Highlight(leadersOf: titles.compactMap { key, sessions in
+            guard !key.isEmpty, let newest = sessions.first else { return nil }
+            return (JournalData.cleanedGameTitle(newest.game), sessions.count)
+        })
+
+        var companionCounts: [UUID: Int] = [:]
+        for session in played {
+            for id in Set(session.entries.map(\.playerID)) where id != playerID {
+                companionCounts[id, default: 0] += 1
+            }
+        }
+        let names = Dictionary(journal.players.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        mostPlayedWith = Highlight(leadersOf: companionCounts.compactMap { id, count in
+            names[id].map { ($0, count) }
+        })
+    }
+
+    private static func weeklyActivity(_ sessions: [GameSession], calendar: Calendar, today: Date) -> [Week] {
+        guard let current = calendar.dateInterval(of: .weekOfYear, for: today)?.start,
+              let tomorrow = calendar.dateInterval(of: .day, for: today)?.end else { return [] }
+
+        let starts = (0..<weekCount).reversed().compactMap { offset in
+            // Recover the calendar boundary even when a week starts on a daylight saving transition.
+            calendar.date(byAdding: .weekOfYear, value: -offset, to: current)
+                .flatMap { calendar.dateInterval(of: .weekOfYear, for: $0)?.start }
+        }
+        guard let earliest = starts.first else { return [] }
+
+        var counts: [Date: Int] = [:]
+        for session in sessions where session.date >= earliest && session.date < tomorrow {
+            if let start = calendar.dateInterval(of: .weekOfYear, for: session.date)?.start {
+                counts[start, default: 0] += 1
+            }
+        }
+        return starts.map { Week(start: $0, count: counts[$0, default: 0]) }
+    }
+}
+
+enum SessionHistoryCount {
+    static func accessibilityLabel(for count: Int) -> String {
+        count == 1 ? String(localized: "\(count) logged session") : String(localized: "\(count) logged sessions")
     }
 }
 

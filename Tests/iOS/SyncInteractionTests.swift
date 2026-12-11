@@ -11,6 +11,8 @@ final class SyncInteractionTests: XCTestCase {
         me.tap()
         let link = app.buttons["icloud-sync-link"]
         XCTAssertTrue(link.waitForExistence(timeout: 5))
+        for _ in 0..<6 where !link.isHittable { app.swipeUp() }
+        XCTAssertTrue(link.isHittable)
         XCTAssertTrue(link.label.contains("Stored on this iPhone"))
         link.tap()
 

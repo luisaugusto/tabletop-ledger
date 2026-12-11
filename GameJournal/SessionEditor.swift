@@ -25,7 +25,7 @@ struct SessionEditor: View {
     @State private var error: String?
     @State private var importing = false
     @State private var discard = false
-    var onSave: () -> Void = {}
+    var onSave: (UUID) -> Void = { _ in }
 
     var body: some View {
             ScrollView {
@@ -70,6 +70,7 @@ struct SessionEditor: View {
                 }.padding(22)
             }
                 .scrollDismissesKeyboard(gameNameFocused ? .never : .automatic)
+                .accessibilityIdentifier("session-editor-scroll")
                 .background(Theme.cream).foregroundStyle(Theme.ink).navigationTitle(store.data.sessions.contains { $0.id == session.id } ? "Edit session" : "Log a game").navigationBarTitleDisplayMode(.inline)
                 .navigationBarBackButtonHidden(true)
                 .toolbar(.visible, for: .navigationBar)
@@ -328,7 +329,7 @@ struct SessionEditor: View {
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
         do {
             try store.save(session, players: players.filter { p in session.entries.contains { $0.playerID == p.id } })
-            onSave()
+            onSave(session.id)
             dismiss()
         } catch {
             self.error = "Your session was not saved. \(error.localizedDescription)"

@@ -42,20 +42,20 @@ final class CatalogSearchUITests: XCTestCase {
         editTitle.tap()
         app.keyboards.firstMatch.buttons["Done"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
-        save(in: app, count: 3, returnsToHistory: false)
+        save(in: app, count: 3, returnToHistory: false)
         reopen(app, expecting: "[9100002]")
 
         editHarbor(in: app).tap()
         XCTAssertTrue(newer.waitForExistence(timeout: 8))
         newer.tap()
-        save(in: app, count: 3, returnsToHistory: false)
+        save(in: app, count: 3, returnToHistory: false)
         reopen(app, expecting: "[9100001]")
 
         let retitle = editHarbor(in: app)
         retitle.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
         retitle.typeText(" Revised\n")
         XCTAssertEqual(retitle.value as? String, "Kiteworks Harbor Revised")
-        save(in: app, count: 3, returnsToHistory: false)
+        save(in: app, count: 3, returnToHistory: false)
         reopen(app, expecting: "[]")
         XCTAssertTrue(app.staticTexts["Kiteworks Harbor Revised"].exists)
     }
@@ -155,7 +155,7 @@ final class CatalogSearchUITests: XCTestCase {
         return title
     }
 
-    private func save(in app: XCUIApplication, count: Int, returnsToHistory: Bool = true, withKeyboard: Bool = false) {
+    private func save(in app: XCUIApplication, count: Int, returnToHistory: Bool = true, withKeyboard: Bool = false) {
         let save = app.buttons["Save session"]
         let editor = app.scrollViews.containing(.textField, identifier: "Game name").firstMatch
         let keyboard = app.keyboards.firstMatch
@@ -176,10 +176,11 @@ final class CatalogSearchUITests: XCTestCase {
         XCTAssertTrue(save.isHittable, "Expected to reach Save session for the \(count)-session journal")
         if withKeyboard { XCTAssertTrue(keyboard.exists) }
         save.tap()
-        if returnsToHistory {
+        XCTAssertTrue(save.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8))
+        if returnToHistory {
+            app.returnToHistoryFromSession()
             XCTAssertTrue(app.staticTexts["\(count) logged"].waitForExistence(timeout: 8))
-        } else {
-            XCTAssertTrue(save.waitForNonExistence(timeout: 8))
         }
     }
 

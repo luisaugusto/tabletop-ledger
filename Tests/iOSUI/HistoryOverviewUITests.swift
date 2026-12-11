@@ -78,6 +78,40 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Remove \(me.name)"].exists)
     }
 
+    func testFullStatsReturnsToProfileRoot() throws {
+        let me = Player(name: "Avery Sage", isMe: true)
+        let session = GameSession(game: "Copper Canopy", entries: [Entry(playerID: me.id)])
+        let app = try launch(JournalData(players: [me], sessions: [session]))
+        defer { app.terminate() }
+
+        let fullStats = app.buttons["Full stats"]
+        XCTAssertTrue(fullStats.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        let meTab = app.tabBars.buttons["Me"]
+        let historyTab = app.tabBars.buttons["History"]
+        meTab.tap()
+        let profile = app.navigationBars[me.name]
+        XCTAssertTrue(profile.waitForExistence(timeout: 8))
+
+        let sessionTitle = app.staticTexts[session.game]
+        if !sessionTitle.isHittable { app.swipeUp() }
+        XCTAssertTrue(sessionTitle.isHittable)
+        sessionTitle.tap()
+        let detail = app.navigationBars["Session"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+
+        historyTab.tap()
+        XCTAssertTrue(fullStats.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        meTab.tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+
+        historyTab.tap()
+        XCTAssertTrue(fullStats.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        fullStats.tap()
+        XCTAssertTrue(profile.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["All time"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(meTab.isSelected)
+    }
+
     func testEmptyOverviewAtAccessibilitySize() throws {
         let app = try launch(JournalData(), contentSize: .accessibilityMedium)
         defer { app.terminate() }

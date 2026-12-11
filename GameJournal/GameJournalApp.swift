@@ -16,6 +16,7 @@ private extension EnvironmentValues {
 
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [HistoryView.Route] = []
+    @State private var profileNavigationID: UUID?
     @State private var store = makeStore()
 
     @MainActor private static func makeStore() -> JournalStore {
@@ -39,13 +40,16 @@ private extension EnvironmentValues {
         WindowGroup {
             LaunchExperience {
                 TabView(selection: $selectedTab) {
-                    HistoryView(path: $historyPath) { selectedTab = .profile }
-                        .tabItem { Label("History", systemImage: "calendar") }
-                        .tag(Tab.history)
+                    HistoryView(path: $historyPath) {
+                        profileNavigationID = UUID()
+                        selectedTab = .profile
+                    }
+                    .tabItem { Label("History", systemImage: "calendar") }
+                    .tag(Tab.history)
                     PlayersView()
                         .tabItem { Label("Players", systemImage: "person.2") }
                         .tag(Tab.players)
-                    ProfileView()
+                    ProfileView(navigationID: profileNavigationID)
                         .tabItem { Label("Me", systemImage: "person.crop.circle") }
                         .tag(Tab.profile)
                 }
@@ -580,6 +584,7 @@ struct PlayerDetail: View {
 }
 struct ProfileView: View {
     @Environment(JournalStore.self) var store
+    var navigationID: UUID? = nil
     @State private var name = ""
     @State private var renaming = false
     @State private var error: String?
@@ -589,5 +594,6 @@ struct ProfileView: View {
                 .alert("Your name", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Save") { let clean = name.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty { do { try store.renameMe(clean) } catch { self.error = error.localizedDescription } } } }
                 .alert("Couldn’t save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         }
+        .id(navigationID)
     }
 }

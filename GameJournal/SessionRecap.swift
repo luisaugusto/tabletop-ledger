@@ -3,43 +3,23 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SessionRecap: Identifiable {
-    struct Row: Identifiable {
-        let id: UUID
-        let name: String
-        let score: String
-        let isWinner: Bool
-
-        var hasScore: Bool { !score.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
-
     let id = UUID()
-    let game: String
-    let rows: [Row]
+    let content: SessionRecapContent
     let photo: UIImage?
-    let winnerCount: Int
 
-    var winnerLabel: String { winnerCount > 1 ? "Co-winner" : "Winner" }
+    var game: String { content.game }
+    var rows: [SessionRecapContent.Row] { content.rows }
+    var winnerCount: Int { content.winnerCount }
+    var winnerLabel: String { content.winnerLabel }
 
     @MainActor
     init(session: GameSession, store: JournalStore) {
-        game = session.game
-        rows = session.entries.map { entry in
-            Row(id: entry.id, name: store.name(entry.playerID), score: entry.score, isWinner: entry.isWinner)
-        }
+        content = SessionRecapContent(session: session, playerName: store.name)
         photo = session.photo.flatMap { UIImage(data: $0) }
-        winnerCount = rows.filter(\.isWinner).count
     }
 
     func accessibilitySummary(includesPhoto: Bool) -> String {
-        var parts = [game]
-        for row in rows {
-            parts.append(row.name)
-            parts.append(row.hasScore ? row.score : "No score")
-            if row.isWinner { parts.append(winnerLabel) }
-        }
-        if winnerCount == 0 { parts.append("No winner recorded") }
-        parts.append(includesPhoto ? "Session photo included" : "Session photo excluded")
-        return parts.joined(separator: ". ")
+        content.accessibilitySummary(includesPhoto: includesPhoto)
     }
 }
 
@@ -267,7 +247,7 @@ private struct ForestRecapCard: View {
         .padding(.bottom, 16)
     }
 
-    private func scoreRow(_ row: SessionRecap.Row) -> some View {
+    private func scoreRow(_ row: SessionRecapContent.Row) -> some View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(row.name)

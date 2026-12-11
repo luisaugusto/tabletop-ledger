@@ -98,3 +98,44 @@ assert(SessionFilters(outcome: .wins).sessions(in: noMarkedCurrentPlayer, calend
 assert(SessionFilters(outcome: .losses).sessions(in: noMarkedCurrentPlayer, calendar: playCalendar).isEmpty)
 assert(SessionFilters().sessions(in: noMarkedCurrentPlayer, calendar: playCalendar) == [absent])
 print("PASS: combined filters, normalized choices, player identity, shared wins, losses, undecided and absent outcomes, and inclusive local dates across daylight saving")
+
+var original = withPhoto
+original.game = "Synthetic rematch"
+original.date = Date(timeIntervalSince1970: 1_700_000_000)
+original.rating = 4
+original.notes = "Private synthetic notes"
+original.entries[0].score = "42"
+let beforeReplay = Date()
+let replay = original.playAgainDraft()
+let afterReplay = Date()
+assert(replay.game == original.game && replay.entries.map(\.playerID) == original.entries.map(\.playerID))
+assert(Calendar.current.isDate(replay.date, inSameDayAs: beforeReplay) ||
+       Calendar.current.isDate(replay.date, inSameDayAs: afterReplay))
+assert(replay.entries.allSatisfy { $0.score.isEmpty && !$0.isWinner })
+assert(replay.rating == 0 && replay.notes.isEmpty && replay.photo == nil)
+let anotherReplay = original.playAgainDraft()
+assert(Set([original.id, replay.id, anotherReplay.id]).count == 3)
+let allReplayEntries = original.entries + replay.entries + anotherReplay.entries
+assert(Set(allReplayEntries.map(\.id)).count == allReplayEntries.count)
+assert(PlayerStats.calculate(UUID(), sessions: [both, loss, undecided]).rate == "—")
+print("PASS: replay prefills game, players and date and resets all outcomes and identities")
+
+let recapPlayers = [me, friend, Player(name: "Sorrel Lane"), Player(name: "Mika Flint")]
+var recapSession = GameSession(game: "The Moonlit Gardens of Brackenridge",
+    entries: zip(recapPlayers, ["48", "48", "123456789", " \t "]).map { player, score in
+        Entry(playerID: player.id, score: score)
+    })
+let recapNames = Dictionary(uniqueKeysWithValues: recapPlayers.map { ($0.id, $0.name) })
+func recapContent(_ session: GameSession) -> SessionRecapContent {
+    SessionRecapContent(session: session) { recapNames[$0] ?? "Unknown player" }
+}
+assert(recapContent(recapSession).accessibilitySummary(includesPhoto: false) ==
+       "The Moonlit Gardens of Brackenridge. Me. 48. Alex. 48. Sorrel Lane. 123456789. Mika Flint. No score. No winner recorded. Session photo excluded")
+recapSession.entries[0].score = "1st"
+recapSession.entries[0].isWinner = true
+assert(recapContent(recapSession).accessibilitySummary(includesPhoto: false) ==
+       "The Moonlit Gardens of Brackenridge. Me. 1st. Winner. Alex. 48. Sorrel Lane. 123456789. Mika Flint. No score. Session photo excluded")
+recapSession.entries[1].isWinner = true
+assert(recapContent(recapSession).accessibilitySummary(includesPhoto: true) ==
+       "The Moonlit Gardens of Brackenridge. Me. 1st. Co-winner. Alex. 48. Co-winner. Sorrel Lane. 123456789. Mika Flint. No score. Session photo included")
+print("PASS: recap reports blank and long scores, zero, one or multiple winners, and photo opt-in")

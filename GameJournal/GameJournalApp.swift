@@ -595,16 +595,10 @@ struct PlayerDetail: View {
 struct SessionHistoryHeading: View {
     let totalCount: Int?
 
-    var accessibilityCountLabel: String? {
-        totalCount.map { count in
-            count == 1 ? String(localized: "\(count) logged session") : String(localized: "\(count) logged sessions")
-        }
-    }
-
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Session history").font(.title2.bold())
-            if let count = totalCount, let countLabel = accessibilityCountLabel {
+            if let count = totalCount, let countLabel = SessionHistoryCount.accessibilityLabel(for: count) {
                 let countText: LocalizedStringKey = count == 1 ? "\(count) session" : "\(count) sessions"
                 Text(countText)
                     .font(.caption)

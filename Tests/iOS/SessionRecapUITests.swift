@@ -44,7 +44,7 @@ final class SessionRecapUITests: XCTestCase {
 
         XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 8),
                       "Expected History after saving a replay")
-        XCTAssertTrue(app.staticTexts["2 logged"].exists)
+        XCTAssertTrue(app.buttons["See all 2 sessions"].exists)
         XCTAssertTrue(app.descendants(matching: .any)
             .matching(identifier: "history-session-\(session.id.uuidString)").firstMatch.exists)
     }

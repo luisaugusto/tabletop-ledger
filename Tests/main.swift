@@ -156,7 +156,7 @@ let filterJournal = JournalData(players: [friend, friendWithSameName, me], sessi
 
 assert(filterJournal.sessionGameTitles == ["Pine Circuit", "Pine Circuit Duel"])
 let allFilters = SessionFilters(gameTitle: "PINE  circuit", outcome: .wins, playerID: friend.id,
-                                playDates: playDate(7, 12)...playDate(8, 12))
+                                playDate: .range(playDate(7, 12)...playDate(8, 12)))
 assert(allFilters.count == 4)
 assert(allFilters.sessions(in: filterJournal, calendar: playCalendar) == [winOnThrough, sharedOnFrom])
 
@@ -165,7 +165,7 @@ filtered.outcome = .losses
 assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [lost])
 filtered.outcome = nil
 assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [winOnThrough, noWinner, lost, absent, sharedOnFrom])
-filtered.playDates = playDate(8, 12)...playDate(8, 12)
+filtered.playDate = .range(playDate(8, 12)...playDate(8, 12))
 assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [winOnThrough, noWinner, lost, absent])
 
 let noMarkedCurrentPlayer = JournalData(players: [friend], sessions: [absent])
@@ -177,6 +177,37 @@ print("PASS: combined filters, normalized choices, player identity, shared wins,
 func date(in calendar: Calendar, _ year: Int, _ month: Int, _ day: Int, hour: Int = 0, minute: Int = 0) -> Date {
     calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
 }
+
+func testSessionDatePresets() {
+    let now = date(in: playCalendar, 2024, 3, 11, hour: 12)
+    let today = GameSession(date: date(in: playCalendar, 2024, 3, 11, hour: 23, minute: 59))
+    let tomorrow = GameSession(date: date(in: playCalendar, 2024, 3, 12))
+    let firstDays: [(SessionDatePreset, Date)] = [
+        (.lastWeek, date(in: playCalendar, 2024, 3, 5)),
+        (.lastMonth, date(in: playCalendar, 2024, 2, 12)),
+        (.lastYear, date(in: playCalendar, 2023, 3, 12))
+    ]
+
+    for (preset, firstDay) in firstDays {
+        let first = GameSession(date: firstDay)
+        let before = GameSession(date: firstDay.addingTimeInterval(-1))
+        let journal = JournalData(sessions: [first, before, tomorrow, today])
+        let filters = SessionFilters(playDate: .preset(preset))
+        assert(filters.count == 1)
+        assert(filters.sessions(in: journal, calendar: playCalendar, now: now) == [today, first],
+               "\(preset) includes both boundary days and excludes their neighbors")
+    }
+
+    let monthEnd = date(in: playCalendar, 2024, 3, 31)
+    let leapDay = date(in: playCalendar, 2024, 2, 29)
+    assert(SessionDatePreset.lastMonth.dates(through: monthEnd, calendar: playCalendar).lowerBound
+           == date(in: playCalendar, 2024, 3, 1))
+    assert(SessionDatePreset.lastYear.dates(through: leapDay, calendar: playCalendar).lowerBound
+           == date(in: playCalendar, 2023, 3, 1))
+}
+
+testSessionDatePresets()
+print("PASS: rolling date presets, inclusive local boundaries, daylight saving, month end, and leap year")
 
 var mondayCalendar = Calendar(identifier: .gregorian)
 mondayCalendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!

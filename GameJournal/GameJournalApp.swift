@@ -21,7 +21,7 @@ private extension EnvironmentValues {
 
     var body: some Scene {
         WindowGroup {
-            LaunchExperience {
+            let journal = LaunchExperience {
                 TabView(selection: $selectedTab) {
                     HistoryView(path: $historyPath) {
                         profileNavigationID = UUID()
@@ -43,8 +43,19 @@ private extension EnvironmentValues {
                     }
                     selectedTab = .history
                 }
-            }.environment(store).tint(Theme.forest).preferredColorScheme(.light)
-                .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
+            }
+            .environment(store).tint(Theme.forest).preferredColorScheme(.light)
+            .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
+
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--test-accessibility-text-size") {
+                journal.dynamicTypeSize(.accessibility5)
+            } else {
+                journal
+            }
+            #else
+            journal
+            #endif
         }
     }
 
@@ -343,15 +354,28 @@ private struct HistorySummaryCard: View {
 struct StatsCard: View {
     @Environment(JournalStore.self) var store
     var player: Player
+    var linksToGames = false
     var onShowPlayers: (() -> Void)? = nil
 
     var body: some View {
         let stats = PlayerStats.calculate(player.id, sessions: store.data.sessions)
         let playedWith = PlayerStats.companionCount(player.id, sessions: store.data.sessions)
+        let gamesPlayed = metric("dice.fill", "\(stats.played)", "Games played")
+
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading) { Text(player.isMe ? "Your stats" : "\(player.name)’s stats").font(.headline); Text("All time").font(.caption).opacity(0.8) }
             HStack(spacing: 0) {
-                metric("dice.fill", "\(stats.played)", "Games played")
+                if linksToGames {
+                    NavigationLink(value: ProfileRoute.gamesPlayed) {
+                        gamesPlayed.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Games played")
+                    .accessibilityValue("\(stats.played)")
+                    .accessibilityIdentifier("profile.games-played")
+                } else {
+                    gamesPlayed
+                }
                 Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
                 if let onShowPlayers {
                     Button(action: onShowPlayers) {
@@ -377,6 +401,7 @@ struct StatsCard: View {
             Image(systemName: icon)
                 .font(.title2)
                 .foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53))
+                .accessibilityHidden(true)
             Text(value).font(.title2.bold())
             HStack(spacing: 4) {
                 Text(label).lineLimit(1).minimumScaleFactor(0.8)
@@ -433,6 +458,7 @@ struct SessionDetail: View {
     @State private var showingEditor = false
     @State private var savedSessionID: UUID?
     let sessionID: UUID
+    var keepsNavigationAfterEdit = false
     private var session: GameSession? { store.data.sessions.first { $0.id == sessionID } }
     var body: some View {
         Group {
@@ -535,6 +561,7 @@ struct SessionDetail: View {
     private func openSavedDetail() {
         guard let savedSessionID else { return }
         self.savedSessionID = nil
+        if keepsNavigationAfterEdit && savedSessionID == sessionID { return }
         openSavedSession(savedSessionID)
     }
 }

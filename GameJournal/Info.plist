@@ -4,5 +4,7 @@
 <dict>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSContactsUsageDescription</key>
+	<string>Search contact names when adding players. Your journal keeps only the names of contacts you select and save as players.</string>
 </dict>
 </plist>

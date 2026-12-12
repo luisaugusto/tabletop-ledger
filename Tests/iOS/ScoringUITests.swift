@@ -6,21 +6,76 @@ final class ScoringUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testNewSessionDefaultsToSingleScore() {
-        let app = launch()
+    func testNewSessionDefaultsToSingleScore() throws {
+        let me = Player(name: "Me", isMe: true)
+        let guest = Player(name: "Calla Moss")
+        let history = GameSession(game: "Synthetic valley game", date: Date(timeIntervalSince1970: 1_700_000_000),
+                                  entries: [Entry(playerID: me.id), Entry(playerID: guest.id)])
+        let seed = try JSONEncoder().encode(JournalData(players: [me, guest], sessions: [history]))
+        let app = launch(seed: String(decoding: seed, as: UTF8.self), contacts: #"["Callum Alder"]"#)
         let log = app.buttons["Log game"]
         XCTAssertTrue(log.waitForExistence(timeout: 15))
         log.tap()
         enter("Synthetic trail game\n", into: app.textFields["Game name"], in: app)
         enter("18\n", into: app.textFields["Score for Me"], in: app)
+
+        let search = app.textFields["player-search"]
+        let keyboard = app.keyboards.firstMatch
+        enter("  cAl  ", into: search, in: app)
+        let journalMatch = app.buttons["Add Calla Moss"]
+        let contactMatch = app.buttons["Add Callum Alder"]
+        XCTAssertTrue(journalMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(contactMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(journalMatch.value as? String, "Played before")
+        XCTAssertEqual(contactMatch.value as? String, "Contacts")
+        attachEditor("GH85-Player-Search-Matches", in: app)
+        contactMatch.tap()
+        let contactScore = app.textFields["Score for Callum Alder"]
+        assertBlank(contactScore)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+        assertBlank(search)
+
+        enter("callum", into: search, in: app)
+        let inGame = app.buttons["Callum Alder"]
+        XCTAssertTrue(inGame.waitForExistence(timeout: 5))
+        XCTAssertEqual(inGame.value as? String, "In this game")
+        XCTAssertFalse(inGame.isEnabled)
+        XCTAssertEqual(app.buttons.matching(identifier: "Callum Alder").count, 1)
+        app.buttons["Clear player search"].tap()
+        XCTAssertTrue(keyboard.exists)
+        assertBlank(search)
+        XCTAssertTrue(journalMatch.exists)
+        search.typeText("\n")
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(journalMatch.exists)
+
+        enter("moss", into: search, in: app)
+        XCTAssertTrue(journalMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        journalMatch.tap()
+        assertBlank(app.textFields["Score for Calla Moss"])
         tap(app.buttons["Save session"], in: app)
 
+        // Reopen the same synthetic journal with Contacts unavailable.
+        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_CONTACTS")
         reopen(app)
         openSession("Synthetic trail game", in: app)
         XCTAssertTrue(app.staticTexts["18"].exists)
+        XCTAssertTrue(app.staticTexts["Callum Alder"].exists)
+        XCTAssertTrue(app.staticTexts["Calla Moss"].exists)
         let persistedScore = app.textFields["Score for Me"]
         openEditor(in: app, readyWhen: persistedScore)
         XCTAssertEqual(persistedScore.value as? String, "18")
+        assertBlank(contactScore)
+
+        selectScoreFormat("Score breakdown", in: app)
+        enter("  Vesper Ix  ", into: search, in: app)
+        let create = app.buttons["Create Vesper Ix"]
+        XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        attachEditor("GH85-Player-Search-Create", in: app)
+        create.tap()
+        XCTAssertTrue(app.buttons["Remove Vesper Ix"].exists)
+        tap(app.buttons["Save session"], in: app)
+        XCTAssertTrue(app.staticTexts["Vesper Ix"].exists)
     }
 
     func testLegacySessionCanEditAndRoundTripBothScoringFormats() {
@@ -84,10 +139,7 @@ final class ScoringUITests: XCTestCase {
         tap(nora, in: app)
         positionScoringSection(in: app)
         reveal(penalties, in: app)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "GH-31 by-player editor"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        attachEditor("GH-31 by-player editor", in: app)
         tap(app.buttons["Save session"], in: app)
         assertBreakdownSummary("32", in: app)
         XCTAssertEqual(app.staticTexts.matching(identifier: "Winner").count, 1)
@@ -125,8 +177,9 @@ final class ScoringUITests: XCTestCase {
         let rename = app.textFields.matching(NSPredicate(format: "value == %@", "Buildings")).firstMatch
         reveal(rename, in: app)
         rename.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         rename.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Buildings".count))
-        XCTAssertFalse(done.isEnabled)
+        XCTAssertTrue(done.wait(for: \.isEnabled, toEqual: false, timeout: 5))
         let emptyName = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Category name")).firstMatch
         emptyName.typeText("Structures")
         XCTAssertTrue(done.isEnabled)
@@ -167,21 +220,32 @@ final class ScoringUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Ellis Reed"].exists)
         openEditor(in: app)
         selectScoreFormat("Single score", in: app)
-        tap(app.buttons["Add existing player"], in: app)
-        app.buttons["Ellis Reed"].tap()
+        let search = app.textFields["player-search"]
+        enter(" lLi ", into: search, in: app)
+        let ellisMatch = app.buttons["Add Ellis Reed"]
+        XCTAssertTrue(ellisMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        ellisMatch.tap()
         assertBlank(app.textFields["Score for Ellis Reed"])
         selectScoreFormat("Score breakdown", in: app)
         tap(ellis, in: app)
         assertBlank(app.textFields["Structures subtotal for Ellis Reed"])
     }
 
-    private func launch(seed: String? = nil) -> XCUIApplication {
+    private func launch(seed: String? = nil, contacts: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"] = seed
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_CONTACTS"] = contacts
         app.launch()
         return app
+    }
+
+    private func attachEditor(_ name: String, in app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     private func reopen(_ app: XCUIApplication) {

@@ -40,7 +40,7 @@ struct StoreTests {
             game: "Synthetic game", date: Date(timeIntervalSince1970: 1_700_000_000),
             entries: [Entry(playerID: me.id, score: "42", isWinner: true),
                       Entry(playerID: friend.id, score: "37")],
-            rating: 4, notes: "Synthetic notes", photo: Data([0x01, 0x02, 0x03])
+            rating: 4, notes: "Synthetic notes", photo: Data([0x01, 0x02, 0x03]), boardGameGeekID: 9_100_001
         )
         try store.save(session, players: [me, friend, friend])
         try check(store.data.players == [me, friend], "Save deduplicates players by identity")
@@ -50,7 +50,16 @@ struct StoreTests {
         try check(reopened.error == nil, "Saved journal can be reopened")
         try check(reopened.data.players == store.data.players, "Players survive reopening")
         try check(reopened.data.sessions == [session], "All session fields and photo survive reopening")
+        try check(reopened.data.sessions.first?.boardGameGeekID == 9_100_001, "Selected catalog ID survives reopening")
+        try check(session.playAgainDraft().boardGameGeekID == 9_100_001, "Play Again preserves the catalog ID")
+        let sameTitle = session.game
+        session.game = sameTitle
+        try check(session.boardGameGeekID == 9_100_001, "Keeping the same title preserves the catalog ID")
 
+        session.game = "Synthetic edited game"
+        try check(session.boardGameGeekID == nil, "Changing the title clears the catalog ID")
+        session.game = sameTitle
+        try check(session.boardGameGeekID == nil, "Reverting a title does not restore a catalog ID")
         session.game = "Synthetic edited game"
         session.entries[1].isWinner = true
         session.photo = nil
@@ -70,6 +79,8 @@ struct StoreTests {
             .write(to: fallbackURL, options: .atomic)
         let fallback = JournalStore(url: fallbackURL)
         try check(fallback.me == friend, "Missing Me falls back to the first player")
+        try check(fallback.data.sessions.count == 1 && fallback.data.sessions[0].boardGameGeekID == nil,
+                  "A saved session with no catalog ID still loads")
         try fallback.renameMe("No matching player")
         try check(JournalStore(url: fallbackURL).data.players == [friend], "Rename without Me preserves players")
 
@@ -164,7 +175,7 @@ struct StoreTests {
         try check(countLabel() == "0 logged sessions", "Removing the last record restores zero")
         print("PASS: Play Again saves separately; profile counts track all records")
 
-        print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, rename, reopen, corrupt-file protection, failed-write rollback")
+        print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, catalog IDs, title changes, Play Again, legacy records, rename, corrupt-file protection, failed-write rollback")
         print("PASS: both scoring formats and manual winners persist through edits and category removal")
     }
 }

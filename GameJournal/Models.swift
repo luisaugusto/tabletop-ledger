@@ -46,12 +46,17 @@ enum ScoreSubtotal: Equatable {
 
 struct GameSession: Identifiable, Codable, Hashable {
     var id = UUID()
-    var game: String = ""
+    var game: String = "" {
+        didSet {
+            if game != oldValue { boardGameGeekID = nil }
+        }
+    }
     var date = Date()
     var entries: [Entry] = []
     var rating = 0
     var notes = ""
     var photo: Data? = nil
+    var boardGameGeekID: Int? = nil
     var scoreFormat: ScoreFormat = .single
     var scoreCategories: [ScoreCategory] = []
 
@@ -106,7 +111,8 @@ struct GameSession: Identifiable, Codable, Hashable {
     }
 
     func playAgainDraft() -> GameSession {
-        GameSession(game: game, entries: entries.map { Entry(playerID: $0.playerID) })
+        GameSession(game: game, entries: entries.map { Entry(playerID: $0.playerID) },
+                    boardGameGeekID: boardGameGeekID)
     }
 }
 
@@ -132,6 +138,7 @@ extension GameSession {
         rating = try container.decode(Int.self, forKey: .rating)
         notes = try container.decode(String.self, forKey: .notes)
         photo = try container.decodeIfPresent(Data.self, forKey: .photo)
+        boardGameGeekID = try container.decodeIfPresent(Int.self, forKey: .boardGameGeekID)
         scoreFormat = try container.decodeIfPresent(ScoreFormat.self, forKey: .scoreFormat) ?? .single
         scoreCategories = try container.decodeIfPresent([ScoreCategory].self, forKey: .scoreCategories) ?? []
     }

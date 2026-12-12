@@ -18,6 +18,7 @@ private extension EnvironmentValues {
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [SessionRoute] = []
     @State private var profileNavigationID: UUID?
+    private let boardGameGeek = BoardGameGeekCatalog.configured()
 
     var body: some Scene {
         WindowGroup {
@@ -45,6 +46,7 @@ private extension EnvironmentValues {
                 }
             }
             .environment(store).tint(Theme.forest).preferredColorScheme(.light)
+            .environment(\.boardGameGeekCatalog, boardGameGeek)
             .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
 
             #if DEBUG && targetEnvironment(simulator)

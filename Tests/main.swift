@@ -120,6 +120,87 @@ assert(GameSession.recentTitles(in: history, matching: "unplayed game").isEmpty)
 assert(GameSession.recentTitles(in: [], matching: "").isEmpty)
 print("PASS: recent title substring and empty-query matching, original spelling, stable date order, deduplication, limit, empty and unmatched history")
 
+let endpoint = "https://catalog.invalid/search"
+let client = BoardGameGeekClient(endpoint: endpoint)!
+let query = "Paper & Rain? 紙"
+let request = try client.searchRequest(for: query)
+let payload = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: String]
+assert(request.url?.absoluteString == endpoint && request.httpMethod == "POST")
+assert(request.allHTTPHeaderFields == ["Content-Type": "application/json"])
+assert(payload == ["query": query])
+for invalidEndpoint in ["", "http://catalog.invalid/search", "https://user@catalog.invalid/search",
+                        "https://catalog.invalid/search?token=placeholder", "https://catalog.invalid/search#fragment"] {
+    assert(BoardGameGeekClient(endpoint: invalidEndpoint) == nil)
+}
+print("PASS: catalog proxy request uses HTTPS and sends only the title, without authentication or URL parameters")
+
+private actor CatalogSearchStub {
+    private let replies: [(status: Int, retryAfter: String?)]
+    private(set) var attempts: [(request: URLRequest, time: ContinuousClock.Instant)] = []
+
+    init(_ replies: [(status: Int, retryAfter: String?)]) {
+        self.replies = replies
+    }
+
+    func send(_ request: URLRequest) throws -> (Data, URLResponse) {
+        let index = attempts.count
+        attempts.append((request, .now))
+        guard index < replies.count else { throw URLError(.resourceUnavailable) }
+        let (status, retryAfter) = replies[index]
+        let headers = retryAfter.map { ["Retry-After": $0] }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
+        let data = Data(#"{"results":[{"id":9100001,"title":"Paper & Rain? 紙","year":2026}]}"#.utf8)
+        return (data, response)
+    }
+}
+
+private let throttled = CatalogSearchStub([(429, "1"), (429, "2"), (200, nil)])
+let matches = try await client.search(query) { try await throttled.send($0) }
+let attempts = await throttled.attempts
+assert(attempts.count == 3 && attempts.allSatisfy { $0.request == request })
+assert(attempts[0].time.duration(to: attempts[1].time) >= .seconds(1))
+assert(attempts[1].time.duration(to: attempts[2].time) >= .seconds(2))
+assert(matches.count == 1 && matches[0].id == 9_100_001 && matches[0].title == query && matches[0].year == 2026)
+print("PASS: catalog search honors each Retry-After delay and returns results for the same query")
+
+private let cancelled = CatalogSearchStub([(429, "30")])
+let (firstResponse, responseContinuation) = AsyncStream<Void>.makeStream()
+let supersededSearch = Task {
+    defer { responseContinuation.finish() }
+    return try await client.search(query) { request in
+        let response = try await cancelled.send(request)
+        responseContinuation.yield(())
+        return response
+    }
+}
+var responses = firstResponse.makeAsyncIterator()
+_ = await responses.next()
+try await Task.sleep(for: .milliseconds(50))
+supersededSearch.cancel()
+do {
+    _ = try await supersededSearch.value
+    preconditionFailure("Expected the throttled search to be cancelled")
+} catch is CancellationError {
+    let attempts = await cancelled.attempts
+    assert(attempts.count == 1)
+    assert(attempts[0].time.duration(to: .now) < .seconds(30))
+}
+print("PASS: cancelling a throttled catalog search interrupts the delay and stops further requests")
+
+let unavailableResponses: [(Int, String?)] = [(429, nil), (429, "soon"), (429, "0"), (503, "1")]
+for response in unavailableResponses {
+    let stub = CatalogSearchStub([response])
+    do {
+        _ = try await client.search(query) { try await stub.send($0) }
+        preconditionFailure("Expected an unavailable catalog response to throw")
+    } catch let error as URLError {
+        assert(error.code == .badServerResponse)
+    }
+    let attempts = await stub.attempts
+    assert(attempts.count == 1)
+}
+print("PASS: unavailable responses and throttling without a usable delay fail after one request")
+
 let firstPlay = GameSession(game: "North Star", date: older, entries: [Entry(playerID: me.id)])
 let repeatPlay = GameSession(game: "  north  STAR\t", date: tied, entries: [Entry(playerID: friend.id)])
 let sameDatePlay = GameSession(game: "North Star", date: tied, entries: [Entry(playerID: me.id)])

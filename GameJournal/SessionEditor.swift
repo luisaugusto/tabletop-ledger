@@ -16,11 +16,13 @@ struct SessionEditor: View {
 
     @Environment(JournalStore.self) var store
     @Environment(\.dismiss) var dismiss
+    @Environment(\.boardGameGeekCatalog) private var boardGameGeek
     @Environment(\.dynamicTypeSize) private var typeSize
     @State var session: GameSession
     @State var players: [Player]
     @State private var selectedScoreFormat: ScoreFormat
     @FocusState private var gameNameFocused: Bool
+    @State private var catalogRequestID = UUID()
     @State private var newPlayer = ""
     @State private var expandedEntryID: UUID?
     @State private var showingCategories = false
@@ -65,11 +67,11 @@ struct SessionEditor: View {
                         HStack(spacing: 13) { ForEach(1...5, id: \.self) { i in Button { session.rating = session.rating == i ? 0 : i } label: { Image(systemName: i <= session.rating ? "star.fill" : "star").font(.system(size: 30)).foregroundStyle(Theme.gold).frame(minHeight: 44) }.accessibilityLabel("\(i) stars").accessibilityAddTraits(session.rating == i ? .isSelected : []) } }.frame(maxWidth: .infinity)
                     }
                     section("Notes · optional") { TextField("The highlights, the rivalries, the rematch…", text: $session.notes, axis: .vertical).lineLimit(4...8).padding(13).background(fieldBackground) }
-                    Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }.disabled(session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.entries.isEmpty || importing)
+                    Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }.disabled(trimmedGameName.isEmpty || session.entries.isEmpty || importing)
                 }.padding(22)
             }
             .accessibilityIdentifier("session-editor-scroll")
-            .scrollDismissesKeyboard(.interactively)
+            .scrollDismissesKeyboard(gameNameFocused ? .never : .interactively)
             .task(id: subtotalToReveal) {
                 if let field = subtotalToReveal {
                     scroll.scrollTo(field, anchor: .center)
@@ -109,14 +111,22 @@ struct SessionEditor: View {
         }
     }
 
+    private var trimmedGameName: String { session.game.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private var gameNameField: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("e.g. Everdell", text: $session.game)
+            TextField("e.g. Everdell", text: Binding(get: { session.game }, set: { title in
+                guard title != session.game else { return }
+                if title.trimmingCharacters(in: .whitespacesAndNewlines) != trimmedGameName {
+                    catalogRequestID = UUID()
+                }
+                session.game = title
+            }))
                 .accessibilityLabel("Game name")
                 .textInputAutocapitalization(.words)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
-                .onSubmit { gameNameFocused = false }
+                .onSubmit(finishGameNameEditing)
                 .focused($gameNameFocused)
                 .padding(13)
                 .background(.white.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
@@ -131,11 +141,39 @@ struct SessionEditor: View {
                 if !titles.isEmpty {
                     GameTitleSuggestions(heading: "Recent games", titles: titles) { title in
                         session.game = title
-                        gameNameFocused = false
+                        finishGameNameEditing()
                     }
+                }
+                let query = trimmedGameName
+                if !query.isEmpty {
+                    if let boardGameGeek {
+                        BoardGameGeekSuggestions(catalog: boardGameGeek, query: query) { match in
+                            session.game = match.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                            session.boardGameGeekID = match.id
+                            finishGameNameEditing()
+                        }
+                        // A repeated query must still get a fresh view and cancel the earlier task.
+                        .id(catalogRequestID)
+                    }
+                    Button(action: finishGameNameEditing) {
+                        Label("Use “\(query)”", systemImage: "pencil")
+                            .font(.subheadline.weight(.semibold))
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.forest)
+                    .accessibilityIdentifier("use-manual-title")
                 }
             }
         }
+    }
+
+    private func finishGameNameEditing() {
+        gameNameFocused = false
+        catalogRequestID = UUID()
     }
 
     private var playersAndScores: some View {
@@ -608,7 +646,7 @@ struct SessionEditor: View {
     }
 
     private func save() {
-        session.game = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.game = trimmedGameName
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
         guard session.scoreFormat == .single || validateSubtotals() else { return }
         do {
@@ -627,6 +665,154 @@ struct SessionEditor: View {
         let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }.jpegData(compressionQuality: 0.8)
+    }
+}
+
+struct BoardGameGeekCatalog {
+    let logo: UIImage?
+    let search: @Sendable (String) async throws -> [BoardGameGeekMatch]
+
+    @MainActor static func configured() -> Self? {
+        #if DEBUG && targetEnvironment(simulator)
+        let environment = ProcessInfo.processInfo.environment
+        if environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil {
+            return environment["TABLETOP_LEDGER_TEST_CATALOG"] == "1" ? UITestCatalog.stub() : nil
+        }
+        #endif
+        // Live results require a configured proxy and the official bundled attribution.
+        guard let endpoint = Bundle.main.object(forInfoDictionaryKey: "BoardGameGeekSearchURL") as? String,
+              let client = BoardGameGeekClient(endpoint: endpoint),
+              let logo = UIImage(named: "PoweredByBGG") else { return nil }
+        return Self(logo: logo, search: { try await client.search($0) })
+    }
+}
+
+private struct BoardGameGeekCatalogKey: EnvironmentKey {
+    static let defaultValue: BoardGameGeekCatalog? = nil
+}
+
+extension EnvironmentValues {
+    var boardGameGeekCatalog: BoardGameGeekCatalog? {
+        get { self[BoardGameGeekCatalogKey.self] }
+        set { self[BoardGameGeekCatalogKey.self] = newValue }
+    }
+}
+
+private struct BoardGameGeekSuggestions: View {
+    private enum Phase {
+        case searching, results([BoardGameGeekMatch]), empty, unavailable
+    }
+
+    let catalog: BoardGameGeekCatalog
+    let query: String
+    let select: (BoardGameGeekMatch) -> Void
+    @State private var phase = Phase.searching
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("BoardGameGeek", systemImage: "magnifyingglass")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.forest)
+                .accessibilityAddTraits(.isHeader)
+
+            panel
+                .background(.white.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Theme.ink.opacity(0.16))
+                        .allowsHitTesting(false)
+                }
+
+            Link(destination: URL(string: "https://boardgamegeek.com")!) {
+                Group {
+                    if let logo = catalog.logo {
+                        Image(uiImage: logo)
+                            .renderingMode(.original)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 164, maxHeight: 44)
+                    } else {
+                        Text("Powered by BGG").font(.footnote)
+                    }
+                }
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .foregroundStyle(Theme.forest)
+            .accessibilityLabel("Powered by BoardGameGeek")
+        }
+        .task {
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+                let matches = try await catalog.search(query)
+                try Task.checkCancellation()
+                phase = matches.isEmpty ? .empty : .results(matches)
+            } catch {
+                if !Task.isCancelled { phase = .unavailable }
+            }
+        }
+    }
+
+    @ViewBuilder private var panel: some View {
+        switch phase {
+        case .searching:
+            ProgressView { Text("Searching BoardGameGeek…") }
+                .font(.subheadline)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .accessibilityIdentifier("boardgamegeek-searching")
+        case .empty:
+            status("No BoardGameGeek matches")
+        case .unavailable:
+            status("BoardGameGeek is unavailable")
+        case .results(let matches):
+            VStack(spacing: 0) {
+                ForEach(matches) { match in
+                    if match.id != matches.first?.id {
+                        Divider().padding(.horizontal, 12)
+                    }
+                    resultRow(match)
+                }
+            }
+        }
+    }
+
+    private func status(_ message: LocalizedStringKey) -> some View {
+        Text(message)
+            .font(.subheadline)
+            .foregroundStyle(Theme.ink.opacity(0.75))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+
+    private func resultRow(_ match: BoardGameGeekMatch) -> some View {
+        Button { select(match) } label: {
+            HStack(spacing: 10) {
+                Text(verbatim: match.title)
+                    .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let year = match.year {
+                    Text(verbatim: String(year))
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(Theme.ink.opacity(0.75))
+                        .fixedSize()
+                }
+                Image(systemName: "arrow.up.left")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.forest)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: match.year.map { "\(match.title), \($0)" } ?? match.title))
+        .accessibilityIdentifier("boardgamegeek-result-\(match.id)")
     }
 }
 

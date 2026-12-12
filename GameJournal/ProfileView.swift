@@ -1,3 +1,4 @@
+import PostHog
 import SwiftUI
 
 struct ProfileView: View {
@@ -58,6 +59,7 @@ struct ProfileView: View {
                     guard !clean.isEmpty else { return }
                     do {
                         try store.renameMe(clean)
+                        PostHogSDK.shared.capture("profile_name_changed")
                     } catch {
                         self.error = error.localizedDescription
                     }

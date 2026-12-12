@@ -277,7 +277,7 @@ final class SessionRecapUITests: XCTestCase {
 
     private func assertSessionDetail(_ game: String, in app: XCUIApplication) {
         XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["session-actions"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.navigationBars["Session"].buttons["session-actions"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts[game].waitForExistence(timeout: 8))
     }
 
@@ -296,9 +296,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func tapSessionAction(_ title: String, in app: XCUIApplication) {
-        let menu = app.buttons["session-actions"]
-        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 12), "Expected the session actions menu")
-        menu.tap()
+        app.openSessionActionsMenu()
         let action = app.buttons[title]
         XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected \(title) in session actions")
         action.tap()
@@ -351,6 +349,32 @@ final class SessionRecapUITests: XCTestCase {
 
 @MainActor
 extension XCUIApplication {
+    func openSessionActionsMenu(file: StaticString = #filePath, line: UInt = #line) {
+        let bar = navigationBars["Session"]
+        let button = bar.buttons["session-actions"].firstMatch
+        guard button.waitForExistence(timeout: 12) else {
+            XCTFail("Expected the session actions menu", file: file, line: line)
+            return
+        }
+        if button.isHittable {
+            button.tap()
+            return
+        }
+
+        // iOS 18 nests this SwiftUI toolbar menu in another accessibility
+        // element, so XCTest can see its button but reports it as unhittable.
+        // Tap the identified button's on-screen center; callers still verify
+        // that the expected menu item appears and exercise the real action.
+        let frame = button.frame
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        guard !frame.isEmpty, bar.frame.contains(center), self.frame.contains(center) else {
+            XCTFail("Session actions menu is outside the visible navigation bar", file: file, line: line)
+            return
+        }
+        coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: center.x - self.frame.minX, dy: center.y - self.frame.minY)).tap()
+    }
+
     func tapSaveSession() {
         let editor = scrollViews["session-editor-scroll"]
         XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 8))

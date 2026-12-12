@@ -35,12 +35,19 @@ struct SessionEditor: View {
     @State private var error: String?
     @State private var importing = false
     @State private var discard = false
+    private let creationSource: SessionCreationSource
     private let onSave: (UUID) -> Void
 
-    init(session: GameSession, players: [Player], onSave: @escaping (UUID) -> Void = { _ in }) {
+    init(
+        session: GameSession,
+        players: [Player],
+        creationSource: SessionCreationSource = .manual,
+        onSave: @escaping (UUID) -> Void = { _ in }
+    ) {
         _session = State(initialValue: session)
         _players = State(initialValue: players)
         _selectedScoreFormat = State(initialValue: session.scoreFormat)
+        self.creationSource = creationSource
         self.onSave = onSave
     }
 
@@ -612,7 +619,8 @@ struct SessionEditor: View {
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
         guard session.scoreFormat == .single || validateSubtotals() else { return }
         do {
-            try store.save(session, players: players.filter { p in session.entries.contains { $0.playerID == p.id } })
+            let sessionPlayers = players.filter { player in session.entries.contains { $0.playerID == player.id } }
+            try store.save(session, players: sessionPlayers, creationSource: creationSource)
             onSave(session.id)
             dismiss()
         } catch {

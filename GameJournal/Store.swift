@@ -4,9 +4,12 @@ import Observation
 @MainActor @Observable final class JournalStore {
     var data: JournalData
     var error: String?
+    let analytics: ProductAnalytics
     private let url: URL
-    init(url: URL = URL.documentsDirectory.appending(path: "game-journal-v1.json")) {
+    init(url: URL = URL.documentsDirectory.appending(path: "game-journal-v1.json"),
+         analytics: ProductAnalytics = .disabled) {
         self.url = url
+        self.analytics = analytics
         do {
             if FileManager.default.fileExists(atPath: url.path) {
                 data = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url))
@@ -18,12 +21,14 @@ import Observation
     }
     var me: Player { data.players.first(where: \.isMe) ?? data.players[0] }
     func name(_ id: UUID) -> String { data.players.first { $0.id == id }?.name ?? "Unknown player" }
-    func save(_ session: GameSession, players: [Player]) throws {
+    func save(_ session: GameSession, players: [Player], creationSource: SessionCreationSource = .manual) throws {
         var next = data
         for player in players where !next.players.contains(where: { $0.id == player.id }) { next.players.append(player) }
-        if let index = next.sessions.firstIndex(where: { $0.id == session.id }) { next.sessions[index] = session }
+        let existingIndex = next.sessions.firstIndex(where: { $0.id == session.id })
+        if let index = existingIndex { next.sessions[index] = session }
         else { next.sessions.append(session) }
         try persist(next)
+        if existingIndex == nil { analytics.capture(.sessionCreated(source: creationSource)) }
     }
     func renameMe(_ name: String) throws {
         var next = data

@@ -1,0 +1,93 @@
+import Foundation
+
+enum SessionCreationSource: String, Encodable {
+    case manual
+    case playAgain = "play_again"
+}
+
+enum ProductEvent: Equatable {
+    case sessionCreated(source: SessionCreationSource)
+    case playAgainUsed
+}
+
+struct ProductAnalytics {
+    let capture: (ProductEvent) -> Void
+    static let disabled = ProductAnalytics { _ in }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+extension ProductAnalytics {
+    static func postHog(projectToken: String, send: @escaping (URLRequest) -> Void) -> Self {
+        ProductAnalytics { event in
+            let payload = PostHogEvent(projectToken: projectToken, event: event)
+            guard let body = try? JSONEncoder().encode(payload) else { return }
+
+            var request = URLRequest(url: URL(string: "https://us.i.posthog.com/i/v0/e/")!)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("TabletopLedger", forHTTPHeaderField: "User-Agent")
+            request.setValue("*", forHTTPHeaderField: "Accept-Language")
+            request.httpBody = body
+            send(request)
+        }
+    }
+
+    static func postHogTestProject(projectToken: String) -> Self {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: configuration, delegate: PostHogRedirectPolicy(), delegateQueue: nil)
+        return postHog(projectToken: projectToken) { request in
+            session.dataTask(with: request) { _, _, _ in }.resume()
+        }
+    }
+}
+
+private struct PostHogEvent: Encodable {
+    struct Properties: Encodable {
+        let distinctID = UUID().uuidString
+        let processPersonProfile = false
+        let geoIPDisabled = true
+        let source: SessionCreationSource?
+
+        enum CodingKeys: String, CodingKey {
+            case distinctID = "distinct_id"
+            case processPersonProfile = "$process_person_profile"
+            case geoIPDisabled = "$geoip_disable"
+            case source
+        }
+    }
+
+    let apiKey: String
+    let event: String
+    let properties: Properties
+
+    enum CodingKeys: String, CodingKey {
+        case apiKey = "api_key"
+        case event
+        case properties
+    }
+
+    init(projectToken: String, event: ProductEvent) {
+        apiKey = projectToken
+        switch event {
+        case .sessionCreated(let source):
+            self.event = "session_created"
+            properties = Properties(source: source)
+        case .playAgainUsed:
+            self.event = "play_again_used"
+            properties = Properties(source: nil)
+        }
+    }
+}
+
+private final class PostHogRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+#endif

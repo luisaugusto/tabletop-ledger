@@ -83,13 +83,27 @@ private extension EnvironmentValues {
     }
 }
 enum SessionRoute: Hashable {
-    case session(UUID)
+    case session(UUID, keepsNavigationAfterEdit: Bool = false)
     case allSessions
+    case gamesPlayed(window: Range<Date>? = nil)
+    case gameHistory(String, window: Range<Date>? = nil)
+    case players(window: Range<Date>)
+    case player(Player, window: Range<Date>? = nil)
 
     @MainActor @ViewBuilder var destination: some View {
         switch self {
-        case .session(let id): SessionDetail(sessionID: id)
-        case .allSessions: AllSessionsView(sessionRoute: SessionRoute.session)
+        case .session(let id, let keepsNavigationAfterEdit):
+            SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit)
+        case .allSessions:
+            AllSessionsView(sessionRoute: { .session($0) })
+        case .gamesPlayed(let window):
+            GamesPlayedView(window: window)
+        case .gameHistory(let key, let window):
+            GameHistoryView(gameKey: key, window: window)
+        case .players(let window):
+            PlayersList(window: window)
+        case .player(let player, let window):
+            PlayerDetail(player: player, window: window)
         }
     }
 }
@@ -314,107 +328,164 @@ private struct HistorySummaryCard: View {
     }
 
     private var metrics: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
-
-        return layout {
-            metric("Games played", value: summary.stats.played.formatted())
-            metricSeparator
-            metric("Played with", value: summary.companionCount.formatted())
-            metricSeparator
-            metric("Win rate", value: summary.stats.rate)
+        StatsMetrics {
+            StatsMetric("Games played", value: summary.stats.played.formatted(),
+                        action: .link(.gamesPlayed(window: summary.window)))
+            StatsMetric("Played with", value: summary.companionCount.formatted(),
+                        action: .link(.players(window: summary.window)))
+            StatsMetric("Win rate", value: summary.stats.rate)
         }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder
-    private var metricSeparator: some View {
-        if !typeSize.isAccessibilitySize {
-            Rectangle().fill(Theme.cream.opacity(0.30))
-                .frame(width: 1)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private func metric(_ label: LocalizedStringKey, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(value).font(.title2.bold().monospacedDigit())
-            Text(label)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Theme.cream.opacity(0.86))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(label))
-        .accessibilityValue(Text(value))
     }
 }
 
 struct StatsCard: View {
-    @Environment(JournalStore.self) var store
-    var player: Player
+    let player: Player
+    let sessions: [GameSession]
+    var period: LocalizedStringKey? = "All time"
     var linksToGames = false
     var onShowPlayers: (() -> Void)? = nil
 
     var body: some View {
-        let stats = PlayerStats.calculate(player.id, sessions: store.data.sessions)
-        let playedWith = PlayerStats.companionCount(player.id, sessions: store.data.sessions)
-        let gamesPlayed = metric("dice.fill", "\(stats.played)", "Games played")
+        let stats = PlayerStats.calculate(player.id, sessions: sessions)
+        let playedWith = PlayerStats.companionCount(player.id, sessions: sessions)
 
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading) { Text(player.isMe ? "Your stats" : "\(player.name)’s stats").font(.headline); Text("All time").font(.caption).opacity(0.8) }
-            HStack(spacing: 0) {
-                if linksToGames {
-                    NavigationLink(value: ProfileRoute.gamesPlayed) {
-                        gamesPlayed.contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Games played")
-                    .accessibilityValue("\(stats.played)")
-                    .accessibilityIdentifier("profile.games-played")
-                } else {
-                    gamesPlayed
+            VStack(alignment: .leading, spacing: 3) {
+                Text(player.isMe ? "Your stats" : "\(player.name)’s stats")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                if let period {
+                    Text(period).font(.caption).opacity(0.8)
                 }
-                Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
-                if let onShowPlayers {
-                    Button(action: onShowPlayers) {
-                        metric("person.2", "\(playedWith)", "Played with", showsChevron: true)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Played with")
-                    .accessibilityValue("\(playedWith)")
-                    .accessibilityHint("Opens the Players tab.")
-                } else {
-                    metric("person.2", "\(playedWith)", "Played with")
-                }
-                Rectangle().fill(Theme.cream.opacity(0.30)).frame(width: 1, height: 62)
-                metric("trophy", stats.rate, "Win rate")
             }
-        }.padding(20).foregroundStyle(Theme.cream).background(LinearGradient(colors: [Theme.forest, Theme.forest.opacity(0.9)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 22))
+            StatsMetrics {
+                StatsMetric("Games played", value: stats.played.formatted(), icon: "dice.fill",
+                            action: linksToGames ? .link(.gamesPlayed()) : nil)
+                    .accessibilityIdentifier(linksToGames ? "profile.games-played" : "player.games-played")
+                StatsMetric("Played with", value: playedWith.formatted(), icon: "person.2",
+                            action: onShowPlayers.map { .button($0, hint: "Opens the Players tab.") })
+                StatsMetric("Win rate", value: stats.rate, icon: "trophy")
+            }
+        }
+        .padding(20)
+        .foregroundStyle(Theme.cream)
+        .background(
+            LinearGradient(colors: [Theme.forest, Theme.forest.opacity(0.9)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 22)
+        )
+    }
+}
+
+private struct StatsMetrics<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var textSize
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Group {
+            if textSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) { content }
+            } else {
+                let column = GridItem(.flexible(minimum: 0), spacing: 6, alignment: .top)
+                LazyVGrid(columns: Array(repeating: column, count: 3)) { content }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct StatsMetric: View {
+    enum Action {
+        case link(SessionRoute)
+        case button(() -> Void, hint: LocalizedStringKey)
     }
 
-    private func metric(_ icon: String, _ value: String, _ label: String, showsChevron: Bool = false) -> some View {
-        VStack(spacing: 7) {
-            Image(systemName: icon)
-                .font(.title2)
-                .foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53))
-                .accessibilityHidden(true)
-            Text(value).font(.title2.bold())
+    @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .title2) private var iconHeight: CGFloat = 28
+    let label: LocalizedStringKey
+    let value: String
+    let icon: String?
+    let action: Action?
+
+    init(_ label: LocalizedStringKey, value: String, icon: String? = nil, action: Action? = nil) {
+        self.label = label
+        self.value = value
+        self.icon = icon
+        self.action = action
+    }
+
+    var body: some View {
+        Group {
+            switch action {
+            case .link(let route):
+                NavigationLink(value: route) { tile }
+            case .button(let action, let hint):
+                Button(action: action) { tile }
+                    .accessibilityHint(Text(hint))
+            case nil:
+                tile.accessibilityElement(children: .ignore)
+            }
+        }
+        .buttonStyle(StatsMetricButtonStyle())
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(Text(value))
+    }
+
+    private var tile: some View {
+        let centered = icon != nil && !textSize.isAccessibilitySize
+        return VStack(alignment: centered ? .center : .leading, spacing: 7) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.title2)
+                    .foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53))
+                    .frame(height: iconHeight)
+                    .accessibilityHidden(true)
+            }
+            Text(value).font(.title2.bold().monospacedDigit())
             HStack(spacing: 4) {
-                Text(label).lineLimit(1).minimumScaleFactor(0.8)
-                if showsChevron {
+                Text(label)
+                    .foregroundStyle(Theme.cream.opacity(icon == nil && action == nil ? 0.86 : 1))
+                    .fixedSize(horizontal: false, vertical: true)
+                if action != nil {
                     Image(systemName: "chevron.forward")
                         .font(.caption2.weight(.semibold))
                         .accessibilityHidden(true)
                 }
             }
-            .font(.caption)
+            .font(.caption.weight(icon == nil ? .medium : .regular))
         }
-        .frame(maxWidth: .infinity)
-        .multilineTextAlignment(.center)
+        .foregroundStyle(Theme.cream)
+        .multilineTextAlignment(centered ? .center : .leading)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: centered ? .center : .leading)
+        .background(action == nil ? .clear : Theme.cream.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+        .contentShape(Rectangle())
+    }
+}
+
+private struct StatsMetricButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.72 : 1)
+    }
+}
+
+extension View {
+    @ViewBuilder func historyStatsSubtitle(for window: Range<Date>?) -> some View {
+        if window != nil {
+            safeAreaInset(edge: .top, spacing: 0) {
+                Text("Last 30 days")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.forest)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                    .background(Theme.cream)
+            }
+            .toolbar(.visible, for: .navigationBar)
+        } else {
+            self
+        }
     }
 }
 struct SessionCard: View {
@@ -566,31 +637,64 @@ struct SessionDetail: View {
     }
 }
 struct PlayersView: View {
-    @Environment(JournalStore.self) var store
     var body: some View {
         NavigationStack {
-            List(store.data.players.filter { !$0.isMe }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { player in
-                NavigationLink(value: player) {
-                    HStack { Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(Theme.forest); VStack(alignment: .leading) { Text(player.name).font(.headline); Text("\(PlayerStats.calculate(player.id, sessions: store.data.sessions).played) games together").font(.caption).foregroundStyle(.secondary) } }
-                }.listRowBackground(Color.white.opacity(0.55))
-            }.scrollContentBackground(.hidden).background(Theme.cream).navigationTitle("Players")
-                .overlay { if store.data.players.count <= 1 { ContentUnavailableView("Your gaming circle", systemImage: "person.2", description: Text("Add players while logging a session. They’ll appear here automatically.")) } }
-                .navigationDestination(for: Player.self) { PlayerDetail(player: $0) }
-                .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
+            PlayersList()
+                .navigationDestination(for: SessionRoute.self) { $0.destination }
         }
     }
 }
+
+private struct PlayersList: View {
+    @Environment(JournalStore.self) private var store
+    var window: Range<Date>? = nil
+
+    var body: some View {
+        let sessions = store.data.sessions(in: window)
+        let sharedCounts = window.map { _ in PlayerStats.companionSessionCounts(store.me.id, sessions: sessions) }
+        let players = store.data.players
+            .filter { !$0.isMe && (sharedCounts == nil || sharedCounts?[$0.id] != nil) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+
+        List(players) { player in
+            let count = sharedCounts?[player.id] ?? PlayerStats.calculate(player.id, sessions: sessions).played
+            NavigationLink(value: SessionRoute.player(player, window: window)) {
+                HStack {
+                    Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(Theme.forest)
+                    VStack(alignment: .leading) {
+                        Text(player.name).font(.headline)
+                        Text("\(count) games together").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .listRowBackground(Color.white.opacity(0.55))
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.cream)
+        .overlay {
+            if players.isEmpty {
+                ContentUnavailableView("Your gaming circle", systemImage: "person.2",
+                                       description: Text("Add players while logging a session. They’ll appear here automatically."))
+            }
+        }
+        .navigationTitle("Players")
+        .historyStatsSubtitle(for: window)
+    }
+}
+
 struct PlayerDetail: View {
     @Environment(JournalStore.self) var store
     var player: Player
-    @State private var editing: GameSession?
+    var window: Range<Date>? = nil
+
     var body: some View {
+        let sessions = store.data.sessions(in: window)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                StatsCard(player: player)
+                StatsCard(player: player, sessions: sessions, period: window == nil ? "All time" : nil)
                 Text("Win rates include sessions with a recorded winner. Ties and team wins count as wins for each selected winner.").font(.caption).foregroundStyle(.secondary)
                 if !player.isMe {
-                    let shared = store.data.sessions.filter { s in s.entries.contains { $0.playerID == player.id } && s.entries.contains { $0.playerID == store.me.id } }
+                    let shared = sessions.filter { s in s.entries.contains { $0.playerID == player.id } && s.entries.contains { $0.playerID == store.me.id } }
                     let myWins = shared.filter { s in s.entries.contains { $0.playerID == store.me.id && $0.isWinner } && !s.entries.contains { $0.playerID == player.id && $0.isWinner } }.count
                     let theirWins = shared.filter { s in s.entries.contains { $0.playerID == player.id && $0.isWinner } && !s.entries.contains { $0.playerID == store.me.id && $0.isWinner } }.count
                     Text("Head-to-head").font(.headline)
@@ -601,11 +705,17 @@ struct PlayerDetail: View {
                 Text("Session history").font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("session-history-heading")
-                ForEach(store.data.sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { session in
-                    NavigationLink(value: session.id) { SessionCard(session: session) }
-                        .buttonStyle(.plain)
+                ForEach(sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { session in
+                    NavigationLink(value: SessionRoute.session(session.id, keepsNavigationAfterEdit: window != nil)) {
+                        SessionCard(session: session)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("player-session-\(session.id.uuidString)")
                 }
             }.padding(20)
-        }.background(Theme.cream).navigationTitle(player.name)
+        }
+        .background(Theme.cream)
+        .navigationTitle(player.name)
+        .historyStatsSubtitle(for: window)
     }
 }

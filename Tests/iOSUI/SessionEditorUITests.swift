@@ -55,9 +55,7 @@ final class SessionEditorUITests: XCTestCase {
         discardChanges(in: app)
 
         recentSession("Atlas of Glass", in: app).tap()
-        let sessionActions = app.buttons["session-actions"]
-        XCTAssertTrue(sessionActions.wait(for: \.isHittable, toEqual: true, timeout: 12))
-        sessionActions.tap()
+        app.openSessionActionsMenu()
         let edit = app.buttons["Edit"]
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
         edit.tap()

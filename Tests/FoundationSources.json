@@ -3,12 +3,14 @@
     "GameJournal/Models.swift",
     "GameJournal/JournalSync.swift",
     "GameJournal/Store.swift",
+    "GameJournal/ProductAnalytics.swift",
     "Tests/main.swift"
   ],
   "store-tests": [
     "GameJournal/Models.swift",
     "GameJournal/Store.swift",
     "GameJournal/JournalSync.swift",
+    "GameJournal/ProductAnalytics.swift",
     "Tests/StoreTests.swift",
     "Tests/SyncStorageScenarios.swift"
   ]

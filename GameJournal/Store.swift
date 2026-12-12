@@ -5,10 +5,13 @@ import Observation
     private(set) var data: JournalData
     private(set) var error: String?
     private(set) var localRevision = 0
+    let analytics: ProductAnalytics
     private let url: URL
 
-    init(url: URL = URL.documentsDirectory.appending(path: "game-journal-v1.json")) {
+    init(url: URL = URL.documentsDirectory.appending(path: "game-journal-v1.json"),
+         analytics: ProductAnalytics = .disabled) {
         self.url = url
+        self.analytics = analytics
         do {
             if FileManager.default.fileExists(atPath: url.path) {
                 data = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url))
@@ -29,7 +32,7 @@ import Observation
 
     func name(_ id: UUID) -> String { data.players.first { $0.id == id }?.name ?? "Unknown player" }
 
-    func save(_ session: GameSession, players: [Player]) throws {
+    func save(_ session: GameSession, players: [Player], creationSource: SessionCreationSource = .manual) throws {
         var next = data
         let key = JournalRecordKey.session(session.id)
         guard version(for: key)?.deleted != true else { throw CocoaError(.fileNoSuchFile) }
@@ -39,12 +42,14 @@ import Observation
             next.players.append(player)
             mark(playerKey, in: &next)
         }
-        if next.sessions.first(where: { $0.id == session.id }) != session {
+        let existingSession = next.sessions.first(where: { $0.id == session.id })
+        if existingSession != session {
             put(session, in: &next.sessions)
             mark(key, in: &next)
         }
         try persist(next)
         localRevision += 1
+        if existingSession == nil { analytics.capture(.sessionCreated(source: creationSource)) }
     }
 
     func renameMe(_ name: String) throws {

@@ -61,41 +61,58 @@ jobs:
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && '["self-hosted","macOS","ARM64"]' || '["macos-15"]') }}
     timeout-minutes: 30
     steps:
+      - name: Start timing runner steps
+        run: printf 'IOS_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - name: Use Xcode 16.4 on GitHub-hosted runners
         if: runner.environment == 'github-hosted'
         run: echo 'DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer' >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: tests-checkout
         with:
           persist-credentials: false
-      - name: Show selected toolchain
-        run: xcodebuild -version
-      - name: CI regression tests
-        run: python3 -B -m unittest discover -s Tests -p 'test_*.py' -v
       - name: Allocate iOS test report directory
         id: ios-reports
         run: |
           report_dir="$(mktemp -d "${RUNNER_TEMP}/ledger-ios-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.XXXXXX")"
           printf 'IOS_TEST_REPORT_DIR=%s\n' "$report_dir" >> "$GITHUB_ENV"
           printf 'directory=%s\n' "$report_dir" >> "$GITHUB_OUTPUT"
-      - name: Foundation regression suites
+      - name: Show selected toolchain
+        id: toolchain
         run: |
+          xcodebuild -version > "$IOS_TEST_REPORT_DIR/xcode-version.txt"
+          cat "$IOS_TEST_REPORT_DIR/xcode-version.txt"
+      - name: CI regression tests
+        id: ci-regressions
+        run: python3 -B -m unittest discover -s Tests -p 'test_*.py' -v
+      - name: Foundation regression suites
+        id: foundation
+        run: |
+          SECONDS=0
+          trap 'printf "seconds=%s\n" "$SECONDS" >> "$GITHUB_OUTPUT"' EXIT
           bash scripts/ci/foundation-tests.sh --coverage
           cp build/ci/foundation/{model-tests,store-tests}.lcov "$IOS_TEST_REPORT_DIR/"
       - name: iOS tests with application coverage
+        id: ios-tests
         run: |
+          SECONDS=0
+          trap 'printf "seconds=%s\n" "$SECONDS" >> "$GITHUB_OUTPUT"' EXIT
           if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
             bash scripts/ci/ios-tests.sh --self-hosted-ci
           else
             bash scripts/ci/ios-tests.sh --disposable-host
           fi
       - name: Enforce coverage
+        id: coverage
         if: ${{ !cancelled() }}
         run: |
+          SECONDS=0
+          trap 'printf "seconds=%s\n" "$SECONDS" >> "$GITHUB_OUTPUT"' EXIT
           python3 scripts/ci/coverage_gate.py "${IOS_TEST_REPORT_DIR:?Missing iOS report directory}/coverage.json" \
             --native-lcov "$IOS_TEST_REPORT_DIR/model-tests.lcov" \
             --native-lcov "$IOS_TEST_REPORT_DIR/store-tests.lcov" \
             --xcresult "$IOS_TEST_REPORT_DIR/TestResults.xcresult" --summary "$IOS_TEST_REPORT_DIR/coverage.md"
       - name: Publish coverage summary
+        id: coverage-summary
         if: ${{ !cancelled() }}
         run: |
           if [[ -n "${IOS_TEST_REPORT_DIR:-}" && -f "$IOS_TEST_REPORT_DIR/coverage.md" ]]; then
@@ -103,7 +120,9 @@ jobs:
           else
             echo 'FAIL: No application coverage report was produced.' >> "$GITHUB_STEP_SUMMARY"
           fi
+          printf 'upload_started_at=%s\n' "$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: Preserve test and coverage reports
+        id: report-upload
         if: ${{ !cancelled() && steps.ios-reports.outputs.directory != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -115,3 +134,27 @@ jobs:
             ${{ steps.ios-reports.outputs.directory }}/*.lcov
           if-no-files-found: warn
           retention-days: 14
+      - name: Summarize iOS CI timing
+        if: ${{ !cancelled() }}
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.tests-checkout.outcome }}
+          REPORTS_OUTCOME: ${{ steps.ios-reports.outcome }}
+          TOOLCHAIN_OUTCOME: ${{ steps.toolchain.outcome }}
+          CI_REGRESSIONS_OUTCOME: ${{ steps.ci-regressions.outcome }}
+          FOUNDATION_OUTCOME: ${{ steps.foundation.outcome }}
+          FOUNDATION_SECONDS: ${{ steps.foundation.outputs.seconds }}
+          IOS_TESTS_OUTCOME: ${{ steps.ios-tests.outcome }}
+          IOS_TESTS_SECONDS: ${{ steps.ios-tests.outputs.seconds }}
+          COVERAGE_OUTCOME: ${{ steps.coverage.outcome }}
+          COVERAGE_SECONDS: ${{ steps.coverage.outputs.seconds }}
+          UPLOAD_OUTCOME: ${{ steps.report-upload.outcome }}
+          UPLOAD_STARTED_AT: ${{ steps.coverage-summary.outputs.upload_started_at }}
+          CI_JOB_STATUS: ${{ job.status }}
+        run: |
+          if [[ "$CHECKOUT_OUTCOME" != success ]]; then
+            printf '## iOS CI timing\n\nCheckout outcome was %s. See the job steps for details.\n' \
+              "$CHECKOUT_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          elif ! python3 -B scripts/ci/ios_ci_timing.py >> "$GITHUB_STEP_SUMMARY"; then
+            printf '## iOS CI timing\n\nTiming summary unavailable. See the job steps and any preserved reports.\n' \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi

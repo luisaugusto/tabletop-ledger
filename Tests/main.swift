@@ -241,31 +241,40 @@ func localDate(_ month: Int, _ day: Int, hour: Int = 0) -> Date {
 
 let secondFriend = Player(name: "Synthetic second companion")
 let other = Player(name: "Synthetic other player")
-func play(on date: Date, with companion: Player, winner: Player? = nil) -> GameSession {
-    GameSession(date: date, entries: [Entry(playerID: me.id, isWinner: winner?.id == me.id),
-                                     Entry(playerID: companion.id, isWinner: winner?.id == companion.id)])
+func play(_ title: String, on date: Date, with companion: Player, winner: Player? = nil) -> GameSession {
+    GameSession(game: title, date: date, entries: [Entry(playerID: me.id, isWinner: winner?.id == me.id),
+                                                   Entry(playerID: companion.id, isWinner: winner?.id == companion.id)])
 }
 
 let firstDay = localDate(2, 8)
 let nextDay = localDate(3, 10)
 let now = localDate(3, 9, hour: 12)
 let outsideWindow = [
-    play(on: firstDay.addingTimeInterval(-1), with: other, winner: other),
-    play(on: nextDay, with: other, winner: other)
+    play("Lantern Crossing", on: firstDay.addingTimeInterval(-1), with: friend, winner: friend),
+    play("Old Orchard", on: firstDay.addingTimeInterval(-1), with: other, winner: other),
+    play("Tomorrow's Trail", on: nextDay, with: other, winner: other)
 ]
 let windowPlays = [
-    play(on: firstDay, with: friend, winner: me),
-    play(on: nextDay.addingTimeInterval(-1), with: friend, winner: friend),
-    play(on: localDate(3, 5), with: secondFriend),
-    GameSession(date: now, entries: [Entry(playerID: other.id, isWinner: true)])
+    play(" lantern\t crossing ", on: firstDay, with: friend, winner: me),
+    play("Lantern Crossing", on: nextDay.addingTimeInterval(-1), with: friend, winner: friend),
+    play("Stone Garden", on: localDate(3, 5), with: secondFriend),
+    GameSession(game: "Paper Fox", date: now, entries: [Entry(playerID: other.id, isWinner: true)])
 ]
 let summary = HistorySummary(playerID: me.id, sessions: windowPlays + outsideWindow, now: now, calendar: calendar)
 assert(summary.start == firstDay && summary.today == localDate(3, 9))
+assert(summary.window == firstDay..<nextDay)
 assert(summary.stats.played == 3 && summary.companionCount == 2)
 assert(summary.stats.decided == 2 && summary.stats.rate == "50%")
 let emptySummary = HistorySummary(playerID: me.id, sessions: outsideWindow, now: now, calendar: calendar)
 assert(emptySummary.stats.played == 0 && emptySummary.companionCount == 0 && emptySummary.stats.rate == "—")
-print("PASS: History's inclusive 29-day boundary and exclusive tomorrow across daylight saving, Me's unique companions, decided win rate, and empty window")
+let recentJournal = JournalData(players: [me, friend, secondFriend, other], sessions: outsideWindow + windowPlays)
+let recentSessions = recentJournal.sessions(in: summary.window)
+assert(recentSessions == windowPlays && recentJournal.sessions(in: nil) == recentJournal.sessions)
+assert(GameTitleGroup.all(in: recentSessions, playerID: me.id).map(\.title) == ["Lantern Crossing", "Paper Fox", "Stone Garden"])
+let crossing = GameTitleGroup.find("lantern crossing", in: recentSessions, playerID: me.id)
+assert(crossing?.sessions == [windowPlays[1], windowPlays[0]] && crossing?.stats.rate == "50%")
+assert(PlayerStats.companionSessionCounts(me.id, sessions: recentSessions) == [friend.id: 2, secondFriend.id: 1])
+print("PASS: History's inclusive 29-day boundary and exclusive tomorrow across daylight saving, scoped title history and win rate, shared companion counts, and empty window")
 
 var original = withPhoto
 original.game = "Synthetic rematch"

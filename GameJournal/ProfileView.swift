@@ -20,7 +20,7 @@ struct ProfileView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatsCard(player: me, linksToGames: true, onShowPlayers: onShowPlayers)
+                        StatsCard(player: me, sessions: journal.sessions, linksToGames: true, onShowPlayers: onShowPlayers)
                         Text("Win rate uses sessions with a recorded winner. Shared wins count.")
                             .font(.caption)
                             .foregroundStyle(profileSecondary)
@@ -43,13 +43,6 @@ struct ProfileView: View {
             .navigationTitle(me.name)
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: SessionRoute.self) { $0.destination }
-            .navigationDestination(for: ProfileRoute.self) { route in
-                switch route {
-                case .gamesPlayed: GamesPlayedView()
-                case .game(let key): GameHistoryView(gameKey: key)
-                case .session(let id): SessionDetail(sessionID: id, keepsNavigationAfterEdit: true)
-                }
-            }
             .toolbarBackground(Theme.cream, for: .navigationBar)
             .toolbar {
                 Button("Edit name") {
@@ -113,12 +106,6 @@ private struct AnalyticsPreference: View {
     }
 }
 #endif
-
-enum ProfileRoute: Hashable {
-    case gamesPlayed
-    case game(String)
-    case session(UUID)
-}
 
 struct ProfileSessionsLink: View {
     let count: Int

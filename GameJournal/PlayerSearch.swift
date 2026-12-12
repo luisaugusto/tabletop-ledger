@@ -10,7 +10,7 @@ struct PlayerSearch {
     struct Match: Identifiable, Equatable {
         enum Choice: Equatable {
             case player(Player)
-            case contact(Contact)
+            case contact(Contact, playerID: UUID?)
             case create
         }
 
@@ -27,7 +27,7 @@ struct PlayerSearch {
         var id: ID {
             switch choice {
             case .player(let player): .player(player.id)
-            case .contact(let contact): .contact(contact.id)
+            case .contact(let contact, _): .contact(contact.id)
             case .create: .create
             }
         }
@@ -46,29 +46,63 @@ struct PlayerSearch {
         }
 
         let playersByID = Dictionary(players.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var linkedPlayerIDs: Set<UUID> = []
-        let contactMatches = (contacts ?? []).compactMap { contact -> Match? in
-            let player = contactPlayerIDs[contact.id].flatMap { playersByID[$0] }
-            guard contact.name.localizedStandardContains(query) || player?.name.localizedStandardContains(query) == true else {
+        let playersByName = Dictionary(grouping: playersByID.values) { Self.nameKey($0.name) }
+        let contactsByName = Dictionary(grouping: contacts ?? []) { Self.nameKey($0.name) }
+        let journalPlayerIDs = Set(journalPlayers.map(\.id))
+        let linkedPlayerIDs = Set(contactPlayerIDs.values)
+        var contactOnlyPlayerIDs: Set<UUID> = []
+
+        // A full name can link the sources when it identifies one record in each.
+        func unambiguousPlayer(for contact: Contact) -> Player? {
+            let name = Self.nameKey(contact.name)
+            guard contactsByName[name]?.count == 1,
+                  let sameNamePlayers = playersByName[name], sameNamePlayers.count == 1,
+                  let player = sameNamePlayers.first, !linkedPlayerIDs.contains(player.id) else { return nil }
+            return player
+        }
+
+        typealias Candidate = (match: Match, isExact: Bool)
+        let contactMatches = (contacts ?? []).compactMap { contact -> Candidate? in
+            let linkedPlayer = contactPlayerIDs[contact.id].flatMap { playersByID[$0] }
+            guard contact.name.localizedStandardContains(query) ||
+                    linkedPlayer?.name.localizedStandardContains(query) == true else {
                 return nil
             }
-            guard let player else { return Match(choice: .contact(contact), name: contact.name) }
-            linkedPlayerIDs.insert(player.id)
-            return Match(choice: .contact(contact), name: Self.label(for: player, in: players),
-                         isInGame: inGame.contains(player.id))
+            // A player created from Contacts has no separate played-before result yet.
+            if let linkedPlayer, !journalPlayerIDs.contains(linkedPlayer.id) {
+                contactOnlyPlayerIDs.insert(linkedPlayer.id)
+            }
+            let player = linkedPlayer ?? unambiguousPlayer(for: contact)
+            let match = Match(choice: .contact(contact, playerID: player?.id),
+                              name: player.map { Self.label(for: $0, in: players) } ?? contact.name,
+                              isInGame: player.map { inGame.contains($0.id) } ?? false)
+            let isExact = Self.isExactMatch(contact.name, query: query)
+                || player.map { Self.isExactMatch($0.name, query: query) } == true
+            return (match, isExact)
         }
 
-        let playerMatches = players.compactMap { player -> Match? in
-            guard !linkedPlayerIDs.contains(player.id), player.name.localizedStandardContains(query) else { return nil }
-            return Match(choice: .player(player), name: Self.label(for: player, in: players),
-                         isInGame: inGame.contains(player.id))
+        let playerMatches = players.compactMap { player -> Candidate? in
+            guard !contactOnlyPlayerIDs.contains(player.id),
+                  player.name.localizedStandardContains(query) else { return nil }
+            let match = Match(choice: .player(player), name: Self.label(for: player, in: players),
+                              isInGame: inGame.contains(player.id))
+            return (match, Self.isExactMatch(player.name, query: query))
         }
         let matches = playerMatches + contactMatches
-        guard let contacts else { return matches }
+        let resultLimit = 5
+        if contacts != nil && !matches.contains(where: { $0.isExact }) {
+            return matches.prefix(resultLimit - 1).map { $0.match } + [Match(choice: .create, name: query)]
+        }
+        guard matches.count > resultLimit else { return matches.map { $0.match } }
 
-        let hasExactMatch = players.contains { Self.isExactMatch($0.name, query: query) }
-            || contacts.contains { Self.isExactMatch($0.name, query: query) }
-        return hasExactMatch ? matches : matches + [Match(choice: .create, name: query)]
+        // A full name must stay reachable when partial matches fill the list.
+        let exactMatches = matches.filter { $0.isExact }
+        let partialMatches = matches.filter { !$0.isExact }
+        return (exactMatches + partialMatches).prefix(resultLimit).map { $0.match }
+    }
+
+    private static func nameKey(_ name: String) -> String {
+        trimmedName(name).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
 
     private static func isExactMatch(_ name: String, query: String) -> Bool {
@@ -80,11 +114,9 @@ struct PlayerSearch {
         switch match.choice {
         case .player(let player):
             return player
-        case .contact(let contact):
-            if let id = contactPlayerIDs[contact.id], let player = players.first(where: { $0.id == id }) {
-                return player
-            }
-            let player = Player(name: contact.name)
+        case .contact(let contact, let playerID):
+            let id = playerID ?? contactPlayerIDs[contact.id]
+            let player = id.flatMap { id in players.first { $0.id == id } } ?? Player(name: contact.name)
             contactPlayerIDs[contact.id] = player.id
             return player
         case .create:

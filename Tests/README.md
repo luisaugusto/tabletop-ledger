@@ -71,13 +71,15 @@ artwork with synthetic fixtures. Image comparisons check that changing records
 changes the rendered screens, and the suite checks the PNG exported from the
 recap preview.
 
-The UI test suite uses synthetic journals supplied at launch in Debug simulator
-builds. It checks the accessibility label and count on Profile’s Played with
+The UI test target uses isolated synthetic journals supplied at launch in Debug
+simulator builds. It taps through Me, Games Played, session history, and Session,
+edits a title, verifies both empty states, and attaches screenshots to the result
+bundle. It checks the accessibility label and count on Profile’s Played with
 stat and taps it to open the Players tab with either the player list or its empty
 state. It types and saves titles, taps suggestions in both editor entry points,
-checks keyboard dismissal, and relaunches to verify the saved sessions. It opens
-a saved session from History, exercises the recap preview and native share sheet,
-and verifies saved journal bytes after dismissal.
+checks keyboard dismissal, and relaunches to verify the saved sessions. It also
+opens a saved session from History, exercises the recap preview and native share
+sheet, and verifies saved journal bytes after dismissal.
 
 `ScoringUITests` drives taps and keyboard input in the session editor, then
 relaunches the app against the same isolated journal to verify saved scores.

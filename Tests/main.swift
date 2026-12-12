@@ -23,6 +23,39 @@ assert(disk.sessions[0].photo == withPhoto.photo)
 try FileManager.default.removeItem(at: url)
 print("PASS: photo byte persistence, atomic disk read/write, multiple winners, loss, no-result exclusion, empty denominator, JSON round-trip")
 
+func testGameTitleGroups() {
+    let recent = Date(timeIntervalSince1970: 1_700_000_000)
+    let earlier = recent.addingTimeInterval(-86_400)
+    let first = GameSession(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+                            game: "\n Fable\u{00a0}\tFoundry  ", date: recent, entries: both.entries)
+    let tied = GameSession(id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!,
+                           game: "FABLE FOUNDRY", date: recent, entries: loss.entries)
+    let third = GameSession(game: "fable     foundry", date: earlier,
+                            entries: [Entry(playerID: me.id, isWinner: true)])
+    let guest = GameSession(game: "Fable Foundry", date: earlier.addingTimeInterval(-1),
+                            entries: [Entry(playerID: friend.id, isWinner: true)])
+    let noResult = GameSession(game: "Archipelago Maze", entries: undecided.entries)
+    let zeroWins = GameSession(game: "Velvet Spire", entries: loss.entries)
+    let blank = GameSession(game: " \n\t ", entries: both.entries)
+    let sessions = [blank, zeroWins, tied, guest, first, noResult, third]
+
+    let games = GameTitleGroup.all(in: sessions, playerID: me.id)
+    assert(games.map(\.title) == ["Archipelago Maze", "Fable Foundry", "Velvet Spire"])
+    assert(games.map(\.id) == ["archipelago maze", "fable foundry", "velvet spire"])
+    assert(games.map { $0.stats.rate } == ["—", "67%", "0%"])
+    let fable = games[1]
+    assert(fable.sessions == [first, tied, third, guest])
+    assert(fable.stats.played == 3 && fable.stats.decided == 3 && fable.stats.wins == 2)
+    assert(GameTitleGroup.find(fable.id, in: sessions, playerID: me.id)?.sessions == fable.sessions)
+    assert(GameTitleGroup.find(fable.id, in: [guest], playerID: me.id)?.stats.rate == "—")
+    assert(GameTitleGroup.find(fable.id, in: [noResult, zeroWins], playerID: me.id) == nil)
+    assert(GameTitleGroup.all(in: [], playerID: me.id).isEmpty)
+    assert(GameTitleGroup.all(in: [blank], playerID: me.id).isEmpty)
+}
+
+testGameTitleGroups()
+print("PASS: normalized titles, title and session ordering, group totals and rates, missing history, empty ledger")
+
 let buildings = ScoreCategory(name: "Buildings")
 let milestones = ScoreCategory(name: "Milestones")
 let penalties = ScoreCategory(name: "Penalties")

@@ -253,6 +253,39 @@ struct HistorySummary {
     }
 }
 
+struct GameTitleGroup: Identifiable {
+    let id: String
+    let title: String
+    let sessions: [GameSession]
+    let stats: PlayerStats
+
+    static func all(in sessions: [GameSession], playerID: UUID) -> [Self] {
+        Dictionary(grouping: sessions) { JournalData.gameTitleKey($0.game) }
+            .compactMap { Self(id: $0.key, sessions: $0.value, playerID: playerID) }
+            .sorted { lhs, rhs in
+                let order = lhs.title.localizedStandardCompare(rhs.title)
+                return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+            }
+    }
+
+    static func find(_ id: String, in sessions: [GameSession], playerID: UUID) -> Self? {
+        Self(id: id, sessions: sessions.filter { JournalData.gameTitleKey($0.game) == id }, playerID: playerID)
+    }
+
+    private init?(id: String, sessions: [GameSession], playerID: UUID) {
+        guard !id.isEmpty else { return nil }
+        let newestFirst = sessions.sorted { lhs, rhs in
+            if lhs.date == rhs.date { return lhs.id.uuidString < rhs.id.uuidString }
+            return lhs.date > rhs.date
+        }
+        guard let newest = newestFirst.first else { return nil }
+        self.id = id
+        title = JournalData.gameTitleLabel(newest.game)
+        self.sessions = newestFirst
+        stats = PlayerStats.calculate(playerID, sessions: sessions)
+    }
+}
+
 struct MeProfileStats {
     static let weekCount = 12
 

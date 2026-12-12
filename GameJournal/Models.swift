@@ -178,6 +178,7 @@ struct SessionFilters {
 struct JournalData: Codable {
     var players: [Player] = [Player(name: "Me", isMe: true)]
     var sessions: [GameSession] = []
+    var sync: JournalSyncMetadata?
 
     func sessionsNewestFirst(matching filter: SessionFilter? = nil) -> [GameSession] {
         let matches: [GameSession]
@@ -209,6 +210,29 @@ struct JournalData: Codable {
         title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }
+
+struct JournalSyncMetadata: Codable {
+    var account: String?
+    var enabled = false
+    var versions: [String: JournalVersion] = [:]
+}
+
+struct JournalVersion: Codable, Comparable {
+    let revision: Int64
+    let edit: UUID
+    var deleted = false
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.deleted != rhs.deleted { return rhs.deleted }
+        if lhs.revision != rhs.revision { return lhs.revision < rhs.revision }
+        return lhs.edit.uuidString < rhs.edit.uuidString
+    }
+
+    static func next(after previous: Self?, deleted: Bool = false) -> Self {
+        Self(revision: (previous?.revision ?? 0) + 1, edit: UUID(), deleted: deleted)
+    }
+}
+
 struct PlayerStats {
     var played: Int
     var wins: Int

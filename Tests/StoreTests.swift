@@ -18,7 +18,7 @@ struct StoreTests {
     }
 
     @MainActor
-    static func main() throws {
+    static func main() async throws {
         guard CommandLine.arguments.count == 2 else {
             throw Failure(description: "Supply a scratch directory inside this checkout")
         }
@@ -158,13 +158,24 @@ struct StoreTests {
         try check(countLabel() == "2 logged sessions", "Repeat sessions count independently")
         try check(PlayerStats.calculate(countStore.me.id, sessions: countStore.data.sessions).played == 0,
                   "Total session count includes sessions without Me")
-        countStore.data.sessions.removeAll { $0.id == secondPlay.id }
+        try countStore.deleteSession(secondPlay.id)
         try check(countLabel() == "1 logged session", "Removing a record restores the singular count")
-        countStore.data.sessions.removeAll { $0.id == source.id }
+        try countStore.deleteSession(source.id)
         try check(countLabel() == "0 logged sessions", "Removing the last record restores zero")
         print("PASS: Play Again saves separately; profile counts track all records")
 
         print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, rename, reopen, corrupt-file protection, failed-write rollback")
         print("PASS: both scoring formats and manual winners persist through edits and category removal")
+        let cases: [(String, (URL) async throws -> Void)] = [
+            ("migration and idempotent retry", SyncStorageScenarios.migrationAndRetry),
+            ("deterministic conflicts and deletions", SyncStorageScenarios.conflictsAndDeletions),
+            ("sign-out, account switching, disconnection and in-flight cancellation", SyncStorageScenarios.accountIsolation)
+        ]
+        for (name, test) in cases {
+            let directory = root.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try await test(directory)
+            print("PASS: sync \(name)")
+        }
     }
 }

@@ -46,6 +46,8 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(played.frame.height, 44)
         XCTAssertGreaterThanOrEqual(companions.frame.height, 44)
         XCTAssertEqual(played.frame.width, companions.frame.width, accuracy: 1)
+        XCTAssertEqual(played.frame.height, companions.frame.height, accuracy: 1)
+        XCTAssertEqual(played.frame.minY, companions.frame.minY, accuracy: 1)
         XCTAssertEqual(played.frame.minY, rate.frame.minY, accuracy: 1)
         XCTAssertLessThan(played.frame.minX, companions.frame.minX)
         XCTAssertLessThan(companions.frame.minX, rate.frame.minX)

@@ -379,16 +379,18 @@ struct StatsCard: View {
 
 private struct StatsMetrics<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var textSize
+    // Three 88-point tiles and two 6-point gaps at the default text size.
+    @ScaledMetric(relativeTo: .caption) private var minimumGridWidth: CGFloat = 276
     @ViewBuilder let content: Content
 
     var body: some View {
-        Group {
-            if textSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 10) { content }
-            } else {
+        ViewThatFits(in: .horizontal) {
+            if !textSize.isAccessibilitySize {
                 let column = GridItem(.flexible(minimum: 0), spacing: 6, alignment: .top)
                 LazyVGrid(columns: Array(repeating: column, count: 3)) { content }
+                    .frame(minWidth: minimumGridWidth)
             }
+            VStack(alignment: .leading, spacing: 10) { content }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -401,7 +403,8 @@ private struct StatsMetric: View {
     }
 
     @Environment(\.dynamicTypeSize) private var textSize
-    @ScaledMetric(relativeTo: .title2) private var iconHeight: CGFloat = 28
+    @ScaledMetric(relativeTo: .title2) private var titleHeight: CGFloat = 28
+    @ScaledMetric(relativeTo: .caption) private var captionHeight: CGFloat = 16
     let label: LocalizedStringKey
     let value: String
     let icon: String?
@@ -432,16 +435,19 @@ private struct StatsMetric: View {
     }
 
     private var tile: some View {
-        let centered = icon != nil && !textSize.isAccessibilitySize
+        let compact = !textSize.isAccessibilitySize
+        let centered = icon != nil && compact
         return VStack(alignment: centered ? .center : .leading, spacing: 7) {
             if let icon {
                 Image(systemName: icon)
                     .font(.title2)
                     .foregroundStyle(Color(red: 0.91, green: 0.80, blue: 0.53))
-                    .frame(height: iconHeight)
+                    .frame(height: titleHeight)
                     .accessibilityHidden(true)
             }
-            Text(value).font(.title2.bold().monospacedDigit())
+            Text(value)
+                .font(.title2.bold().monospacedDigit())
+                .frame(height: compact ? titleHeight : nil)
             HStack(spacing: 4) {
                 Text(label)
                     .foregroundStyle(Theme.cream.opacity(icon == nil && action == nil ? 0.86 : 1))
@@ -453,7 +459,10 @@ private struct StatsMetric: View {
                 }
             }
             .font(.caption.weight(icon == nil ? .medium : .regular))
+            .frame(height: compact ? captionHeight : nil)
         }
+        .lineLimit(compact ? 1 : nil)
+        .minimumScaleFactor(compact ? 0.8 : 1)
         .foregroundStyle(Theme.cream)
         .multilineTextAlignment(centered ? .center : .leading)
         .padding(.horizontal, 6)

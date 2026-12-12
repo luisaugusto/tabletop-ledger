@@ -23,7 +23,7 @@ final class ProfileNavigationTests: XCTestCase {
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.waitForExistence(timeout: 10))
         XCTAssertTrue(tabBar.buttons["History"].isSelected)
-        XCTAssertFalse(app.buttons["Played with"].exists)
+        XCTAssertTrue(app.buttons["Played with"].waitForExistence(timeout: 5))
 
         openPlayersFromProfile(in: app, count: 2)
         XCTAssertTrue(app.staticTexts[dana.name].waitForExistence(timeout: 5))

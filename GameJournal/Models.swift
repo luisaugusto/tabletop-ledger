@@ -179,6 +179,11 @@ struct JournalData: Codable {
     var players: [Player] = [Player(name: "Me", isMe: true)]
     var sessions: [GameSession] = []
 
+    func sessions(in window: Range<Date>?) -> [GameSession] {
+        guard let window else { return sessions }
+        return sessions.filter { window.contains($0.date) }
+    }
+
     func sessionsNewestFirst(matching filter: SessionFilter? = nil) -> [GameSession] {
         let matches: [GameSession]
         switch filter {
@@ -222,27 +227,39 @@ struct PlayerStats {
     }
 
     static func companionCount(_ playerID: UUID, sessions: [GameSession]) -> Int {
-        let played = sessions.filter { $0.entries.contains { $0.playerID == playerID } }
-        return Set(played.flatMap { $0.entries.map(\.playerID) }).subtracting([playerID]).count
+        companionSessionCounts(playerID, sessions: sessions).count
+    }
+
+    static func companionSessionCounts(_ playerID: UUID, sessions: [GameSession]) -> [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        for session in sessions where session.entries.contains(where: { $0.playerID == playerID }) {
+            for companion in Set(session.entries.map(\.playerID)) where companion != playerID {
+                counts[companion, default: 0] += 1
+            }
+        }
+        return counts
     }
 }
 
 struct HistorySummary {
-    let start: Date
+    let window: Range<Date>
     let today: Date
     let stats: PlayerStats
     let companionCount: Int
+
+    var start: Date { window.lowerBound }
 
     init(playerID: UUID, sessions: [GameSession], now: Date, calendar: Calendar) {
         let today = calendar.startOfDay(for: now)
         let start = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -29, to: today) ?? today)
         let tomorrow = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: today) ?? today)
-        let window = sessions.filter { $0.date >= start && $0.date < tomorrow }
+        let window = start..<tomorrow
+        let recentSessions = sessions.filter { window.contains($0.date) }
 
-        self.start = start
+        self.window = window
         self.today = today
-        stats = PlayerStats.calculate(playerID, sessions: window)
-        companionCount = PlayerStats.companionCount(playerID, sessions: window)
+        stats = PlayerStats.calculate(playerID, sessions: recentSessions)
+        companionCount = PlayerStats.companionCount(playerID, sessions: recentSessions)
     }
 }
 
@@ -318,12 +335,7 @@ struct MeProfileStats {
             return (JournalData.gameTitleLabel(newest.game), sessions.count)
         })
 
-        var companionCounts: [UUID: Int] = [:]
-        for session in played {
-            for id in Set(session.entries.map(\.playerID)) where id != playerID {
-                companionCounts[id, default: 0] += 1
-            }
-        }
+        let companionCounts = PlayerStats.companionSessionCounts(playerID, sessions: played)
         let names = Dictionary(journal.players.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         mostPlayedWith = Highlight(leadersOf: companionCounts.compactMap { id, count in
             names[id].map { ($0, count) }

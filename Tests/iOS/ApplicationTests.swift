@@ -89,6 +89,18 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNotEqual(emptyPlayers, try render(PlayersView().environment(store)))
     }
 
+    func testProfileStatsCardKeepsItsHeightAtNarrowWidth() {
+        let me = Player(name: "Synthetic Me", isMe: true)
+        let card = StatsCard(player: me, sessions: [], linksToGames: true, onShowPlayers: {})
+            .environment(\.dynamicTypeSize, .large)
+        let host = UIHostingController(rootView: card)
+
+        let wide = host.sizeThatFits(in: CGSize(width: 390, height: 500))
+        let narrow = host.sizeThatFits(in: CGSize(width: 318, height: 500))
+
+        XCTAssertEqual(narrow.height, wide.height, accuracy: 1)
+    }
+
     func testAllSessionsRendersEmptyJournalAndUpdatesTotalWithActiveFilter() throws {
         let store = JournalStore(url: try scratch().appendingPathComponent("synthetic.json"))
         let empty = try render(NavigationStack { AllSessionsView() }.environment(store))

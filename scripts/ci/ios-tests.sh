@@ -20,13 +20,14 @@ case "$1" in
     exit 2
     ;;
 esac
-mkdir -p build/ci
-# Never reuse a result bundle or coverage report from a previous run.
-rm -f build/ci/coverage.json build/ci/coverage.md
-if [[ -e build/ci/TestResults.xcresult ]]; then
-  echo 'Remove or move build/ci/TestResults.xcresult before starting a new run.' >&2
+report_dir="${IOS_TEST_REPORT_DIR:-build/ci}"
+mkdir -p "$report_dir"
+# CI supplies a new directory per attempt. Keep the guard for manual runs.
+if [[ -e "$report_dir/TestResults.xcresult" ]]; then
+  printf 'Remove or move %s/TestResults.xcresult before starting a new run.\n' "$report_dir" >&2
   exit 1
 fi
+rm -f "$report_dir/coverage.json" "$report_dir/coverage.md"
 # Inspect runtime metadata only; never select, erase, or boot an existing device.
 device=''
 cleanup() {
@@ -36,10 +37,11 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-xcrun simctl list runtimes --json > build/ci/runtimes.json
-runtime=$(python3 - <<'PY'
+xcrun simctl list runtimes --json > "$report_dir/runtimes.json"
+runtime=$(python3 - "$report_dir/runtimes.json" <<'PY'
 import json
-with open('build/ci/runtimes.json') as file:
+import sys
+with open(sys.argv[1]) as file:
     runtimes = [r for r in json.load(file)['runtimes']
                 if r.get('isAvailable')
                 and r['identifier'].startswith('com.apple.CoreSimulator.SimRuntime.iOS-')
@@ -57,6 +59,6 @@ xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
   -derivedDataPath build/ci/DerivedData \
   -clonedSourcePackagesDirPath build/ci/SourcePackages \
   -disableAutomaticPackageResolution -parallel-testing-enabled NO \
-  -enableCodeCoverage YES -resultBundlePath build/ci/TestResults.xcresult \
+  -enableCodeCoverage YES -resultBundlePath "$report_dir/TestResults.xcresult" \
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test
-xcrun xccov view --report --json build/ci/TestResults.xcresult > build/ci/coverage.json
+xcrun xccov view --report --json "$report_dir/TestResults.xcresult" > "$report_dir/coverage.json"

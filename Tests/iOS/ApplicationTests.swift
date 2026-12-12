@@ -1,5 +1,4 @@
 import Contacts
-import ContactsUI
 import CoreTransferable
 import ImageIO
 import XCTest
@@ -221,24 +220,22 @@ final class ApplicationTests: XCTestCase {
         XCTAssertTrue(delivered[1] === image)
     }
 
-    func testContactPickerDeliversOnlyTheSelectedPersonalName() throws {
-        var delivered: [ContactPicker.Outcome] = []
-        let picker = ContactPicker { delivered.append($0) }
-        let coordinator = picker.makeCoordinator()
-        let controller = CNContactPickerViewController()
+    func testPlayerContactsSaveOnlyTheSelectedPersonalName() throws {
         let contact = CNMutableContact()
         contact.givenName = " \nLark  "
         contact.organizationName = "Synthetic Organization"
         contact.phoneNumbers = [CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "555-0101"))]
         contact.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "lark@example.invalid")]
 
-        coordinator.contactPicker(controller, didSelect: contact)
-        XCTAssertEqual(delivered, [.selectedName("Lark")])
-
+        let name = try XCTUnwrap(PlayerContacts.name(from: contact))
+        XCTAssertEqual(name, PlayerSearch.Contact(id: contact.identifier, name: "Lark"))
         let url = try scratch().appendingPathComponent("contact-player.json")
         let store = JournalStore(url: url)
-        guard case .selectedName(let name) = delivered.first else { return XCTFail("Expected a personal name") }
-        let player = Player(name: name)
+        var search = PlayerSearch()
+        let match = try XCTUnwrap(search.matches(query: "lark", players: store.data.players,
+                                                 journalPlayers: store.data.players, inGame: [], contacts: [name]).first)
+        let player = search.player(for: match, in: store.data.players)
+        XCTAssertNotEqual(player.id.uuidString, name.id)
         let session = GameSession(game: "Synthetic journal", entries: [Entry(playerID: player.id)])
         try store.save(session, players: [player])
 
@@ -253,10 +250,7 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(record["id"] as? String, player.id.uuidString)
     }
 
-    func testContactPickerReportsNamesAbsentFromContactAndCancellation() {
-        var delivered: [ContactPicker.Outcome] = []
-        let coordinator = ContactPicker { delivered.append($0) }.makeCoordinator()
-        let controller = CNContactPickerViewController()
+    func testPlayerContactsRequireAUsablePersonalName() {
         let contact = CNMutableContact()
         contact.givenName = " \n "
         contact.namePrefix = "Dr."
@@ -264,14 +258,22 @@ final class ApplicationTests: XCTestCase {
         contact.phoneNumbers = [CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: "555-0102"))]
         contact.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "unnamed@example.invalid")]
 
-        coordinator.contactPicker(controller, didSelect: contact)
+        XCTAssertNil(PlayerContacts.name(from: contact))
         contact.givenName = "unnamed@example.invalid"
         contact.familyName = "555-0102"
-        coordinator.contactPicker(controller, didSelect: contact)
+        XCTAssertNil(PlayerContacts.name(from: contact))
         contact.nickname = " Wren "
-        coordinator.contactPicker(controller, didSelect: contact)
-        coordinator.contactPickerDidCancel(controller)
+        XCTAssertEqual(PlayerContacts.name(from: contact)?.name, "Wren")
+    }
 
-        XCTAssertEqual(delivered, [.missingName, .missingName, .selectedName("Wren"), .cancelled])
+    func testPlayerContactsAllowFullAndLimitedAccess() {
+        XCTAssertFalse(PlayerContacts.canReadNames(.notDetermined))
+        XCTAssertFalse(PlayerContacts.canReadNames(.denied))
+        XCTAssertFalse(PlayerContacts.canReadNames(.restricted))
+        XCTAssertTrue(PlayerContacts.canReadNames(.authorized))
+        if #available(iOS 18.0, *) {
+            XCTAssertTrue(PlayerContacts.canReadNames(.limited))
+        }
+        XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSContactsUsageDescription"))
     }
 }

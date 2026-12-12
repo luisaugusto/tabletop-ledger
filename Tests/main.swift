@@ -120,6 +120,65 @@ assert(GameSession.recentTitles(in: history, matching: "unplayed game").isEmpty)
 assert(GameSession.recentTitles(in: [], matching: "").isEmpty)
 print("PASS: recent title substring and empty-query matching, original spelling, stable date order, deduplication, limit, empty and unmatched history")
 
+func testPlayerSearch() {
+    let first = Player(name: "Éta Rill")
+    let second = Player(name: "  éta Rill ")
+    let third = Player(name: "Raven Bend")
+    let fourth = Player(name: "Fern Thicket")
+    let fifth = Player(name: "Willow Vale")
+    let roster = [me, first, second, third, fourth, fifth]
+    let draftOnly = Player(name: "Indigo Bay")
+    var players = [draftOnly] + roster
+    var search = PlayerSearch()
+    let contact = PlayerSearch.Contact(id: "rill-contact", name: "Éta Rill")
+    let otherContact = PlayerSearch.Contact(id: "ivy-contact", name: "Ivy Rill")
+
+    let suggestions = search.matches(query: " \t", players: players, journalPlayers: roster,
+                                     inGame: [me.id], contacts: [contact])
+    assert(suggestions.map(\.id) == [.player(first.id), .player(second.id), .player(third.id)])
+    assert(suggestions.map(\.name) == ["Éta Rill (1)", "éta Rill (2)", "Raven Bend"])
+
+    let loading = search.matches(query: "  tA ri\n", players: players, journalPlayers: roster,
+                                 inGame: [first.id], contacts: nil)
+    assert(loading.map(\.id) == [.player(first.id), .player(second.id)])
+    assert(loading.map(\.isInGame) == [true, false])
+    let matches = search.matches(query: "  tA ri\n", players: players, journalPlayers: roster,
+                                 inGame: [first.id], contacts: [contact, otherContact])
+    assert(matches.map(\.id) == [.player(first.id), .player(second.id), .contact(contact.id)])
+    assert(matches.map(\.isInGame) == [true, false, false])
+    assert(search.player(for: matches[1], in: players) == second)
+
+    let selectedContact = search.player(for: matches[2], in: players)
+    assert(selectedContact.name == contact.name && !players.contains(selectedContact))
+    players.append(selectedContact)
+    let seated = search.matches(query: "eta rill", players: players, journalPlayers: roster,
+                                inGame: [first.id, selectedContact.id], contacts: [contact])
+    assert(seated.map(\.id) == matches.map(\.id))
+    assert(seated.map(\.isInGame) == [true, false, true])
+    assert(seated.last?.name == "Éta Rill (3)")
+    let removed = search.matches(query: "eta rill", players: players, journalPlayers: roster,
+                                 inGame: [first.id], contacts: [contact])
+    assert(removed.last?.isInGame == false)
+    assert(search.player(for: removed[2], in: players) == selectedContact)
+    let unavailable = search.matches(query: "eta rill", players: players, journalPlayers: roster,
+                                      inGame: [first.id], contacts: [])
+    assert(unavailable.map(\.id) == [.player(first.id), .player(second.id), .player(selectedContact.id)])
+
+    let unmatched = search.matches(query: "Saffron Bend", players: players, journalPlayers: roster,
+                                   inGame: [], contacts: nil)
+    assert(unmatched.isEmpty, "Wait for both sources before offering Create")
+    let create = search.matches(query: " \t Saffron Bend  \n", players: players, journalPlayers: roster,
+                                inGame: [], contacts: [])
+    assert(create.map(\.id) == [.create])
+    assert(search.player(for: create[0], in: players).name == "Saffron Bend")
+    let onlyInGame = search.matches(query: "Fern Thicket", players: players, journalPlayers: roster,
+                                    inGame: [fourth.id], contacts: [])
+    assert(onlyInGame.map(\.id) == [.player(fourth.id)] && onlyInGame.first?.isInGame == true)
+}
+
+testPlayerSearch()
+print("PASS: player suggestions, localized search, duplicate names, Contacts identity, pending results, and Create fallback")
+
 let firstPlay = GameSession(game: "North Star", date: older, entries: [Entry(playerID: me.id)])
 let repeatPlay = GameSession(game: "  north  STAR\t", date: tied, entries: [Entry(playerID: friend.id)])
 let sameDatePlay = GameSession(game: "North Star", date: tied, entries: [Entry(playerID: me.id)])

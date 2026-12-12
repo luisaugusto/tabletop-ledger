@@ -57,9 +57,12 @@ debugging or screenshots; use the trusted Symphony helper in the full-access
 workflow with `--only-testing <target>/<class>/<method>`. It uses its dedicated
 iPhone or an owned temporary iPhone if that phone is busy.
 
-A repeat run refuses to reuse `build/ci/TestResults.xcresult`; move that bundle
-aside first. Reports from an earlier run are cleared before testing. Any compiler
-or test failure exits nonzero. The workflow's coverage step also runs after test
+GitHub Actions puts iOS results in a fresh runner temporary directory for each
+run and retry, and publishes a separate `test-and-coverage-reports-attempt-N`
+artifact. A local repeat run still refuses to reuse the default
+`build/ci/TestResults.xcresult`; move that bundle aside or set
+`IOS_TEST_REPORT_DIR` to a new directory and point the coverage command at it.
+Any compiler or test failure exits nonzero. The workflow's coverage step also runs after test
 failure to report missing coverage; it cannot turn a failed test job green.
 
 ## What is measured

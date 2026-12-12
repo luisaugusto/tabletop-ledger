@@ -12,11 +12,13 @@ on:
 
 jobs:
   claude-review:
-    # Optional: Filter by PR author
-    # if: |
-    #   github.event.pull_request.user.login == 'external-contributor' ||
-    #   github.event.pull_request.user.login == 'new-developer' ||
-    #   github.event.pull_request.author_association == 'FIRST_TIME_CONTRIBUTOR'
+    # For wizard PRs, require a maintainer to inspect and push the branch first.
+    if: |
+      github.event.pull_request.user.login != 'posthog[bot]' ||
+      (github.event.pull_request.user.id == 206114724 &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.head.ref, 'posthog/wizard-') &&
+       github.actor == github.repository_owner)
 
     runs-on: ubuntu-latest
     permissions:
@@ -36,7 +38,7 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           # Dependabot runs read this from the separately scoped Dependabot secret.
-          allowed_bots: 'dependabot[bot]'
+          allowed_bots: 'dependabot[bot],posthog[bot]'
           restrict_untrusted_prs: 'true'
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'

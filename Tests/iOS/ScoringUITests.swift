@@ -1,5 +1,6 @@
 import XCTest
 
+@MainActor
 final class ScoringUITests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -266,9 +267,7 @@ final class ScoringUITests: XCTestCase {
 
     private func openEditor(in app: XCUIApplication, readyWhen field: XCUIElement? = nil,
                             file: StaticString = #filePath, line: UInt = #line) {
-        let menu = app.buttons["session-actions"]
-        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 12), file: file, line: line)
-        menu.tap()
+        app.openSessionActionsMenu(file: file, line: line)
         let edit = app.buttons["Edit"]
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8), file: file, line: line)
         edit.tap()

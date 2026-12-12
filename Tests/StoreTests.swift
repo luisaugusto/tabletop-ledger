@@ -27,11 +27,14 @@ struct StoreTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
+        var events: [ProductEvent] = []
+        let analytics = ProductAnalytics { events.append($0) }
         let url = root.appendingPathComponent("synthetic.json")
-        let store = JournalStore(url: url)
+        let store = JournalStore(url: url, analytics: analytics)
         try check(store.error == nil && store.data.sessions.isEmpty, "New journal starts empty")
         try check(store.data.players.count == 1 && store.me.isMe, "New journal includes Me")
         try check(!FileManager.default.fileExists(atPath: url.path), "Opening does not create a journal")
+        try check(events.isEmpty, "Opening a journal does not capture analytics")
         try check(store.name(UUID()) == "Unknown player", "Missing player lookup is safe")
 
         let me = store.me
@@ -46,6 +49,7 @@ struct StoreTests {
         try check(store.data.players == [me, friend], "Save deduplicates players by identity")
         try check(store.name(friend.id) == friend.name, "Saved player lookup")
         try check(store.data.sessions == [session], "Save appends a new session")
+        try check(events == [.sessionCreated(source: .manual)], "A new save captures one manual creation")
         let reopened = JournalStore(url: url)
         try check(reopened.error == nil, "Saved journal can be reopened")
         try check(reopened.data.players == store.data.players, "Players survive reopening")
@@ -55,8 +59,9 @@ struct StoreTests {
         session.entries[1].isWinner = true
         session.photo = nil
         try store.save(session, players: [friend])
-        let second = GameSession(game: "Synthetic second game", entries: [Entry(playerID: me.id)])
-        try store.save(second, players: [])
+        try check(events == [.sessionCreated(source: .manual)], "An edit does not capture a creation")
+        let second = session.playAgainDraft()
+        try store.save(second, players: [], creationSource: .playAgain)
         try check(store.data.sessions == [session, second], "Edit replaces by identity and preserves order")
         try store.renameMe("Synthetic Me")
         try check(store.me.id == me.id && store.me.name == "Synthetic Me", "Rename preserves identity")
@@ -76,7 +81,7 @@ struct StoreTests {
         for (index, invalid) in [Data("invalid JSON".utf8), Data("{\"players\":false}".utf8)].enumerated() {
             let corruptURL = root.appendingPathComponent("corrupt-\(index).json")
             try invalid.write(to: corruptURL)
-            let corrupt = JournalStore(url: corruptURL)
+            let corrupt = JournalStore(url: corruptURL, analytics: analytics)
             try check(corrupt.error != nil, "Invalid journal surfaces an error")
             try check(corrupt.data.sessions.isEmpty && corrupt.me.isMe, "Invalid journal has safe fallback data")
             let originalPlayers = corrupt.data.players
@@ -89,13 +94,15 @@ struct StoreTests {
         }
 
         let missingParentURL = root.appendingPathComponent("missing/failed-write.json")
-        let unwritable = JournalStore(url: missingParentURL)
+        let unwritable = JournalStore(url: missingParentURL, analytics: analytics)
         let originalPlayers = unwritable.data.players
         try expectFailure { try unwritable.save(session, players: [friend]) }
         try expectFailure { try unwritable.renameMe("Must not persist") }
         try check(unwritable.data.players == originalPlayers && unwritable.data.sessions.isEmpty,
                   "Disk write failures do not commit in-memory changes")
         try check(!FileManager.default.fileExists(atPath: missingParentURL.path), "Failed write creates no journal")
+        try check(events == [.sessionCreated(source: .manual), .sessionCreated(source: .playAgain)],
+                  "Only successful creations capture events, with their original source")
 
         let scoringURL = root.appendingPathComponent("scoring.json")
         let category = ScoreCategory(name: "Buildings")
@@ -165,6 +172,7 @@ struct StoreTests {
         print("PASS: Play Again saves separately; profile counts track all records")
 
         print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, rename, reopen, corrupt-file protection, failed-write rollback")
+        print("PASS: analytics captures successful new saves with their source, excluding edits and failed saves")
         print("PASS: both scoring formats and manual winners persist through edits and category removal")
     }
 }

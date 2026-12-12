@@ -1,4 +1,5 @@
 import CoreTransferable
+import PostHog
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -100,6 +101,9 @@ struct SessionRecapSheet: View {
                         .background(RecapPalette.rust, in: RoundedRectangle(cornerRadius: 14))
                 }
                 .buttonStyle(.plain)
+                .simultaneousGesture(TapGesture().onEnded {
+                    PostHogSDK.shared.capture("session_recap_share_tapped", properties: ["includes_photo": preview.includesPhoto])
+                })
                 .accessibilityIdentifier("share-recap-image")
             }
         }

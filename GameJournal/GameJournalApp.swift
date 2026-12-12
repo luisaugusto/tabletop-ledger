@@ -469,7 +469,6 @@ struct SessionDetail: View {
                             PhotoTile(data: photo).frame(height: 230).clipShape(RoundedRectangle(cornerRadius: 22))
                         }
                         VStack(alignment: .leading, spacing: 9) {
-                            Text(session.game).font(.system(.largeTitle, design: .serif).bold()).foregroundStyle(Theme.forest)
                             Label(session.date.formatted(date: .long, time: .omitted), systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
                             Label("\(session.entries.count) players", systemImage: "person.2").font(.subheadline).foregroundStyle(.secondary)
                         }
@@ -534,7 +533,10 @@ struct SessionDetail: View {
             } else {
                 ContentUnavailableView("Session unavailable", systemImage: "calendar.badge.exclamationmark")
             }
-        }.background(Theme.cream).navigationTitle("Session").navigationBarTitleDisplayMode(.inline)
+        }
+            .background(Theme.cream)
+            .navigationTitle(session?.game ?? String(localized: "Session"))
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
             .navigationDestination(isPresented: $showingEditor) {
                 if let session {
@@ -574,6 +576,7 @@ struct PlayersView: View {
                     HStack { Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(Theme.forest); VStack(alignment: .leading) { Text(player.name).font(.headline); Text("\(PlayerStats.calculate(player.id, sessions: store.data.sessions).played) games together").font(.caption).foregroundStyle(.secondary) } }
                 }.listRowBackground(Color.white.opacity(0.55))
             }.scrollContentBackground(.hidden).background(Theme.cream).navigationTitle("Players")
+                .navigationBarTitleDisplayMode(.inline)
                 .overlay { if store.data.players.count <= 1 { ContentUnavailableView("Your gaming circle", systemImage: "person.2", description: Text("Add players while logging a session. They’ll appear here automatically.")) } }
                 .navigationDestination(for: Player.self) { PlayerDetail(player: $0) }
                 .navigationDestination(for: UUID.self) { SessionDetail(sessionID: $0) }
@@ -607,5 +610,6 @@ struct PlayerDetail: View {
                 }
             }.padding(20)
         }.background(Theme.cream).navigationTitle(player.name)
+            .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -172,7 +172,7 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(image.label, "\(summary) Session photo included")
 
         app.buttons["close-recap-preview"].tap()
-        XCTAssertTrue(app.staticTexts[session.game].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars[session.game].waitForExistence(timeout: 8))
         tapSessionAction("Share recap", in: app)
         XCTAssertTrue(includePhoto.waitForExistence(timeout: 8))
         XCTAssertEqual(includePhoto.value as? String, "0")
@@ -258,9 +258,10 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func assertSessionDetail(_ game: String, in app: XCUIApplication) {
-        XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8))
+        let detail = app.navigationBars[game]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["session-actions"].wait(for: \.isHittable, toEqual: true, timeout: 8))
-        XCTAssertTrue(app.staticTexts[game].waitForExistence(timeout: 8))
+        XCTAssertTrue(detail.staticTexts[game].waitForExistence(timeout: 8))
     }
 
     private func assertBackReturnsToHistory(sessionCount: Int, in app: XCUIApplication) {
@@ -345,7 +346,8 @@ extension XCUIApplication {
     }
 
     func returnToHistoryFromSession() {
-        let back = navigationBars["Session"].buttons
+        let detail = navigationBars.containing(.button, identifier: "session-actions").firstMatch
+        let back = detail.buttons
             .matching(NSPredicate(format: "identifier != %@", "session-actions")).firstMatch
         XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 8))
         back.tap()

@@ -70,7 +70,7 @@ final class SessionFiltersUITests: XCTestCase {
 
         tap(app.buttons["all-sessions-session-\(shared.id.uuidString)"])
         XCTAssertTrue(app.staticTexts["A shared victory"].waitForExistence(timeout: 8))
-        tap(app.navigationBars["Session"].buttons.firstMatch)
+        tap(app.navigationBars[shared.game].buttons.firstMatch)
         assertLabel("1 of 6 sessions", on: resultCount)
 
         tap(filters)

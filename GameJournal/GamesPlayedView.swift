@@ -53,7 +53,7 @@ struct GamesPlayedView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.cream)
         .navigationTitle("Games Played")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func row(_ game: GameTitleGroup) -> some View {
@@ -127,7 +127,7 @@ struct GameHistoryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.cream)
         .navigationTitle(game?.title ?? "Session History")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func row(_ session: GameSession) -> some View {

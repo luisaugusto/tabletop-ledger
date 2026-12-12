@@ -436,8 +436,7 @@ private struct StatsMetric: View {
 
     private var tile: some View {
         let compact = !textSize.isAccessibilitySize
-        let centered = icon != nil && compact
-        return VStack(alignment: centered ? .center : .leading, spacing: 7) {
+        return VStack(alignment: compact ? .center : .leading, spacing: 7) {
             if let icon {
                 Image(systemName: icon)
                     .font(.title2)
@@ -464,10 +463,10 @@ private struct StatsMetric: View {
         .lineLimit(compact ? 1 : nil)
         .minimumScaleFactor(compact ? 0.8 : 1)
         .foregroundStyle(Theme.cream)
-        .multilineTextAlignment(centered ? .center : .leading)
+        .multilineTextAlignment(compact ? .center : .leading)
         .padding(.horizontal, 6)
         .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: centered ? .center : .leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: compact ? .center : .leading)
         .background(action == nil ? .clear : Theme.cream.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
     }

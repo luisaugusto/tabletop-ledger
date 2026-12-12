@@ -64,7 +64,16 @@ struct PlayerSearch {
                          isInGame: inGame.contains(player.id))
         }
         let matches = playerMatches + contactMatches
-        return matches.isEmpty && contacts != nil ? [Match(choice: .create, name: query)] : matches
+        guard let contacts else { return matches }
+
+        let hasExactMatch = players.contains { Self.isExactMatch($0.name, query: query) }
+            || contacts.contains { Self.isExactMatch($0.name, query: query) }
+        return hasExactMatch ? matches : matches + [Match(choice: .create, name: query)]
+    }
+
+    private static func isExactMatch(_ name: String, query: String) -> Bool {
+        trimmedName(name).compare(query, options: [.caseInsensitive, .diacriticInsensitive],
+                                  locale: .current) == .orderedSame
     }
 
     mutating func player(for match: Match, in players: [Player]) -> Player {

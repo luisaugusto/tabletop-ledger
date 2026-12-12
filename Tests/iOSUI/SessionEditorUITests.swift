@@ -30,8 +30,9 @@ final class SessionEditorUITests: XCTestCase {
             XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Done should dismiss the keyboard")
             XCTAssertEqual(title.value as? String, name)
             app.tapSaveSession()
-            XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8))
-            XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 8))
+            let detail = app.navigationBars[name]
+            XCTAssertTrue(detail.waitForExistence(timeout: 8))
+            XCTAssertTrue(detail.staticTexts[name].waitForExistence(timeout: 8))
             app.returnToHistoryFromSession()
         }
 

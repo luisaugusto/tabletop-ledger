@@ -41,8 +41,9 @@ final class GamesPlayedUITests: XCTestCase {
         attach("GH28-Game-History", from: app)
         sessions[0].tap()
 
-        let detail = app.navigationBars["Session"]
+        let detail = app.navigationBars["Glacier Loom"]
         XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        XCTAssertTrue(detail.buttons["session-actions"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Players & scores"].exists)
         XCTAssertTrue(app.staticTexts["47"].exists)
         XCTAssertTrue(app.staticTexts["Pax Hollow"].exists)
@@ -51,6 +52,7 @@ final class GamesPlayedUITests: XCTestCase {
 
         detail.buttons.firstMatch.tap()
         XCTAssertTrue(history.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(identifier: "game-session").firstMatch.waitForExistence(timeout: 5))
         history.buttons.firstMatch.tap()
         XCTAssertTrue(games.waitForExistence(timeout: 5))
         games.buttons.firstMatch.tap()
@@ -93,6 +95,12 @@ final class GamesPlayedUITests: XCTestCase {
         attach("GH28-Game-History-Accessibility", from: app)
         XCTAssertGreaterThan(row.frame.height, 120)
         XCTAssertEqual(row.value as? String, "1 player, No winner recorded")
+        row.tap()
+
+        let detail = app.navigationBars[title]
+        XCTAssertTrue(detail.buttons["session-actions"].waitForExistence(timeout: 5))
+        XCTAssertEqual(detail.staticTexts[title].label, title)
+        attach("GH83-Session-Detail-Long-Title", from: app)
     }
 
     func testHistoryUpdatesWhenTheLastSessionChangesTitle() throws {
@@ -109,7 +117,7 @@ final class GamesPlayedUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
         app.buttons["game-session"].tap()
 
-        let detail = app.navigationBars["Session"]
+        let editedTitle = "Thimble Reef Relay"
         let actions = app.buttons["session-actions"]
         XCTAssertTrue(actions.wait(for: \.isHittable, toEqual: true, timeout: 8))
         actions.tap()
@@ -120,13 +128,14 @@ final class GamesPlayedUITests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
         name.typeText(" Relay")
-        XCTAssertEqual(name.value as? String, "Thimble Reef Relay")
+        XCTAssertEqual(name.value as? String, editedTitle)
         let save = app.buttons["Save session"]
         for _ in 0..<5 where !save.isHittable { app.swipeUp() }
         save.tap()
 
+        let detail = app.navigationBars[editedTitle]
         XCTAssertTrue(detail.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Thimble Reef Relay"].exists)
+        XCTAssertTrue(detail.staticTexts[editedTitle].exists)
         detail.buttons.firstMatch.tap()
         let history = app.navigationBars["Session History"]
         XCTAssertTrue(history.waitForExistence(timeout: 5))

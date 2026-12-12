@@ -36,6 +36,7 @@ struct ProfileView: View {
             }
             .background(Theme.cream)
             .navigationTitle(me.name)
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: SessionRoute.self) { $0.destination }
             .navigationDestination(for: ProfileRoute.self) { route in
                 switch route {

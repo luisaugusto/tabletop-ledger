@@ -11,7 +11,12 @@ final class ProfileUITests: XCTestCase {
 
     func testMeShowsActivityAndOpensUnfilteredSessions() throws {
         let app = try launch(journal: populatedJournal())
-        XCTAssertTrue(app.buttons["Edit name"].exists)
+        let profile = app.navigationBars[me.name]
+        let profileTitle = profile.staticTexts[me.name]
+        let editName = profile.buttons["Edit name"]
+        XCTAssertTrue(profileTitle.exists)
+        XCTAssertTrue(editName.exists)
+        XCTAssertEqual(profileTitle.frame.midY, editName.frame.midY, accuracy: 4)
         XCTAssertTrue(app.staticTexts["Sessions per week"].exists)
         assertWeeklyActivity(in: app, summary: "2 sessions over 12 weeks. 2 weeks with play. 1 session this week.")
 
@@ -30,10 +35,15 @@ final class ProfileUITests: XCTestCase {
 
         let browser = app.navigationBars["All Sessions"]
         XCTAssertTrue(browser.waitForExistence(timeout: 8))
+        let browserTitle = browser.staticTexts["All Sessions"]
+        let filters = browser.buttons["session-filters"]
+        XCTAssertTrue(browserTitle.exists)
+        XCTAssertTrue(filters.exists)
+        XCTAssertEqual(browserTitle.frame.midY, filters.frame.midY, accuracy: 4)
         XCTAssertTrue(app.staticTexts["5 logged sessions"].exists)
         XCTAssertTrue(app.staticTexts["Juniper Post"].exists, "Expected the session without Me in the unfiltered list")
         browser.buttons.firstMatch.tap()
-        XCTAssertTrue(app.navigationBars[me.name].waitForExistence(timeout: 8))
+        XCTAssertTrue(profile.waitForExistence(timeout: 8))
         XCTAssertTrue(link.exists)
     }
 

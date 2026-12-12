@@ -49,9 +49,10 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertTrue(recent.element(boundBy: 1).label.hasSuffix("2 players"))
         recent.element(boundBy: 0).tap()
 
-        let detail = app.navigationBars["Session"]
+        let detail = app.navigationBars[titles[0]]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts[titles[0]].exists)
+        XCTAssertTrue(detail.staticTexts[titles[0]].exists)
+        XCTAssertFalse(app.scrollViews.staticTexts[titles[0]].exists)
         detail.buttons["Back"].tap()
 
         let seeAll = app.buttons["See all 12 sessions"]
@@ -102,7 +103,7 @@ final class HistoryOverviewUITests: XCTestCase {
             .matching(identifier: "all-sessions-session-\(session.id.uuidString)").firstMatch
         XCTAssertTrue(sessionRow.wait(for: \.isHittable, toEqual: true, timeout: 8))
         sessionRow.tap()
-        let detail = app.navigationBars["Session"]
+        let detail = app.navigationBars[session.game]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
 
         historyTab.tap()

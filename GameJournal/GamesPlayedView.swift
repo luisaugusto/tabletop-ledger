@@ -5,9 +5,10 @@ private let secondaryInk = Color(red: 0.36, green: 0.34, blue: 0.30)
 struct GamesPlayedView: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
+    var window: Range<Date>? = nil
 
     var body: some View {
-        let games = GameTitleGroup.all(in: store.data.sessions, playerID: store.me.id)
+        let games = GameTitleGroup.all(in: store.data.sessions(in: window), playerID: store.me.id)
         Group {
             if games.isEmpty {
                 ContentUnavailableView("No games yet", systemImage: "dice",
@@ -54,6 +55,7 @@ struct GamesPlayedView: View {
         .background(Theme.cream)
         .navigationTitle("Games Played")
         .navigationBarTitleDisplayMode(.large)
+        .historyStatsSubtitle(for: window)
     }
 
     private func row(_ game: GameTitleGroup) -> some View {
@@ -61,7 +63,7 @@ struct GamesPlayedView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 12))
 
-        return NavigationLink(value: ProfileRoute.game(game.id)) {
+        return NavigationLink(value: SessionRoute.gameHistory(game.id, window: window)) {
             HStack(spacing: 11) {
                 layout {
                     VStack(alignment: .leading, spacing: 4) {
@@ -101,9 +103,10 @@ struct GameHistoryView: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
     let gameKey: String
+    var window: Range<Date>? = nil
 
     var body: some View {
-        let game = GameTitleGroup.find(gameKey, in: store.data.sessions, playerID: store.me.id)
+        let game = GameTitleGroup.find(gameKey, in: store.data.sessions(in: window), playerID: store.me.id)
         Group {
             if let game {
                 ScrollView {
@@ -128,6 +131,7 @@ struct GameHistoryView: View {
         .background(Theme.cream)
         .navigationTitle(game?.title ?? "Session History")
         .navigationBarTitleDisplayMode(.large)
+        .historyStatsSubtitle(for: window)
     }
 
     private func row(_ session: GameSession) -> some View {
@@ -139,7 +143,7 @@ struct GameHistoryView: View {
         let playerCount = count == 1 ? "1 player" : "\(count) players"
         let outcome = outcome(for: session)
 
-        return NavigationLink(value: ProfileRoute.session(session.id)) {
+        return NavigationLink(value: SessionRoute.session(session.id, keepsNavigationAfterEdit: true)) {
             HStack(spacing: 11) {
                 layout {
                     VStack(alignment: .leading, spacing: 4) {

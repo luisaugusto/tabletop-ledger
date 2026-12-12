@@ -12,18 +12,24 @@ final class HistoryOverviewUITests: XCTestCase {
         let today = calendar.startOfDay(for: .now)
         let me = Player(name: "Avery Sage", isMe: true)
         let guests = (1...5).map { Player(name: "Synthetic guest \($0)") }
+        let olderGuest = Player(name: "Synthetic older guest")
         let titles = ["Copper Canopy", "Saffron Express", "Larkspur Post", "Mirror Tides",
-                      "Treetop Tales", "Foxglove Pond", "Ribbon Reefs", "Paper Orchard",
-                      "Cedar Circuit", "Static Skies", "Pine Hollow", "Harbor Atlas"]
-        let daysAgo = [1, 2, 3, 5, 8, 12, 16, 20, 30, 37, 44, 55]
+                      "Treetop Tales", "Foxglove Pond", "Ribbon Reefs", "Copper Canopy",
+                      " copper   canopy ", "Static Skies", "Pine Hollow", "Harbor Atlas"]
+        let daysAgo = [1, 2, 3, 5, 8, 12, 16, 29, 29, 37, 44, 55]
+        let boundaryNote = "First day of the window."
         let sessions = try titles.enumerated().map { index, title in
-            let date = try XCTUnwrap(calendar.date(byAdding: .day, value: -daysAgo[index], to: today))
-            let guest = guests[index % guests.count]
+            let day = try XCTUnwrap(calendar.date(byAdding: .day, value: -daysAgo[index], to: today))
+            let start = calendar.startOfDay(for: day)
+            let date = index == 8 ? start.addingTimeInterval(-1) : start
+            let guest = index == 9 ? olderGuest : guests[(index == 8 ? 7 : index) % guests.count]
             var entries = [Entry(playerID: me.id, isWinner: index < 4)]
-            if index != 0 { entries.append(Entry(playerID: guest.id, isWinner: index == 4 || index == 5)) }
-            return GameSession(game: title, date: date, entries: entries)
+            if index != 0 {
+                entries.append(Entry(playerID: guest.id, isWinner: [4, 5, 8].contains(index)))
+            }
+            return GameSession(game: title, date: date, entries: entries, notes: index == 7 ? boundaryNote : "")
         }
-        let journal = JournalData(players: [me] + guests, sessions: sessions.reversed())
+        let journal = JournalData(players: [me, olderGuest] + guests, sessions: sessions.reversed())
         let app = try launch(journal)
         defer { app.terminate() }
 
@@ -31,15 +37,30 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertTrue(fullStats.wait(for: \.isHittable, toEqual: true, timeout: 15))
         XCTAssertGreaterThanOrEqual(fullStats.frame.height, 44)
 
-        let played = metric("Games played", in: app)
-        let companions = metric("Played with", in: app)
+        let played = app.buttons["Games played"]
+        let companions = app.buttons["Played with"]
         let rate = metric("Win rate", in: app)
         XCTAssertEqual(played.value as? String, "8")
         XCTAssertEqual(companions.value as? String, "5")
         XCTAssertEqual(rate.value as? String, "67%")
+        XCTAssertGreaterThanOrEqual(played.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(companions.frame.height, 44)
+        XCTAssertEqual(played.frame.width, companions.frame.width, accuracy: 1)
         XCTAssertEqual(played.frame.minY, rate.frame.minY, accuracy: 1)
         XCTAssertLessThan(played.frame.minX, companions.frame.minX)
         XCTAssertLessThan(companions.frame.minX, rate.frame.minX)
+        XCTAssertFalse(app.buttons["Win rate"].exists)
+
+        verifyScopedGames(in: app, boundaryNote: boundaryNote)
+        verifyScopedPlayers(in: app, companion: guests[2], olderGuest: olderGuest, boundarySession: sessions[7])
+
+        let playersTab = app.tabBars.buttons["Players"]
+        playersTab.tap()
+        XCTAssertTrue(playersTab.isSelected)
+        XCTAssertTrue(app.staticTexts[olderGuest.name].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Last 30 days"].exists)
+        app.tabBars.buttons["History"].tap()
+        XCTAssertTrue(fullStats.wait(for: \.isHittable, toEqual: true, timeout: 8))
 
         let recent = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "history-session-"))
@@ -125,8 +146,8 @@ final class HistoryOverviewUITests: XCTestCase {
         let heading = app.staticTexts["Last 30 days"]
         XCTAssertTrue(heading.waitForExistence(timeout: 15))
         let fullStats = app.buttons["Full stats"]
-        let played = metric("Games played", in: app)
-        let companions = metric("Played with", in: app)
+        let played = app.buttons["Games played"]
+        let companions = app.buttons["Played with"]
         let rate = metric("Win rate", in: app)
         XCTAssertEqual(played.value as? String, "0")
         XCTAssertEqual(companions.value as? String, "0")
@@ -136,6 +157,87 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertLessThan(companions.frame.maxY, rate.frame.minY)
         XCTAssertTrue(app.staticTexts["No sessions yet"].exists)
         XCTAssertTrue(app.buttons["See all 0 sessions"].exists)
+
+        XCTAssertTrue(played.isHittable)
+        played.tap()
+        let games = app.navigationBars["Games Played"]
+        XCTAssertTrue(games.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Last 30 days"].exists)
+        XCTAssertTrue(app.staticTexts["No games yet"].exists)
+        games.buttons.firstMatch.tap()
+        for _ in 0..<3 where !companions.isHittable { app.swipeUp() }
+        XCTAssertTrue(companions.isHittable)
+        companions.tap()
+        XCTAssertTrue(app.navigationBars["Players"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Last 30 days"].exists)
+        XCTAssertTrue(app.staticTexts["Your gaming circle"].exists)
+    }
+
+    private func verifyScopedGames(in app: XCUIApplication, boundaryNote: String) {
+        let tile = app.buttons["Games played"]
+        tile.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.2)).tap()
+        let games = app.navigationBars["Games Played"]
+        XCTAssertTrue(games.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Last 30 days"].exists)
+        XCTAssertTrue(app.staticTexts["7 titles"].exists)
+        XCTAssertFalse(app.buttons["game.static skies"].exists)
+
+        let copper = app.buttons["game.copper canopy"]
+        XCTAssertEqual(copper.value as? String, "2 sessions, 100% win rate")
+        copper.tap()
+        let history = app.navigationBars["Copper Canopy"]
+        XCTAssertTrue(history.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["2 sessions, 100% win rate"].exists)
+        let rows = app.buttons.matching(identifier: "game-session")
+        XCTAssertEqual(rows.allElementsBoundByIndex.compactMap { $0.value as? String },
+                       ["1 player, Win", "2 players, No winner recorded"])
+        rows.element(boundBy: 1).tap()
+        let detail = app.navigationBars["Session"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts[boundaryNote].exists)
+        detail.buttons.firstMatch.tap()
+        history.buttons.firstMatch.tap()
+        games.buttons.firstMatch.tap()
+        XCTAssertTrue(tile.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.tabBars.buttons["History"].isSelected)
+    }
+
+    private func verifyScopedPlayers(in app: XCUIApplication, companion: Player, olderGuest: Player,
+                                     boundarySession: GameSession) {
+        let tile = app.buttons["Played with"]
+        XCTAssertTrue(tile.isHittable)
+        tile.tap()
+        let players = app.navigationBars["Players"]
+        XCTAssertTrue(players.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Last 30 days"].exists)
+        XCTAssertFalse(app.staticTexts[olderGuest.name].exists)
+
+        let row = app.cells.containing(.staticText, identifier: companion.name).firstMatch
+        XCTAssertTrue(row.staticTexts["2 games together"].exists)
+        row.tap()
+        let player = app.navigationBars[companion.name]
+        XCTAssertTrue(player.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Last 30 days"].exists)
+        XCTAssertEqual(metric("Games played", in: app).value as? String, "2")
+        XCTAssertEqual(metric("Win rate", in: app).value as? String, "0%")
+        XCTAssertTrue(app.staticTexts["You won 1 · \(companion.name) won 0"].exists)
+        XCTAssertFalse(app.buttons["player.games-played"].exists)
+        XCTAssertFalse(app.buttons["Played with"].exists)
+
+        let sessions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player-session-"))
+        let boundary = sessions["player-session-\(boundarySession.id.uuidString)"]
+        for _ in 0..<4 where !boundary.isHittable { app.swipeUp() }
+        XCTAssertTrue(boundary.isHittable)
+        XCTAssertEqual(sessions.count, 2)
+        boundary.tap()
+        let detail = app.navigationBars["Session"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts[boundarySession.notes].exists)
+        detail.buttons.firstMatch.tap()
+        player.buttons.firstMatch.tap()
+        players.buttons.firstMatch.tap()
+        XCTAssertTrue(tile.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.tabBars.buttons["History"].isSelected)
     }
 
     private func metric(_ label: String, in app: XCUIApplication) -> XCUIElement {

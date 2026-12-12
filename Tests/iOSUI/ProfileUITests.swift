@@ -39,6 +39,18 @@ final class ProfileUITests: XCTestCase {
 
     func testAccessibilityTextShowsDatedWeeksAndSummary() throws {
         let app = try launch(journal: populatedJournal(), textSize: .accessibilityExtraExtraExtraLarge)
+        let played = app.buttons["profile.games-played"]
+        let companions = app.buttons["Played with"]
+        let rate = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Win rate")).firstMatch
+        XCTAssertEqual(played.label, "Games played")
+        XCTAssertEqual(played.value as? String, "4")
+        XCTAssertEqual(companions.value as? String, "2")
+        XCTAssertEqual(rate.value as? String, "—")
+        XCTAssertGreaterThanOrEqual(played.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(companions.frame.height, 44)
+        XCTAssertLessThan(played.frame.maxY, companions.frame.minY)
+        XCTAssertLessThan(companions.frame.maxY, rate.frame.minY)
+
         let activity = profileElement("profile-weekly-activity", in: app)
         reveal(activity, in: app)
         assertWeeklyActivity(in: app, summary: "2 sessions over 12 weeks. 2 weeks with play. 1 session this week.")

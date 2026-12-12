@@ -73,6 +73,9 @@ largest Dynamic Type size, CloudKit asset encoding and storage reconciliation,
 and the PNG exported from the recap preview.
 
 The UI suites use synthetic journals in Debug simulator builds.
+`GamesPlayedUITests` opens Games Played, per-title history, and session details
+from Me. It edits a title, checks both empty states and the largest Dynamic Type
+size, and attaches screenshots to the result bundle.
 `SyncInteractionTests` exercises the Me sync settings and confirmation alerts
 using an in-memory cloud transport. `ProfileNavigationTests` checks the
 accessibility label and count on Profile’s Played with stat and taps it to open

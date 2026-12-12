@@ -29,6 +29,11 @@ struct ProfileView: View {
                     WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
                     highlights(stats)
                     ProfileSessionsLink(count: journal.sessions.count)
+                    #if !DEBUG && !targetEnvironment(simulator)
+                    if Bundle.main.bundleIdentifier == ProductAnalytics.productionBundleID {
+                        AnalyticsPreference()
+                    }
+                    #endif
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -90,6 +95,24 @@ struct ProfileView: View {
         }
     }
 }
+
+#if !DEBUG && !targetEnvironment(simulator)
+private struct AnalyticsPreference: View {
+    @AppStorage(ProductAnalytics.preferenceKey) private var sharesAnalytics = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Share usage analytics", isOn: $sharesAnalytics)
+                .tint(Theme.forest)
+            Text("Optional. Sends counts for new sessions and Play Again use to PostHog. No journal content is sent. You can turn this off anytime.")
+                .font(.footnote)
+                .foregroundStyle(profileSecondary)
+        }
+        .padding(16)
+        .profileCard()
+    }
+}
+#endif
 
 enum ProfileRoute: Hashable {
     case gamesPlayed

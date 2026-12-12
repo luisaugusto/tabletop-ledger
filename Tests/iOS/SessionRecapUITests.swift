@@ -112,7 +112,7 @@ final class SessionRecapUITests: XCTestCase {
 
     func testDiscardingPlayAgainKeepsOriginalDetailAndSavingOpensNewDetail() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
-        let app = try launch(journalWith: session)
+        let app = try launch(journalWith: session, recordAnalytics: true)
         openSavedSession(session, in: app)
 
         tapSessionAction("Play Again", in: app)
@@ -132,6 +132,23 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No score"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["72"].exists)
         assertBackReturnsToHistory(sessionCount: 2, in: app)
+
+        app.buttons["Log game"].tap()
+        let manualGameTitle = "Synthetic game"
+        let title = app.textFields["Game name"]
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        title.tap()
+        title.typeText(manualGameTitle + "\n")
+        app.tapSaveSession()
+        assertSessionDetail(manualGameTitle, in: app)
+        assertBackReturnsToHistory(sessionCount: 3, in: app)
+
+        app.terminate()
+        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] =
+            "play_again_used,play_again_used,session_created/play_again,session_created/manual"
+        app.launch()
+        XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 15),
+                      "Expected the app to verify the recorded PostHog events on launch")
 
         openPreview(for: session, in: app)
         XCTAssertFalse(app.switches["include-session-photo"].exists)
@@ -228,7 +245,7 @@ final class SessionRecapUITests: XCTestCase {
                            rating: 4, notes: "Synthetic private rematch notes", photo: photo)
     }
 
-    private func launch(journalWith session: GameSession) throws -> XCUIApplication {
+    private func launch(journalWith session: GameSession, recordAnalytics: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         let fixture = JournalData(players: players, sessions: [session])
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -236,6 +253,7 @@ final class SessionRecapUITests: XCTestCase {
             "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(fixture).base64EncodedString(),
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString
         ]
+        if recordAnalytics { app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "record" }
         app.launch()
         return app
     }
@@ -260,7 +278,7 @@ final class SessionRecapUITests: XCTestCase {
     private func assertSessionDetail(_ game: String, in app: XCUIApplication) {
         let detail = app.navigationBars[game]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["session-actions"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(detail.buttons["session-actions"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertTrue(detail.staticTexts[game].waitForExistence(timeout: 8))
     }
 
@@ -279,9 +297,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func tapSessionAction(_ title: String, in app: XCUIApplication) {
-        let menu = app.buttons["session-actions"]
-        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 12), "Expected the session actions menu")
-        menu.tap()
+        app.openSessionActionsMenu()
         let action = app.buttons[title]
         XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected \(title) in session actions")
         action.tap()
@@ -334,6 +350,32 @@ final class SessionRecapUITests: XCTestCase {
 
 @MainActor
 extension XCUIApplication {
+    func openSessionActionsMenu(file: StaticString = #filePath, line: UInt = #line) {
+        let bar = navigationBars.containing(.button, identifier: "session-actions").firstMatch
+        let button = bar.buttons["session-actions"].firstMatch
+        guard button.waitForExistence(timeout: 12) else {
+            XCTFail("Expected the session actions menu", file: file, line: line)
+            return
+        }
+        if button.isHittable {
+            button.tap()
+            return
+        }
+
+        // iOS 18 nests this SwiftUI toolbar menu in another accessibility
+        // element, so XCTest can see its button but reports it as unhittable.
+        // Tap the identified button's on-screen center; callers still verify
+        // that the expected menu item appears and exercise the real action.
+        let frame = button.frame
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        guard !frame.isEmpty, bar.frame.contains(center), self.frame.contains(center) else {
+            XCTFail("Session actions menu is outside the visible navigation bar", file: file, line: line)
+            return
+        }
+        coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: center.x - self.frame.minX, dy: center.y - self.frame.minY)).tap()
+    }
+
     func tapSaveSession() {
         let editor = scrollViews["session-editor-scroll"]
         XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 8))

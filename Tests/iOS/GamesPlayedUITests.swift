@@ -118,9 +118,7 @@ final class GamesPlayedUITests: XCTestCase {
         app.buttons["game-session"].tap()
 
         let editedTitle = "Thimble Reef Relay"
-        let actions = app.buttons["session-actions"]
-        XCTAssertTrue(actions.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        actions.tap()
+        app.openSessionActionsMenu()
         let edit = app.buttons["Edit"]
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
         edit.tap()

@@ -12,6 +12,7 @@ final class SessionEditorUITests: XCTestCase {
 
         let logGame = app.buttons["Log game"]
         let title = app.textFields["Game name"]
+        let score = app.textFields["Score for Me"]
         let recentGames = app.staticTexts["Recent games"]
         let keyboard = app.keyboards.firstMatch
         let titles = ["Atlas of Glass", "Riverglass Relay", "Glasswind Orchard"]
@@ -29,9 +30,17 @@ final class SessionEditorUITests: XCTestCase {
             title.typeText("\n")
             XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Done should dismiss the keyboard")
             XCTAssertEqual(title.value as? String, name)
+            if index == 0 {
+                XCTAssertTrue(app.buttons["Single score"].isSelected)
+                score.tap()
+                score.typeText("18\n")
+            }
             app.tapSaveSession()
             XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8))
             XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 8))
+            if index == 0 {
+                XCTAssertTrue(app.staticTexts["18"].exists)
+            }
             app.returnToHistoryFromSession()
         }
 
@@ -61,6 +70,7 @@ final class SessionEditorUITests: XCTestCase {
         edit.tap()
         XCTAssertTrue(title.waitForExistence(timeout: 8))
         XCTAssertEqual(title.value as? String, "Atlas of Glass")
+        XCTAssertEqual(score.value as? String, "18")
         title.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["Atlas of Glass"].waitForExistence(timeout: 5))
         title.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Atlas of Glass".count) + "gLaSs")
@@ -76,6 +86,8 @@ final class SessionEditorUITests: XCTestCase {
         for name in titles {
             XCTAssertTrue(recentSession(name, in: app).exists)
         }
+        recentSession("Atlas of Glass", in: app).tap()
+        XCTAssertTrue(app.staticTexts["18"].waitForExistence(timeout: 8))
 
         app.tabBars.buttons["Me"].tap()
         XCTAssertTrue(app.navigationBars["Me"].waitForExistence(timeout: 8))

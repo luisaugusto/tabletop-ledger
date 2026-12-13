@@ -111,6 +111,40 @@ incomparable attempts, with their links, outcomes, and any retries they prompted
 
 **Tested SHA, runner ID, toolchain, runtime, and median** pending hosted runs.
 
+## Scoring coverage and timing (GH-94)
+
+`ScoringUITests.testEditingAndReopeningScoringFormats` starts with an isolated,
+synthetic session that already has single scores, players, and an inactive
+breakdown. It uses the editor to add a category, enter a subtotal, save, and
+verify the same session after relaunch. It also saves a switch back to single
+scores and reopens the editor to verify both sets of scores.
+
+| Assertion | Where it runs |
+| --- | --- |
+| A new session defaults to Single score and keeps its entered score after relaunch | `SessionEditorUITests.testRecentTitlesAndManualEntry` checks the picker, the score in the reopened editor, and the saved summary after its existing relaunch. |
+| Journals without score format, category, or subtotal keys open as Single score, including existing scores, blanks, and the winner | `testScoringPersistence` in `Tests/StoreTests.swift` writes the legacy JSON to a temporary journal and checks the decoded session. |
+| Blank subtotals, explicit zero, signed sums, and invalid values | `Tests/main.swift` checks parsing and calculated totals. `testScoringPersistence` checks the exact positive, zero, negative, and missing subtotal data across saves in both formats. |
+| Editing and switching formats, totals for each player, and manual winners including co-winners | `ScoringUITests` checks the editor and saved summaries. `testScoringPersistence` reopens both formats from disk and checks the active format, scores, and winners. |
+| Invalid input blocks saving and switching, reveals the correct card, and clears when repaired | `ScoringUITests` drives the segmented control, Save, and the subtotal field. |
+| Category name trimming, empty-name validation, renaming, removal and cancellation | `ScoringUITests` exercises the category sheet and disclosure controls. `Tests/main.swift` and `testScoringPersistence` check the retained and removed subtotals and recomputed totals. |
+| Removing or re-adding a player affects both formats | `ScoringUITests` checks cancellation, removal, and the blank controls for the re-added player. `testScoringPersistence` reopens the journal to verify the removal and the retained roster and scores. |
+
+Compare successful full checks using the GH-93 runner, Xcode, and runtime
+criteria above. Collect suite durations from the **iOS CI timing** summary and
+job elapsed from the completed **Tests and 70% app coverage** job. Include
+`SessionEditorUITests` and UI total so the comparison accounts for the new
+location of the single-score check. The issue supplies two reference timings.
+Comparable job records and the GH-94 full check result are pending.
+
+| Metric | Issue reference | Comparable before | Comparable after |
+| --- | ---: | ---: | ---: |
+| `ScoringUITests` | 3m 33s | Pending | Pending |
+| Breakdown round trip (legacy before, seeded after) | 2m 39s | Pending | Pending |
+| `SessionEditorUITests` | | Pending | Pending |
+| UI total | | Pending | Pending |
+| Full job elapsed | | Pending | Pending |
+| Combined app line coverage | | Pending | Pending |
+
 ## What is measured
 
 The shared scheme instruments the **GameJournal application target**. The iOS
@@ -129,9 +163,6 @@ state. It types and saves titles, taps suggestions in both editor entry points,
 checks keyboard dismissal, and relaunches to verify the saved sessions. It also
 opens a saved session from History, exercises the recap preview and native share
 sheet, and verifies saved journal bytes after dismissal.
-
-`ScoringUITests` drives taps and keyboard input in the session editor, then
-relaunches the app against the same isolated journal to verify saved scores.
 
 `Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
 regression executables. They check model and persistence behavior, including

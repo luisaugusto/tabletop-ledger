@@ -65,6 +65,12 @@ var breakdown = GameSession(
     scoreCategories: [buildings, milestones, penalties]
 )
 assert(breakdown.finalScore(for: breakdown.entries[0]) == nil, "Every subtotal is blank")
+assert(breakdown.entries[0].subtotal(for: buildings.id) == .blank, "An unset subtotal is blank")
+for blank in ["", " \t\n"] {
+    breakdown.entries[0].subtotals[buildings.id] = blank
+    assert(breakdown.entries[0].subtotal(for: buildings.id) == .blank)
+    assert(breakdown.finalScore(for: breakdown.entries[0]) == nil, "Blank input does not score zero")
+}
 breakdown.entries[0].subtotals[buildings.id] = "0"
 assert(breakdown.breakdownTotal(for: breakdown.entries[0]) == 0, "Explicit zero is a score")
 breakdown.entries[0].subtotals = [buildings.id: "4", penalties.id: "−4"]

@@ -48,10 +48,11 @@ private extension EnvironmentValues {
             .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
 
             #if DEBUG && targetEnvironment(simulator)
+            let journalWithTestContacts = journal.environment(\.playerContacts, UITestJournal.playerContacts)
             if ProcessInfo.processInfo.arguments.contains("--test-accessibility-text-size") {
-                journal.dynamicTypeSize(.accessibility5)
+                journalWithTestContacts.dynamicTypeSize(.accessibility5)
             } else {
-                journal
+                journalWithTestContacts
             }
             #else
             journal

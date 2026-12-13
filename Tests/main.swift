@@ -126,6 +126,131 @@ assert(GameSession.recentTitles(in: history, matching: "unplayed game").isEmpty)
 assert(GameSession.recentTitles(in: [], matching: "").isEmpty)
 print("PASS: recent title substring and empty-query matching, original spelling, stable date order, deduplication, limit, empty and unmatched history")
 
+func testPlayerSearch() {
+    let first = Player(name: "Éta Rill")
+    let second = Player(name: "  éta Rill ")
+    let third = Player(name: "Raven Bend")
+    let fourth = Player(name: "Fern Thicket")
+    let fifth = Player(name: "Willow Vale")
+    let roster = [me, first, second, third, fourth, fifth]
+    let draftOnly = Player(name: "Indigo Bay")
+    var players = [draftOnly] + roster
+    var search = PlayerSearch()
+    let contact = PlayerSearch.Contact(id: "rill-contact", name: "Éta Rill")
+    let otherContact = PlayerSearch.Contact(id: "ivy-contact", name: "Ivy Rill")
+
+    let suggestions = search.matches(query: " \t", players: players, journalPlayers: roster,
+                                     inGame: [me.id], contacts: [contact])
+    assert(suggestions.map(\.id) == [.player(first.id), .player(second.id), .player(third.id)])
+    assert(suggestions.map(\.name) == ["Éta Rill (1)", "éta Rill (2)", "Raven Bend"])
+
+    let loading = search.matches(query: "  tA ri\n", players: players, journalPlayers: roster,
+                                 inGame: [first.id], contacts: nil)
+    assert(loading.map(\.id) == [.player(first.id), .player(second.id)])
+    assert(loading.map(\.isInGame) == [true, false])
+    let matches = search.matches(query: "  tA ri\n", players: players, journalPlayers: roster,
+                                 inGame: [first.id], contacts: [contact, otherContact])
+    assert(matches.map(\.id) == [.player(first.id), .player(second.id), .contact(contact.id), .create],
+           "Offer Create alongside partial matches from both sources")
+    assert(matches.map(\.isInGame) == [true, false, false, false])
+    assert(search.player(for: matches[1], in: players) == second)
+
+    let exactContact = search.matches(query: " Ivy rill ", players: players, journalPlayers: roster,
+                                       inGame: [], contacts: [otherContact])
+    assert(exactContact.map(\.id) == [.contact(otherContact.id)])
+
+    let selectedContact = search.player(for: matches[2], in: players)
+    assert(selectedContact.name == contact.name && !players.contains(selectedContact))
+    players.append(selectedContact)
+    let seated = search.matches(query: "eta rill", players: players, journalPlayers: roster,
+                                inGame: [first.id, selectedContact.id], contacts: [contact])
+    assert(seated.map(\.id) == [.player(first.id), .player(second.id), .contact(contact.id)])
+    assert(seated.map(\.isInGame) == [true, false, true])
+    assert(seated.last?.name == "Éta Rill (3)")
+    let removed = search.matches(query: "eta rill", players: players, journalPlayers: roster,
+                                 inGame: [first.id], contacts: [contact])
+    assert(removed.last?.isInGame == false)
+    assert(search.player(for: removed[2], in: players) == selectedContact)
+    let unavailable = search.matches(query: "eta rill", players: players, journalPlayers: roster,
+                                      inGame: [first.id], contacts: [])
+    assert(unavailable.map(\.id) == [.player(first.id), .player(second.id), .player(selectedContact.id)])
+
+    let unmatched = search.matches(query: "Saffron Bend", players: players, journalPlayers: roster,
+                                   inGame: [], contacts: nil)
+    assert(unmatched.isEmpty, "Wait for both sources before offering Create")
+    let create = search.matches(query: " \t Saffron Bend  \n", players: players, journalPlayers: roster,
+                                inGame: [], contacts: [])
+    assert(create.map(\.id) == [.create])
+    assert(search.player(for: create[0], in: players).name == "Saffron Bend")
+    let onlyInGame = search.matches(query: "Fern Thicket", players: players, journalPlayers: roster,
+                                    inGame: [fourth.id], contacts: [])
+    assert(onlyInGame.map(\.id) == [.player(fourth.id)] && onlyInGame.first?.isInGame == true)
+    let partialInGame = search.matches(query: " Fern ", players: players, journalPlayers: roster,
+                                       inGame: [fourth.id], contacts: [])
+    assert(partialInGame.map(\.id) == [.player(fourth.id), .create])
+    assert(partialInGame.map(\.isInGame) == [true, false])
+    let newPlayer = search.player(for: partialInGame[1], in: players)
+    assert(newPlayer.name == "Fern" && newPlayer.id != fourth.id)
+}
+
+testPlayerSearch()
+print("PASS: player suggestions, localized search, duplicate names, Contacts identity, pending results, and Create with partial matches")
+
+func testPlayerSearchResultLimit() {
+    let roster = (1...7).map { Player(name: "Aster Player \($0)") }
+    let contacts = (1...4).map { PlayerSearch.Contact(id: "aster-\($0)", name: "Aster Contact \($0)") }
+    let search = PlayerSearch()
+    let loading = search.matches(query: "aster", players: roster, journalPlayers: roster,
+                                 inGame: [], contacts: nil)
+    assert(loading.map(\.id) == roster.prefix(5).map { .player($0.id) })
+
+    let mixedRoster = Array(roster.prefix(3))
+    let mixed = search.matches(query: "aster", players: mixedRoster, journalPlayers: mixedRoster,
+                               inGame: [], contacts: contacts)
+    assert(mixed.map(\.id) == mixedRoster.map { .player($0.id) } + [.contact(contacts[0].id), .create],
+           "Player, Contacts, and Create rows share the five-result limit")
+
+    let exactContact = PlayerSearch.Contact(id: "aster-exact", name: "Aster")
+    let exact = search.matches(query: "aster", players: roster, journalPlayers: roster,
+                               inGame: [], contacts: contacts + [exactContact])
+    assert(exact.map(\.id) == [.contact(exactContact.id)] + roster.prefix(4).map { .player($0.id) },
+           "An exact name stays visible when partial matches fill the list")
+}
+
+func testPlayerSearchSharedIdentity() {
+    let player = Player(name: "Mára Vale")
+    let roster = [player]
+    let contact = PlayerSearch.Contact(id: "mara-contact", name: " MARA VALE ")
+    var search = PlayerSearch()
+    let recent = search.matches(query: "", players: roster, journalPlayers: roster, inGame: [], contacts: nil)
+    assert(recent.map(\.id) == [.player(player.id)])
+    let pickedRecent = search.player(for: recent[0], in: roster)
+    let seatedFromRecent = search.matches(query: "mara vale", players: roster, journalPlayers: roster,
+                                          inGame: [pickedRecent.id], contacts: [contact])
+    let sharedIDs: [PlayerSearch.Match.ID] = [.player(player.id), .contact(contact.id)]
+    assert(seatedFromRecent.map(\.id) == sharedIDs && seatedFromRecent.map(\.isInGame) == [true, true],
+           "Adding a recent player disables their matching Contacts result")
+
+    let available = search.matches(query: "mara vale", players: roster, journalPlayers: roster,
+                                   inGame: [], contacts: [contact])
+    assert(available.map(\.id) == sharedIDs && available.map(\.isInGame) == [false, false])
+    let pickedContact = search.player(for: available[1], in: roster)
+    assert(pickedContact.id == player.id, "Adding from Contacts reuses the existing journal player")
+    let seatedFromContact = search.matches(query: "mara vale", players: roster, journalPlayers: roster,
+                                           inGame: [pickedContact.id], contacts: [contact])
+    assert(seatedFromContact.map(\.id) == sharedIDs && seatedFromContact.map(\.isInGame) == [true, true])
+
+    let namesake = PlayerSearch.Contact(id: "different-contact", name: contact.name)
+    let ambiguous = PlayerSearch().matches(query: "mara vale", players: roster, journalPlayers: roster,
+                                           inGame: [player.id], contacts: [contact, namesake])
+    assert(ambiguous.map(\.isInGame) == [true, false, false],
+           "Two Contacts cards with the same name need independent identities")
+}
+
+testPlayerSearchResultLimit()
+testPlayerSearchSharedIdentity()
+print("PASS: five search rows, exact matches, and shared player identity across recent players and Contacts")
+
 let firstPlay = GameSession(game: "North Star", date: older, entries: [Entry(playerID: me.id)])
 let repeatPlay = GameSession(game: "  north  STAR\t", date: tied, entries: [Entry(playerID: friend.id)])
 let sameDatePlay = GameSession(game: "North Star", date: tied, entries: [Entry(playerID: me.id)])

@@ -4,6 +4,22 @@ import Foundation
 /// Selects a scratch journal when the UI test runner supplies a fixture.
 @MainActor
 enum UITestJournal {
+    #if targetEnvironment(simulator)
+    static var playerContacts: PlayerContacts {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil ||
+                environment["XCTestConfigurationFilePath"] != nil else { return .device }
+
+        // Synthetic journals use only the names supplied by the test runner.
+        let bytes = Data((environment["TABLETOP_LEDGER_TEST_CONTACTS"] ?? "[]").utf8)
+        guard let names = try? JSONDecoder().decode([String].self, from: bytes) else {
+            preconditionFailure("Invalid UI test Contacts fixture")
+        }
+        let contacts = names.enumerated().map { PlayerSearch.Contact(id: String($0.offset), name: $0.element) }
+        return PlayerContacts(needsPermission: { false }, requestPermission: {}, loadNames: { contacts })
+    }
+    #endif
+
     static func open() -> JournalStore? {
         let environment = ProcessInfo.processInfo.environment
         guard let journal = environment["TABLETOP_LEDGER_TEST_JOURNAL"] else { return nil }

@@ -9,6 +9,7 @@ enum ProductEvent: Equatable {
     case sessionCreated(source: SessionCreationSource, scoreMode: ScoreFormat)
     case sessionEditorDiscarded(source: SessionCreationSource)
     case playAgainUsed
+    case recapShareCompleted
 }
 
 struct ProductAnalytics {
@@ -106,6 +107,9 @@ private struct PostHogEvent: Encodable {
             properties = Properties(source: source, scoreMode: nil)
         case .playAgainUsed:
             self.event = "play_again_used"
+            properties = Properties(source: nil, scoreMode: nil)
+        case .recapShareCompleted:
+            self.event = "recap_share_completed"
             properties = Properties(source: nil, scoreMode: nil)
         }
     }

@@ -27,7 +27,7 @@ struct SessionRecap: Identifiable {
 struct SessionRecapSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var preview: RecapRendering
-    @State private var showingShareSheet = false
+    @State private var sharePresenter = RecapSharePresenter()
     private let recap: SessionRecap
     private let analytics: ProductAnalytics
 
@@ -97,7 +97,10 @@ struct SessionRecapSheet: View {
 
             if let output = preview.output {
                 Button {
-                    showingShareSheet = true
+                    sharePresenter.present(
+                        RecapShareSheet(item: output.item, image: output.image, title: recap.game, analytics: analytics)
+                            .makeActivityViewController()
+                    )
                 } label: {
                     Label("Share image", systemImage: "square.and.arrow.up")
                         .font(.headline)
@@ -107,10 +110,10 @@ struct SessionRecapSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("share-recap-image")
-                .sheet(isPresented: $showingShareSheet) {
-                    RecapShareSheet(item: output.item, image: output.image, title: recap.game, analytics: analytics) {
-                        showingShareSheet = false
-                    }
+                .background {
+                    RecapShareAnchor(presenter: sharePresenter)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
         }
@@ -161,18 +164,44 @@ struct RecapPNG {
     }
 }
 
-struct RecapShareSheet: UIViewControllerRepresentable {
+// Present the activity controller directly. Embedding it in another SwiftUI
+// sheet can leave the system share UI open after its own Close action.
+@MainActor
+private final class RecapSharePresenter {
+    weak var anchor: UIViewController?
+
+    func present(_ activity: UIActivityViewController) {
+        guard let anchor, let source = anchor.viewIfLoaded, source.window != nil,
+              anchor.presentedViewController == nil else { return }
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = source
+            popover.sourceRect = source.bounds
+        }
+        anchor.present(activity, animated: true)
+    }
+}
+
+private struct RecapShareAnchor: UIViewControllerRepresentable {
+    let presenter: RecapSharePresenter
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let anchor = UIViewController()
+        anchor.view.backgroundColor = .clear
+        presenter.anchor = anchor
+        return anchor
+    }
+
+    func updateUIViewController(_ anchor: UIViewController, context: Context) {
+        presenter.anchor = anchor
+    }
+}
+
+@MainActor
+struct RecapShareSheet {
     let item: RecapPNG
     let image: UIImage
     let title: String
     let analytics: ProductAnalytics
-    var onFinish: () -> Void = {}
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        makeActivityViewController()
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 
     func makeActivityViewController() -> UIActivityViewController {
         let metadata = LPLinkMetadata()
@@ -189,8 +218,6 @@ struct RecapShareSheet: UIViewControllerRepresentable {
             guard !didFinish else { return }
             didFinish = true
             if completed, error == nil { analytics.capture(.recapShareCompleted) }
-            // UIKit finishes the activity, but SwiftUI owns the sheet presentation.
-            onFinish()
         }
         return controller
     }

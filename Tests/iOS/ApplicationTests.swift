@@ -215,27 +215,21 @@ final class ApplicationTests: XCTestCase {
         var events: [ProductEvent] = []
         var allowed = true
         let analytics = ProductAnalytics { events.append($0) }.gated { allowed }
-        var finishCount = 0
-        let share = RecapShareSheet(item: output.item, image: output.image, title: recap.game, analytics: analytics) {
-            finishCount += 1
-        }
+        let share = RecapShareSheet(item: output.item, image: output.image, title: recap.game, analytics: analytics)
 
         let cancel = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
         XCTAssertTrue(events.isEmpty)
         cancel(nil, false, nil, nil)
         XCTAssertTrue(events.isEmpty)
-        XCTAssertEqual(finishCount, 1)
 
         let fail = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
         fail(.copyToPasteboard, true, nil, CocoaError(.fileWriteUnknown))
         XCTAssertTrue(events.isEmpty)
-        XCTAssertEqual(finishCount, 2)
 
         let complete = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
         complete(.copyToPasteboard, true, ["Synthetic share result"], nil)
         complete(.copyToPasteboard, true, nil, nil)
         XCTAssertEqual(events, [.recapShareCompleted])
-        XCTAssertEqual(finishCount, 3)
 
         let shareAgain = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
         shareAgain(.copyToPasteboard, true, nil, nil)
@@ -245,7 +239,6 @@ final class ApplicationTests: XCTestCase {
         allowed = false
         completeAfterOptOut(.copyToPasteboard, true, nil, nil)
         XCTAssertEqual(events, [.recapShareCompleted, .recapShareCompleted])
-        XCTAssertEqual(finishCount, 5)
     }
 
     func testRecapExportsThePreviewAsPNG() async throws {

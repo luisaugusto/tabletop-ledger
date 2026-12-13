@@ -366,6 +366,11 @@ class DeliveryTests(unittest.TestCase):
                    "ASC_KEY_ID": "KEY", "ASC_ISSUER_ID": "ISSUER"}
     archive_build_version = "    platform IOS\n       minos 17.0\n         sdk 27.0"
 
+    def setUp(self):
+        scoped = patch.object(testflight, "temporary_app_settings")
+        self.scoped_settings = scoped.start()
+        self.addCleanup(scoped.stop)
+
     def test_intent_is_read_only_from_a_trusted_main_run(self):
         source = {"head_branch": "main", "head_repository_id": 42, "repository_id": 42}
         artifacts = {"total_count": 2, "artifacts": [
@@ -395,7 +400,10 @@ class DeliveryTests(unittest.TestCase):
             self.assertFalse(options["manageAppVersionAndBuildNumber"])
             self.assertFalse(options["testFlightInternalTestingOnly"])
             archive, validate, upload = [call.args[0] for call in run.call_args_list]
-            self.assertIn("CURRENT_PROJECT_VERSION=5", archive)
+            settings = self.scoped_settings.call_args.args[2]
+            self.assertEqual(settings["CURRENT_PROJECT_VERSION"], "5")
+            self.assertEqual(settings["PROVISIONING_PROFILE_SPECIFIER"], "PROFILE")
+            self.assertFalse(any("=" in argument and argument.split("=")[0] in settings for argument in archive))
             self.assertFalse(any(argument.startswith("MARKETING_VERSION=") for argument in archive))
             self.assertEqual(validate[:4], ["codesign", "--verify", "--deep", "--strict"])
             self.assertIn("-exportArchive", upload)

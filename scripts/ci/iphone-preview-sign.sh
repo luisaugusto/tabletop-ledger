@@ -9,6 +9,7 @@ fi
 umask 077
 bundle_id=app.luis.GameJournal.preview
 signing_dir="${RUNNER_TEMP:?}/tabletop-ledger-iphone-preview"
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 keychain="$signing_dir/signing.keychain-db"
 profiles_dir="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 uuid_pattern='^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$'
@@ -59,14 +60,8 @@ archive_preview() {
   rm "$signing_dir/distribution.p12" "$signing_dir/profile.plist"
   unset PREVIEW_CERTIFICATE_BASE64 PREVIEW_CERTIFICATE_PASSWORD PREVIEW_PROFILE_BASE64
 
-  xcodebuild -quiet -project "$source_dir/GameJournal.xcodeproj" -scheme GameJournal \
-    -sdk iphoneos -destination 'generic/platform=iOS' -configuration Release \
-    -derivedDataPath "$signing_dir/DerivedData" -archivePath "$archive_path" \
-    -disableAutomaticPackageResolution \
-    "PRODUCT_BUNDLE_IDENTIFIER=$bundle_id" 'INFOPLIST_KEY_CFBundleDisplayName=Ledger Preview' \
-    "CURRENT_PROJECT_VERSION=$build_number" "DEVELOPMENT_TEAM=$PREVIEW_TEAM_ID" \
-    CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY='Apple Distribution' \
-    "PROVISIONING_PROFILE_SPECIFIER=$profile_name" archive
+  python3 -B "$script_dir/app_signing.py" "$source_dir" "$PREVIEW_TEAM_ID" "$profile_name" \
+    "$build_number" "$bundle_id" "$archive_path" "$signing_dir/DerivedData"
 
   if [[ $(plutil -extract CFBundleIdentifier raw -o - "$app_path/Info.plist") != "$bundle_id" ||
         $(plutil -extract CFBundleVersion raw -o - "$app_path/Info.plist") != "$build_number" ]]; then

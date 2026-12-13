@@ -108,6 +108,34 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(CloudKitJournal.translate(CKError(.quotaExceeded)), .unavailable)
     }
 
+    func testPrivateCloudKitCreatorAliasStillRequiresTheBoundZone() throws {
+        let account = "synthetic-account"
+        let alias = CKCurrentUserDefaultName
+        let zone = CKRecordZone.ID(zoneName: "TabletopLedger-test", ownerName: alias)
+        func validate(zone actual: CKRecordZone.ID, creator: String?) throws {
+            try CloudKitJournal.validatePrivateRecordScope(recordZone: actual, expectedZone: zone,
+                                                           creatorName: creator, ownerName: account)
+        }
+        for owner in [alias, account] {
+            let actual = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: owner)
+            XCTAssertNoThrow(try validate(zone: actual, creator: alias))
+            XCTAssertNoThrow(try validate(zone: actual, creator: account))
+        }
+        XCTAssertThrowsError(try validate(zone: zone, creator: "another-account")) {
+            XCTAssertEqual($0 as? JournalCloudError, .diagnostic(.creatorMismatch))
+        }
+        XCTAssertThrowsError(try validate(zone: zone, creator: nil)) {
+            XCTAssertEqual($0 as? JournalCloudError, .diagnostic(.creatorMissing))
+        }
+        let wrongZone = CKRecordZone.ID(zoneName: "different-zone", ownerName: alias)
+        let wrongOwner = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: "another-account")
+        for actual in [wrongZone, wrongOwner] {
+            XCTAssertThrowsError(try validate(zone: actual, creator: alias)) {
+                XCTAssertEqual($0 as? JournalCloudError, .diagnostic(.recordScope))
+            }
+        }
+    }
+
     func testSyncSettingsRendersPausedStatesAtAccessibilitySize() async throws {
         let (store, _, _) = try fixture()
         let cloud = SyntheticJournalCloud()

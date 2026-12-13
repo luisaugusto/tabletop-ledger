@@ -41,6 +41,7 @@ struct JournalChange: Equatable {
 enum JournalSyncDiagnostic: String {
     // These labels are safe to screenshot: no record, account, or server payload.
     case recordType = "CK-RECORD-TYPE"
+    case recordScope = "CK-RECORD-SCOPE"
     case creatorMissing = "CK-CREATOR-MISSING"
     case creatorMismatch = "CK-CREATOR-MISMATCH"
     case invalidRecord = "CK-INVALID-RECORD"

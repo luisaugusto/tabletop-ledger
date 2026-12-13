@@ -37,7 +37,7 @@ import Foundation
                 for (id, result) in modifications {
                     guard let key = JournalRecordKey(name: id.recordName) else { continue }
                     let record = try result.get().record
-                    try validateOwner(of: record, owner: owner)
+                    try validateOwner(of: record, in: zone, owner: owner)
                     let version = try Self.version(of: record)
                     versions[key] = max(versions[key] ?? version, version)
                 }
@@ -54,7 +54,7 @@ import Foundation
             let (database, zone, owner) = try await scope(account)
             let record = try await database.record(for: CKRecord.ID(recordName: key.name, zoneID: zone))
             try await requireAccount(account)
-            try validateOwner(of: record, owner: owner)
+            try validateOwner(of: record, in: zone, owner: owner)
             return try Self.change(from: record, key: key)
         }
     }
@@ -66,12 +66,12 @@ import Foundation
             let recordID = CKRecord.ID(recordName: change.key.name, zoneID: zone)
             let existing = try await database.records(for: [fenceID, recordID], desiredKeys: Self.versionFields)
             guard let fence = try existing[fenceID]?.get() else { throw JournalCloudError.conflict }
-            try validateOwner(of: fence, owner: owner)
+            try validateOwner(of: fence, in: zone, owner: owner)
 
             let record: CKRecord
             switch existing[recordID] {
             case .success(let found):
-                try validateOwner(of: found, owner: owner)
+                try validateOwner(of: found, in: zone, owner: owner)
                 guard try Self.version(of: found) == expected else { throw JournalCloudError.conflict }
                 record = found
             case .failure(let error) where (error as? CKError)?.code == .unknownItem && expected == nil:
@@ -127,25 +127,41 @@ import Foundation
         try await requireAccount(account)
         let id = fenceID(in: zone)
         do {
-            try validateOwner(of: await database.record(for: id), owner: owner)
+            try validateOwner(of: await database.record(for: id), in: zone, owner: owner)
         } catch CKError.unknownItem {
             let fence = CKRecord(recordType: Self.recordType, recordID: id)
             fence["edit"] = UUID().uuidString
             try await requireAccount(account)
             try await save([fence], in: database)
             try await requireAccount(account)
-            try validateOwner(of: await database.record(for: id), owner: owner)
+            try validateOwner(of: await database.record(for: id), in: zone, owner: owner)
         }
     }
 
-    private func validateOwner(of record: CKRecord, owner: CKRecord.ID) throws {
+    private func validateOwner(of record: CKRecord, in zone: CKRecordZone.ID, owner: CKRecord.ID) throws {
         guard record.recordType == Self.recordType else {
             throw JournalCloudError.diagnostic(.recordType)
         }
-        guard let creator = record.creatorUserRecordID else {
+        try Self.validatePrivateRecordScope(recordZone: record.recordID.zoneID,
+                                            expectedZone: zone,
+                                            creatorName: record.creatorUserRecordID?.recordName,
+                                            ownerName: owner.recordName)
+    }
+
+    // Called only on records from privateCloudDatabase. CloudKit may represent
+    // the current user with its sentinel instead of their concrete user record ID.
+    // Accept that sentinel only within the exact account-bound private zone.
+    static func validatePrivateRecordScope(recordZone: CKRecordZone.ID, expectedZone: CKRecordZone.ID,
+                                           creatorName: String?, ownerName: String) throws {
+        let currentUserAlias = CKCurrentUserDefaultName
+        guard recordZone.zoneName == expectedZone.zoneName,
+              recordZone.ownerName == ownerName || recordZone.ownerName == currentUserAlias else {
+            throw JournalCloudError.diagnostic(.recordScope)
+        }
+        guard let creatorName else {
             throw JournalCloudError.diagnostic(.creatorMissing)
         }
-        guard creator.recordName == owner.recordName else {
+        guard creatorName == ownerName || creatorName == currentUserAlias else {
             throw JournalCloudError.diagnostic(.creatorMismatch)
         }
     }

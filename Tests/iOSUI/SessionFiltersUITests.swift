@@ -61,8 +61,38 @@ final class SessionFiltersUITests: XCTestCase {
         tap(app.buttons["Ivy Moss"])
         assertLabel("Show 2 sessions", on: apply)
 
-        tap(app.buttons["edit-filter-date"])
-        tap(app.buttons["Use date range"])
+        let editDate = app.buttons["edit-filter-date"]
+        let dateRange = app.buttons["Date Range"]
+        let lastWeek = app.buttons["Last Week"]
+        let dateApply = app.buttons["apply-date-filter"]
+        let dateReset = app.buttons["reset-date-filter"]
+        let from = app.descendants(matching: .any).matching(identifier: "date-range-from").firstMatch
+        let through = app.descendants(matching: .any).matching(identifier: "date-range-through").firstMatch
+
+        tap(editDate)
+        XCTAssertFalse(dateReset.isEnabled)
+        XCTAssertFalse(from.exists)
+        XCTAssertFalse(through.exists)
+        XCTAssertFalse(app.buttons["Any date"].exists)
+        XCTAssertTrue(app.buttons["Last Month"].exists)
+        XCTAssertTrue(app.buttons["Last Year"].exists)
+
+        tap(lastWeek)
+        XCTAssertTrue(lastWeek.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(from.exists)
+        XCTAssertFalse(through.exists)
+        assertLabel("Apply", on: dateApply)
+        tap(dateApply)
+        assertLabel("Show 2 sessions", on: apply)
+        XCTAssertEqual(editDate.value as? String, "Last Week")
+
+        tap(editDate)
+        XCTAssertTrue(lastWeek.isSelected)
+        tap(dateRange)
+        XCTAssertTrue(dateRange.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertTrue(from.waitForExistence(timeout: 5))
+        XCTAssertTrue(through.exists)
+        tap(dateApply)
         assertLabel("Show 1 session", on: apply)
         tap(apply)
         assertLabel("1 of 6 sessions", on: resultCount)
@@ -74,6 +104,20 @@ final class SessionFiltersUITests: XCTestCase {
         assertLabel("1 of 6 sessions", on: resultCount)
 
         tap(filters)
+        tap(editDate)
+        XCTAssertTrue(dateRange.isSelected)
+        tap(dateReset)
+        XCTAssertTrue(from.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(through.exists)
+        XCTAssertFalse(dateRange.isSelected)
+        tap(app.navigationBars["Play date"].buttons.firstMatch)
+        assertLabel("Show 1 session", on: apply)
+
+        tap(editDate)
+        tap(dateReset)
+        tap(dateApply)
+        assertLabel("Show 2 sessions", on: apply)
+
         tap(reset)
         assertLabel("Show 6 sessions", on: apply)
         XCTAssertFalse(reset.isEnabled)

@@ -300,7 +300,7 @@ private struct SessionFilterSheet: View {
             SessionFilterChoices(field: field, choices: players.map { ($0.name, $0.id) },
                                  selected: $draft.playerID, searchPrompt: "Find a player")
         case .date:
-            SessionDateRangePicker(selected: $draft.playDates, calendar: calendar)
+            SessionDateFilterEditor(selected: $draft.playDate, calendar: calendar)
         }
     }
 }
@@ -374,46 +374,119 @@ private struct SessionFilterChoices<Value: Hashable>: View {
     }
 }
 
-private struct SessionDateRangePicker: View {
+private struct SessionDateFilterEditor: View {
+    private enum Option: Equatable {
+        case range
+        case preset(SessionDatePreset)
+    }
+
     @Environment(\.dismiss) private var dismiss
-    @Binding var selected: ClosedRange<Date>?
+    @Binding var selected: SessionDateFilter?
+    @State private var option: Option?
     @State private var from: Date
     @State private var through: Date
+    private let today: Date
 
-    init(selected: Binding<ClosedRange<Date>?>, calendar: Calendar) {
+    init(selected: Binding<SessionDateFilter?>, calendar: Calendar) {
         _selected = selected
         let today = calendar.startOfDay(for: .now)
-        _from = State(initialValue: selected.wrappedValue?.lowerBound ?? today)
-        _through = State(initialValue: selected.wrappedValue?.upperBound ?? today)
+        self.today = today
+
+        let option: Option?
+        var dates = today...today
+        switch selected.wrappedValue {
+        case .range(let range):
+            option = .range
+            dates = range
+        case .preset(let preset):
+            option = .preset(preset)
+        case nil:
+            option = nil
+        }
+        _option = State(initialValue: option)
+        _from = State(initialValue: dates.lowerBound)
+        _through = State(initialValue: dates.upperBound)
     }
 
     var body: some View {
-        Form {
-            Section {
-                DatePicker("From", selection: $from, in: ...through, displayedComponents: .date)
-                    .frame(minHeight: 44)
-                DatePicker("Through", selection: $through, in: from..., displayedComponents: .date)
-                    .frame(minHeight: 44)
-            } footer: {
-                Text("Sessions played on either boundary day are included.")
+        List {
+            choice("Date Range", option: .range)
+            if option == .range {
+                rangePickers
             }
-            Button {
-                selected = from...through
-                dismiss()
-            } label: {
-                Text("Use date range").frame(minHeight: 44)
-            }
-            Button {
-                selected = nil
-                dismiss()
-            } label: {
-                Text("Any date").frame(minHeight: 44)
+            ForEach(SessionDatePreset.allCases, id: \.self) { preset in
+                choice(preset.title, option: .preset(preset))
             }
         }
+        .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(Theme.cream)
         .navigationTitle("Play date")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Reset") {
+                    option = nil
+                    from = today
+                    through = today
+                }
+                .disabled(option == nil)
+                .accessibilityLabel("Reset date filter")
+                .accessibilityIdentifier("reset-date-filter")
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            Button {
+                selected = switch option {
+                case .range: .range(from...through)
+                case .preset(let preset): .preset(preset)
+                case nil: nil
+                }
+                dismiss()
+            } label: {
+                Text("Apply").modifier(PrimaryButton())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .background(Theme.cream)
+            .accessibilityIdentifier("apply-date-filter")
+        }
+    }
+
+    private var rangePickers: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            DatePicker("From", selection: $from, in: ...through, displayedComponents: .date)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("date-range-from")
+            DatePicker("Through", selection: $through, in: from..., displayedComponents: .date)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("date-range-through")
+            Text("Sessions played on either boundary day are included.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .datePickerStyle(.compact)
+        .padding(.leading, 12)
+    }
+
+    private func choice(_ title: LocalizedStringKey, option: Option) -> some View {
+        let isSelected = self.option == option
+        return Button { self.option = option } label: {
+            HStack {
+                Text(title).foregroundStyle(Theme.ink)
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Theme.forest)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -436,7 +509,7 @@ private enum SessionFilterField: String, CaseIterable, Identifiable {
         case .game: "Any game"
         case .outcome: "Any outcome"
         case .player: "Any player"
-        case .date: "Any date"
+        case .date: "All dates"
         }
     }
 
@@ -460,14 +533,20 @@ private enum SessionFilterField: String, CaseIterable, Identifiable {
             let name = journal.players.first { $0.id == playerID }?.name
             return name.map { Text(verbatim: $0) } ?? Text("Unknown player")
         case .date:
-            guard let dates = filters.playDates else { return nil }
-            let formatter = DateIntervalFormatter()
-            formatter.locale = locale
-            formatter.calendar = calendar
-            formatter.timeZone = calendar.timeZone
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .none
-            return Text(verbatim: formatter.string(from: dates.lowerBound, to: dates.upperBound))
+            switch filters.playDate {
+            case .range(let dates):
+                let formatter = DateIntervalFormatter()
+                formatter.locale = locale
+                formatter.calendar = calendar
+                formatter.timeZone = calendar.timeZone
+                formatter.dateStyle = .medium
+                formatter.timeStyle = .none
+                return Text(verbatim: formatter.string(from: dates.lowerBound, to: dates.upperBound))
+            case .preset(let preset):
+                return Text(preset.title)
+            case nil:
+                return nil
+            }
         }
     }
 
@@ -485,7 +564,7 @@ private enum SessionFilterField: String, CaseIterable, Identifiable {
         case .game: filters.gameTitle = nil
         case .outcome: filters.outcome = nil
         case .player: filters.playerID = nil
-        case .date: filters.playDates = nil
+        case .date: filters.playDate = nil
         }
     }
 }
@@ -495,6 +574,16 @@ private extension SessionOutcome {
         switch self {
         case .wins: String(localized: "Wins")
         case .losses: String(localized: "Losses")
+        }
+    }
+}
+
+private extension SessionDatePreset {
+    var title: LocalizedStringKey {
+        switch self {
+        case .lastWeek: "Last Week"
+        case .lastMonth: "Last Month"
+        case .lastYear: "Last Year"
         }
     }
 }

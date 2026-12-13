@@ -313,6 +313,9 @@ recapSession.entries[0].isWinner = true
 assert(recapContent(recapSession).accessibilitySummary(includesPhoto: false) ==
        "The Moonlit Gardens of Brackenridge. Me. 1st. Winner. Alex. 48. Sorrel Lane. 123456789. Mika Flint. No score. Session photo excluded")
 recapSession.entries[1].isWinner = true
+let coWinnerSummary = "The Moonlit Gardens of Brackenridge. Me. 1st. Co-winner. Alex. 48. Co-winner. Sorrel Lane. 123456789. Mika Flint. No score."
+assert(recapContent(recapSession).accessibilitySummary(includesPhoto: false) ==
+       "\(coWinnerSummary) Session photo excluded")
 assert(recapContent(recapSession).accessibilitySummary(includesPhoto: true) ==
-       "The Moonlit Gardens of Brackenridge. Me. 1st. Co-winner. Alex. 48. Co-winner. Sorrel Lane. 123456789. Mika Flint. No score. Session photo included")
+       "\(coWinnerSummary) Session photo included")
 print("PASS: recap reports blank and long scores, zero, one or multiple winners, and photo opt-in")

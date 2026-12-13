@@ -56,9 +56,12 @@ struct StoreTests {
         try check(reopened.data.sessions == [session], "All session fields and photo survive reopening")
 
         session.game = "Synthetic edited game"
+        session.entries[0].score = "81"
         session.entries[1].isWinner = true
         session.photo = nil
         try store.save(session, players: [friend])
+        try check(JournalStore(url: url).data.sessions == [session],
+                  "An edit persists the new score and other changed fields on the original record")
         try check(events == [.sessionCreated(source: .manual)], "An edit does not capture a creation")
         let second = session.playAgainDraft()
         try store.save(second, players: [], creationSource: .playAgain)

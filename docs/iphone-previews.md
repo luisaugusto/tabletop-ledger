@@ -80,6 +80,11 @@ reviewed revision of that PR and confirm the comment URL stays the same and
 the SHA and build number change. On a fork PR, confirm the unsigned build
 runs and the preview request fails at the revision gate before signing.
 
+The protected preview archive applies its distribution profile to the app only,
+not Swift package resource bundles. When the reviewed source requires CloudKit,
+the preview App ID and its profile must authorize the dedicated preview
+container; never use the production container for a preview.
+
 Record the PR number, full SHA, version and build number, workflow attempt URL,
 physical iPhone model and iOS version, and whether installation and launch
 succeeded. Confirm that **Ledger Preview** and **Tabletop Ledger** can both

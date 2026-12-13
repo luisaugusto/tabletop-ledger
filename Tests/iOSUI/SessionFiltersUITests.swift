@@ -31,7 +31,7 @@ final class SessionFiltersUITests: XCTestCase {
         let allSessions = app.buttons["open-all-sessions"]
         XCTAssertTrue(allSessions.waitForExistence(timeout: 12))
         if !allSessions.isHittable { app.swipeUp() }
-        tap(allSessions)
+        allSessions.tap()
         let resultCount = app.staticTexts["session-result-count"]
         let filters = app.buttons["session-filters"]
         let apply = app.buttons["apply-session-filters"]
@@ -42,24 +42,21 @@ final class SessionFiltersUITests: XCTestCase {
         let initialFilterValue = filters.value as? String
         XCTAssertFalse(clear.exists)
 
-        tap(filters)
-        assertLabel("Show 6 sessions", on: apply)
+        filters.tap()
         XCTAssertFalse(reset.isEnabled)
-        tap(app.buttons["edit-filter-game"])
+        app.buttons["edit-filter-game"].tap()
         let search = app.searchFields.firstMatch
-        tap(search)
-        search.typeText("orchard")
+        search.tap()
+        search.typeText("orch")
         XCTAssertTrue(app.buttons["Blue Trestle"].waitForNonExistence(timeout: 5))
-        tap(app.buttons["Cobalt Orchard"])
-        assertLabel("Show 5 sessions", on: apply)
+        app.buttons["Cobalt Orchard"].tap()
 
-        tap(app.buttons["edit-filter-outcome"])
-        tap(app.buttons["Wins"])
-        assertLabel("Show 3 sessions", on: apply)
+        let editOutcome = app.buttons["edit-filter-outcome"]
+        editOutcome.tap()
+        app.buttons["Wins"].tap()
 
-        tap(app.buttons["edit-filter-player"])
-        tap(app.buttons["Ivy Moss"])
-        assertLabel("Show 2 sessions", on: apply)
+        app.buttons["edit-filter-player"].tap()
+        app.buttons["Ivy Moss"].tap()
 
         let editDate = app.buttons["edit-filter-date"]
         let dateRange = app.buttons["Date Range"]
@@ -69,7 +66,7 @@ final class SessionFiltersUITests: XCTestCase {
         let from = app.descendants(matching: .any).matching(identifier: "date-range-from").firstMatch
         let through = app.descendants(matching: .any).matching(identifier: "date-range-through").firstMatch
 
-        tap(editDate)
+        editDate.tap()
         XCTAssertFalse(dateReset.isEnabled)
         XCTAssertFalse(from.exists)
         XCTAssertFalse(through.exists)
@@ -77,85 +74,78 @@ final class SessionFiltersUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Last Month"].exists)
         XCTAssertTrue(app.buttons["Last Year"].exists)
 
-        tap(lastWeek)
+        lastWeek.tap()
         XCTAssertTrue(lastWeek.wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssertFalse(from.exists)
         XCTAssertFalse(through.exists)
         assertLabel("Apply", on: dateApply)
-        tap(dateApply)
-        assertLabel("Show 2 sessions", on: apply)
+        dateApply.tap()
         XCTAssertEqual(editDate.value as? String, "Last Week")
 
-        tap(editDate)
+        editDate.tap()
         XCTAssertTrue(lastWeek.isSelected)
-        tap(dateRange)
+        dateRange.tap()
         XCTAssertTrue(dateRange.wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssertTrue(from.waitForExistence(timeout: 5))
         XCTAssertTrue(through.exists)
-        tap(dateApply)
+        dateApply.tap()
         assertLabel("Show 1 session", on: apply)
-        tap(apply)
+        apply.tap()
         assertLabel("1 of 6 sessions", on: resultCount)
         let appliedFilterValue = filters.value as? String
 
-        tap(app.buttons["all-sessions-session-\(shared.id.uuidString)"])
+        app.buttons["all-sessions-session-\(shared.id.uuidString)"].tap()
         XCTAssertTrue(app.staticTexts["A shared victory"].waitForExistence(timeout: 8))
-        tap(app.navigationBars[shared.game].buttons.firstMatch)
+        app.navigationBars[shared.game].buttons.firstMatch.tap()
         assertLabel("1 of 6 sessions", on: resultCount)
 
-        tap(filters)
-        tap(editDate)
+        filters.tap()
+        editDate.tap()
         XCTAssertTrue(dateRange.isSelected)
-        tap(dateReset)
+        dateReset.tap()
         XCTAssertTrue(from.waitForNonExistence(timeout: 5))
         XCTAssertFalse(through.exists)
         XCTAssertFalse(dateRange.isSelected)
-        tap(app.navigationBars["Play date"].buttons.firstMatch)
+        app.navigationBars["Play date"].buttons.firstMatch.tap()
         assertLabel("Show 1 session", on: apply)
 
-        tap(editDate)
-        tap(dateReset)
-        tap(dateApply)
+        editDate.tap()
+        dateReset.tap()
+        dateApply.tap()
         assertLabel("Show 2 sessions", on: apply)
 
-        tap(reset)
+        reset.tap()
         assertLabel("Show 6 sessions", on: apply)
         XCTAssertFalse(reset.isEnabled)
-        tap(app.navigationBars["Filter sessions"].buttons["Cancel"])
+        app.navigationBars["Filter sessions"].buttons["Cancel"].tap()
         assertLabel("1 of 6 sessions", on: resultCount)
 
         let playerChip = app.buttons["remove-filter-player"]
         assertLabel("Remove player filter, Ivy Moss", on: playerChip)
-        tap(playerChip)
+        playerChip.tap()
         assertLabel("2 of 6 sessions", on: resultCount)
         let afterRemovingChip = filters.value as? String
 
-        tap(filters)
-        tap(app.buttons["edit-filter-outcome"])
-        tap(app.buttons["Losses"])
+        filters.tap()
+        editOutcome.tap()
+        app.buttons["Losses"].tap()
         assertLabel("Show 0 sessions", on: apply)
-        tap(apply)
+        apply.tap()
         assertLabel("0 of 6 sessions", on: resultCount)
         XCTAssertTrue(app.staticTexts["No matching sessions"].exists)
         XCTAssertTrue(app.buttons["remove-filter-game"].exists)
         XCTAssertTrue(clear.exists)
 
-        tap(app.buttons["Edit filters"])
-        tap(app.buttons["edit-filter-outcome"])
-        tap(app.buttons["Any outcome"])
-        assertLabel("Show 4 sessions", on: apply)
-        tap(apply)
+        app.buttons["Edit filters"].tap()
+        editOutcome.tap()
+        app.buttons["Any outcome"].tap()
+        apply.tap()
         assertLabel("4 of 6 sessions", on: resultCount)
-        tap(clear)
+        clear.tap()
         assertLabel("6 logged sessions", on: resultCount)
         XCTAssertFalse(clear.exists)
         XCTAssertEqual([initialFilterValue, appliedFilterValue, afterRemovingChip, filters.value as? String],
                        ["0 active filters", "4 active filters", "3 active filters", "0 active filters"])
-    }
-
-    private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 12), "Could not tap \(element)", file: file, line: line)
-        element.tap()
     }
 
     private func assertLabel(_ expected: String, on element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {

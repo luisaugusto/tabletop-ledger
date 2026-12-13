@@ -38,15 +38,27 @@ struct JournalChange: Equatable {
     let value: JournalRecordValue?
 }
 
-enum JournalCloudError: LocalizedError {
+enum JournalSyncDiagnostic: String {
+    // These labels are safe to screenshot: no record, account, or server payload.
+    case recordType = "CK-RECORD-TYPE"
+    case creatorMissing = "CK-CREATOR-MISSING"
+    case creatorMismatch = "CK-CREATOR-MISMATCH"
+    case invalidRecord = "CK-INVALID-RECORD"
+    case conflict = "CK-CONFLICT"
+    case unavailable = "CK-UNAVAILABLE"
+    case unexpected = "SYNC-UNEXPECTED"
+}
+
+enum JournalCloudError: LocalizedError, Equatable {
     case signedOut, accountChanged, offline, unavailable, conflict, invalidRecord
+    case diagnostic(JournalSyncDiagnostic)
 
     var errorDescription: String? {
         switch self {
         case .signedOut: "Sign in to iCloud in Settings and try again."
         case .accountChanged: "The Apple Account changed. Check iCloud in Settings and try again."
         case .offline: "Check your connection and try again."
-        case .unavailable, .conflict, .invalidRecord: "iCloud Sync is temporarily unavailable. Try again later."
+        case .unavailable, .conflict, .invalidRecord, .diagnostic: "iCloud Sync is temporarily unavailable. Try again later."
         }
     }
 }
@@ -102,6 +114,15 @@ enum JournalSyncStatus: Equatable {
     private(set) var status: JournalSyncStatus
     private(set) var isConfirmingAccount = false
     private(set) var verifiedAccount: String?
+    private var lastDiagnostic: JournalSyncDiagnostic?
+
+    var previewDiagnostic: JournalSyncDiagnostic? {
+        status == .unavailable ? lastDiagnostic : nil
+    }
+
+    static func showsPreviewDiagnostics(bundleID: String?) -> Bool {
+        bundleID == "app.luis.GameJournal.preview"
+    }
     private let store: JournalStore
     private let cloud: any JournalCloud
     @ObservationIgnored private var worker: Task<Void, Never>?
@@ -235,7 +256,16 @@ enum JournalSyncStatus: Equatable {
 
     private func report(_ error: Error) {
         verifiedAccount = nil
-        switch error as? JournalCloudError {
+        let cloudError = error as? JournalCloudError
+        switch cloudError {
+        case .diagnostic(let code): lastDiagnostic = code
+        case .invalidRecord: lastDiagnostic = .invalidRecord
+        case .conflict: lastDiagnostic = .conflict
+        case .unavailable: lastDiagnostic = .unavailable
+        case .signedOut, .accountChanged, .offline: lastDiagnostic = nil
+        case nil: lastDiagnostic = .unexpected
+        }
+        switch cloudError {
         case .signedOut: status = .signedOut
         case .accountChanged where store.syncAccount != nil: status = .accountChanged
         case .offline: status = store.syncEnabled ? .offline : .off

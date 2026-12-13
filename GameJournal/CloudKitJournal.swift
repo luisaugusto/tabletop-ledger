@@ -139,8 +139,14 @@ import Foundation
     }
 
     private func validateOwner(of record: CKRecord, owner: CKRecord.ID) throws {
-        guard record.recordType == Self.recordType, record.creatorUserRecordID?.recordName == owner.recordName else {
-            throw JournalCloudError.invalidRecord
+        guard record.recordType == Self.recordType else {
+            throw JournalCloudError.diagnostic(.recordType)
+        }
+        guard let creator = record.creatorUserRecordID else {
+            throw JournalCloudError.diagnostic(.creatorMissing)
+        }
+        guard creator.recordName == owner.recordName else {
+            throw JournalCloudError.diagnostic(.creatorMismatch)
         }
     }
 

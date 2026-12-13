@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct SyncSettingsLink: View {
@@ -112,6 +113,13 @@ struct SyncSettingsView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(sync.status.title).font(.headline).foregroundStyle(Theme.forest)
                 Text(sync.status.detail).font(.subheadline).foregroundStyle(Theme.ink)
+                if JournalSync.showsPreviewDiagnostics(bundleID: Bundle.main.bundleIdentifier),
+                   let diagnostic = sync.previewDiagnostic {
+                    Text("Diagnostic code: \(diagnostic.rawValue)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(Theme.ink)
+                        .accessibilityIdentifier("icloud-sync-diagnostic")
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

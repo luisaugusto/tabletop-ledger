@@ -257,5 +257,14 @@ import Foundation
         cloud.accountError = .unavailable
         await secondSync.refresh()
         try check(secondSync.status == .unavailable && secondSync.showsTurnOff, "Service errors keep local mode and opt-out available")
+        try check(secondSync.previewDiagnostic == .unavailable, "Generic service errors expose only a safe diagnostic")
+        cloud.accountError = .diagnostic(.creatorMissing)
+        await secondSync.refresh()
+        try check(secondSync.previewDiagnostic?.rawValue == "CK-CREATOR-MISSING", "Preview can identify missing creator without exposing identity")
+        cloud.accountError = nil
+        await secondSync.refresh()
+        try check(secondSync.status == .upToDate && secondSync.previewDiagnostic == nil, "Recovery hides the last diagnostic")
+        try check(JournalSync.showsPreviewDiagnostics(bundleID: "app.luis.GameJournal.preview"), "The Preview app can show diagnostics")
+        try check(!JournalSync.showsPreviewDiagnostics(bundleID: "app.luis.GameJournal"), "The production app does not show diagnostics")
     }
 }

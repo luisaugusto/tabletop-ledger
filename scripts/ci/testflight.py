@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 import zipfile
 from zoneinfo import ZoneInfo
 
+from app_signing import signing_values, temporary_app_settings
 from testflight_inputs import APP, EXPORT_OPTIONS, SCHEME, archive_arguments, command, fingerprint
 
 
@@ -481,13 +482,11 @@ def archive_and_upload(intent, key, scratch):
     team = os.environ["APPLE_TEAM_ID"]
     profile = os.environ["TESTFLIGHT_PROFILE_UUID"]
     archive = scratch / "GameJournal.xcarchive"
-    run_archive_command([
-        "xcodebuild", *archive_arguments(intent["configuration"]),
-        "-archivePath", str(archive), "-derivedDataPath", str(scratch / "DerivedData"),
-        f"DEVELOPMENT_TEAM={team}", f"CODE_SIGN_STYLE={EXPORT_OPTIONS['signingStyle'].title()}",
-        f"CODE_SIGN_IDENTITY={EXPORT_OPTIONS['signingCertificate']}",
-        f"PROVISIONING_PROFILE_SPECIFIER={profile}", f"CURRENT_PROJECT_VERSION={intent['build']}", "archive",
-    ], "Production archive failed. Check the Xcode diagnostics and verify production signing before rerunning.")
+    with temporary_app_settings(Path.cwd(), intent["configuration"], signing_values(team, profile, intent["build"])):
+        run_archive_command([
+            "xcodebuild", *archive_arguments(intent["configuration"]),
+            "-archivePath", str(archive), "-derivedDataPath", str(scratch / "DerivedData"), "archive",
+        ], "Production archive failed. Check the Xcode diagnostics and verify production signing before rerunning.")
     app_path = archive / "Products/Applications/GameJournal.app"
     with (app_path / "Info.plist").open("rb") as file:
         app = plistlib.load(file)

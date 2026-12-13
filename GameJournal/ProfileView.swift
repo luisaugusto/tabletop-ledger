@@ -96,7 +96,7 @@ private struct AnalyticsPreference: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Share usage analytics", isOn: $sharesAnalytics)
                 .tint(Theme.forest)
-            Text("Optional. Sends counts for new sessions and Play Again use to PostHog. No journal content is sent. You can turn this off anytime.")
+            Text("Optional. Shares usage counts with PostHog for new sessions, Play Again use, and completed recap shares. No journal content is sent to PostHog. You can turn this off anytime.")
                 .font(.footnote)
                 .foregroundStyle(profileSecondary)
         }

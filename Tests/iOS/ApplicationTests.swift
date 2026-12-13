@@ -1,6 +1,5 @@
 import Contacts
 import ContactsUI
-import CoreTransferable
 import ImageIO
 import XCTest
 import SwiftUI
@@ -165,9 +164,11 @@ final class ApplicationTests: XCTestCase {
         analytics.capture(.sessionCreated(source: .manual))
         analytics.capture(.playAgainUsed)
         analytics.capture(.sessionCreated(source: .playAgain))
+        analytics.capture(.recapShareCompleted)
 
         let expected: [(event: String, source: String?)] = [
-            ("session_created", "manual"), ("play_again_used", nil), ("session_created", "play_again")
+            ("session_created", "manual"), ("play_again_used", nil), ("session_created", "play_again"),
+            ("recap_share_completed", nil)
         ]
         XCTAssertEqual(requests.count, expected.count)
         var distinctIDs: Set<UUID> = []
@@ -197,6 +198,39 @@ final class ApplicationTests: XCTestCase {
     }
     #endif
 
+    func testRecapShareRecordsOnlySuccessfulCompletionsWithConsent() throws {
+        let (store, _, session) = try fixture()
+        let recap = SessionRecap(session: session, store: store)
+        let output = try XCTUnwrap(RecapRendering(recap: recap, includePhoto: false).output)
+        var events: [ProductEvent] = []
+        var allowed = true
+        let analytics = ProductAnalytics { events.append($0) }.gated { allowed }
+        let share = RecapShareSheet(item: output.item, image: output.image, title: recap.game, analytics: analytics)
+
+        let cancel = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
+        XCTAssertTrue(events.isEmpty)
+        cancel(nil, false, nil, nil)
+        XCTAssertTrue(events.isEmpty)
+
+        let fail = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
+        fail(.copyToPasteboard, true, nil, CocoaError(.fileWriteUnknown))
+        XCTAssertTrue(events.isEmpty)
+
+        let complete = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
+        complete(.copyToPasteboard, true, ["Synthetic share result"], nil)
+        complete(.copyToPasteboard, true, nil, nil)
+        XCTAssertEqual(events, [.recapShareCompleted])
+
+        let shareAgain = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
+        shareAgain(.copyToPasteboard, true, nil, nil)
+        XCTAssertEqual(events, [.recapShareCompleted, .recapShareCompleted])
+
+        let completeAfterOptOut = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
+        allowed = false
+        completeAfterOptOut(.copyToPasteboard, true, nil, nil)
+        XCTAssertEqual(events, [.recapShareCompleted, .recapShareCompleted])
+    }
+
     func testRecapExportsThePreviewAsPNG() async throws {
         let (store, _, session) = try fixture()
         let recap = SessionRecap(session: session, store: store)
@@ -205,10 +239,15 @@ final class ApplicationTests: XCTestCase {
         let plain = try XCTUnwrap(withoutPhoto.output)
         let illustrated = try XCTUnwrap(withPhoto.output)
         let png = illustrated.item.data
-        if #available(iOS 18.2, *) {
-            let exported = try await illustrated.item.exported(as: .png)
-            XCTAssertEqual(exported, png)
+        let provider = illustrated.item.makeItemProvider()
+        XCTAssertEqual(provider.registeredTypeIdentifiers, [UTType.png.identifier])
+        let exported: Data? = try await withCheckedThrowingContinuation { continuation in
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.png.identifier) { data, error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume(returning: data) }
+            }
         }
+        XCTAssertEqual(exported, png)
         let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
         let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
         let plainImage = try XCTUnwrap(plain.image.cgImage)

@@ -1,5 +1,6 @@
-import CoreTransferable
+import LinkPresentation
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct SessionRecap: Identifiable {
@@ -26,10 +27,13 @@ struct SessionRecap: Identifiable {
 struct SessionRecapSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var preview: RecapRendering
+    @State private var showingShareSheet = false
     private let recap: SessionRecap
+    private let analytics: ProductAnalytics
 
-    init(recap: SessionRecap) {
+    init(recap: SessionRecap, analytics: ProductAnalytics) {
         self.recap = recap
+        self.analytics = analytics
         _preview = State(initialValue: RecapRendering(recap: recap, includePhoto: false))
     }
 
@@ -92,7 +96,9 @@ struct SessionRecapSheet: View {
                 .foregroundStyle(Theme.ink.opacity(0.76))
 
             if let output = preview.output {
-                ShareLink(item: output.item, preview: SharePreview(recap.game, image: Image(uiImage: output.image))) {
+                Button {
+                    showingShareSheet = true
+                } label: {
                     Label("Share image", systemImage: "square.and.arrow.up")
                         .font(.headline)
                         .foregroundStyle(.white)
@@ -101,6 +107,9 @@ struct SessionRecapSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("share-recap-image")
+                .sheet(isPresented: $showingShareSheet) {
+                    RecapShareSheet(item: output.item, image: output.image, title: recap.game, analytics: analytics)
+                }
             }
         }
         .padding(.horizontal, 20)
@@ -137,11 +146,48 @@ struct RecapRendering {
     }
 }
 
-struct RecapPNG: Transferable {
+struct RecapPNG {
     let data: Data
 
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .png) { $0.data }
+    func makeItemProvider() -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { [data] completion in
+            completion(data, nil)
+            return nil
+        }
+        return provider
+    }
+}
+
+struct RecapShareSheet: UIViewControllerRepresentable {
+    let item: RecapPNG
+    let image: UIImage
+    let title: String
+    let analytics: ProductAnalytics
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        makeActivityViewController()
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+
+    func makeActivityViewController() -> UIActivityViewController {
+        let metadata = LPLinkMetadata()
+        metadata.title = title
+        metadata.imageProvider = NSItemProvider(object: image)
+        let configuration = UIActivityItemsConfiguration(itemProviders: [item.makeItemProvider()])
+        configuration.perItemMetadataProvider = { _, key in
+            key == .linkPresentationMetadata ? metadata : nil
+        }
+
+        let controller = UIActivityViewController(activityItemsConfiguration: configuration)
+        var didFinish = false
+        controller.completionWithItemsHandler = { [analytics] _, completed, _, error in
+            guard !didFinish else { return }
+            didFinish = true
+            if completed, error == nil { analytics.capture(.recapShareCompleted) }
+        }
+        return controller
     }
 }
 

@@ -637,7 +637,7 @@ struct SessionDetail: View {
                         }
                     }
                 case .recap(let recap):
-                    SessionRecapSheet(recap: recap)
+                    SessionRecapSheet(recap: recap, analytics: store.analytics)
                         .presentationDetents([.large])
                         .presentationDragIndicator(.visible)
                 }

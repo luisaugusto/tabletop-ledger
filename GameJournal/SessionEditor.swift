@@ -38,6 +38,10 @@ struct SessionEditor: View {
     private let creationSource: SessionCreationSource
     private let onSave: (UUID) -> Void
 
+    private var isNewSession: Bool {
+        !store.data.sessions.contains { $0.id == session.id }
+    }
+
     init(
         session: GameSession,
         players: [Player],
@@ -84,12 +88,20 @@ struct SessionEditor: View {
                 }
             }
         }
-        .background(Theme.cream).foregroundStyle(Theme.ink).navigationTitle(store.data.sessions.contains { $0.id == session.id } ? "Edit session" : "Log a game").navigationBarTitleDisplayMode(.inline)
+        .background(Theme.cream).foregroundStyle(Theme.ink).navigationTitle(isNewSession ? "Log a game" : "Edit session").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar(.visible, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { discard = true } } }
         .interactiveDismissDisabled()
-        .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) { Button("Discard changes", role: .destructive) { dismiss() }; Button("Keep editing", role: .cancel) {} }
+        .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) {
+            Button("Discard changes", role: .destructive) {
+                if isNewSession {
+                    store.analytics.capture(.sessionEditorDiscarded(source: creationSource))
+                }
+                dismiss()
+            }
+            Button("Keep editing", role: .cancel) {}
+        }
         .alert("Couldn’t complete that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         .sheet(isPresented: $showCamera) { CameraPicker { image in if let image { session.photo = resized(image) }; showCamera = false } }
         .background {

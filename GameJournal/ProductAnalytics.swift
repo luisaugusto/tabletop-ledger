@@ -7,6 +7,7 @@ enum SessionCreationSource: String, Encodable {
 
 enum ProductEvent: Equatable {
     case sessionCreated(source: SessionCreationSource)
+    case sessionEditorDiscarded(source: SessionCreationSource)
     case playAgainUsed
 }
 
@@ -97,6 +98,9 @@ private struct PostHogEvent: Encodable {
         switch event {
         case .sessionCreated(let source):
             self.event = "session_created"
+            properties = Properties(source: source)
+        case .sessionEditorDiscarded(let source):
+            self.event = "session_editor_discarded"
             properties = Properties(source: source)
         case .playAgainUsed:
             self.event = "play_again_used"

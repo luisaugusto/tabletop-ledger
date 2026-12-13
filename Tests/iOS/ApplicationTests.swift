@@ -150,12 +150,14 @@ final class ApplicationTests: XCTestCase {
         let analytics = ProductAnalytics.postHog(projectToken: "phc_synthetic_test") { requests.append($0) }
             .gated { allowed }
         analytics.capture(.playAgainUsed)
+        analytics.capture(.sessionEditorDiscarded(source: .manual))
         XCTAssertTrue(requests.isEmpty)
         allowed = true
         analytics.capture(.sessionCreated(source: .manual))
         XCTAssertEqual(requests.count, 1)
         allowed = false
         analytics.capture(.playAgainUsed)
+        analytics.capture(.sessionEditorDiscarded(source: .playAgain))
         XCTAssertEqual(requests.count, 1)
     }
 
@@ -165,9 +167,12 @@ final class ApplicationTests: XCTestCase {
         analytics.capture(.sessionCreated(source: .manual))
         analytics.capture(.playAgainUsed)
         analytics.capture(.sessionCreated(source: .playAgain))
+        analytics.capture(.sessionEditorDiscarded(source: .manual))
+        analytics.capture(.sessionEditorDiscarded(source: .playAgain))
 
         let expected: [(event: String, source: String?)] = [
-            ("session_created", "manual"), ("play_again_used", nil), ("session_created", "play_again")
+            ("session_created", "manual"), ("play_again_used", nil), ("session_created", "play_again"),
+            ("session_editor_discarded", "manual"), ("session_editor_discarded", "play_again")
         ]
         XCTAssertEqual(requests.count, expected.count)
         var distinctIDs: Set<UUID> = []

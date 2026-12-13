@@ -115,6 +115,17 @@ final class SessionRecapUITests: XCTestCase {
         let app = try launch(journalWith: session, recordAnalytics: true)
         openSavedSession(session, in: app)
 
+        tapSessionAction("Edit", in: app)
+        let edit = app.navigationBars["Edit session"]
+        let title = app.textFields["Game name"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        title.tap()
+        title.typeText(" revised\n")
+        edit.buttons["Cancel"].tap()
+        app.buttons["Discard changes"].tap()
+        assertSessionDetail(session.game, in: app)
+
         tapSessionAction("Play Again", in: app)
         let editor = app.navigationBars["Log a game"]
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
@@ -126,6 +137,9 @@ final class SessionRecapUITests: XCTestCase {
 
         tapSessionAction("Play Again", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.buttons["Cancel"].tap()
+        app.buttons["Keep editing"].tap()
+        XCTAssertTrue(editor.buttons["Cancel"].wait(for: \.isHittable, toEqual: true, timeout: 8))
         app.tapSaveSession()
 
         assertSessionDetail(session.game, in: app)
@@ -133,9 +147,15 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["72"].exists)
         assertBackReturnsToHistory(sessionCount: 2, in: app)
 
-        app.buttons["Log game"].tap()
+        let logGame = app.buttons["Log game"]
+        logGame.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.buttons["Cancel"].tap()
+        app.buttons["Discard changes"].tap()
+        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 8))
+
+        logGame.tap()
         let manualGameTitle = "Synthetic game"
-        let title = app.textFields["Game name"]
         XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
         title.tap()
         title.typeText(manualGameTitle + "\n")
@@ -143,9 +163,17 @@ final class SessionRecapUITests: XCTestCase {
         assertSessionDetail(manualGameTitle, in: app)
         assertBackReturnsToHistory(sessionCount: 3, in: app)
 
+        logGame.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(editor.waitForExistence(timeout: 8), "Expected the draft to stay open after backgrounding")
         app.terminate()
-        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] =
-            "play_again_used,play_again_used,session_created/play_again,session_created/manual"
+        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] = [
+            "play_again_used", "session_editor_discarded/play_again",
+            "play_again_used", "session_created/play_again",
+            "session_editor_discarded/manual", "session_created/manual"
+        ].joined(separator: ",")
         app.launch()
         XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 15),
                       "Expected the app to verify the recorded PostHog events on launch")

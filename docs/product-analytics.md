@@ -12,9 +12,11 @@ Supported signals:
   All Sessions, Session Detail, and Session Editor).
 - Successful saves, Play Again opens, explicit draft discards, player adds
   and removals, photo adds, scoring format/category changes, recap opens/share
-  taps, applied filters, and successful profile name changes. We send action
+  taps and successful shares, applied filters, and successful profile name changes. We send action
   categories and counts, never the title, profile/player/Contact names, scores,
-  rating, notes, or photos. A recap tap is not proof of a completed share.
+  rating, notes, or photos. Use `recap_share_completed` for successful
+  completions (not delivery); it has no share-specific fields. The wizard's
+  `session_recap_share_tapped` is a separate measure of intent.
 - Automatic PostHog crash/exception reporting after consent; sanitized handled
   errors for failed session saves and profile renames; explicit app launch,
   successful session save, and local journal write failure logs. No OSLog

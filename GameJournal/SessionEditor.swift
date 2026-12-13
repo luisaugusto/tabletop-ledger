@@ -26,6 +26,10 @@ struct SessionEditor: View {
     @State private var error: String?
     @State private var importing = false
     @State private var discard = false
+    private var isNewSession: Bool {
+        !store.data.sessions.contains { $0.id == session.id }
+    }
+
     private let creationSource: SessionCreationSource
     private let onSave: (UUID) -> Void
 
@@ -60,7 +64,7 @@ struct SessionEditor: View {
                     }
                     playersAndScores(scroll: scroll)
                     section("Session enjoyment") {
-                        HStack(spacing: 13) { ForEach(1...5, id: \.self) { i in Button { session.rating = session.rating == i ? 0 : i } label: { Image(systemName: i <= session.rating ? "star.fill" : "star").font(.system(size: 30)).foregroundStyle(Theme.gold).frame(minHeight: 44) }.accessibilityLabel("\(i) stars").accessibilityAddTraits(session.rating == i ? .isSelected : []) } }.frame(maxWidth: .infinity)
+                        ratingPicker
                     }
                     section("Notes · optional") { TextField("The highlights, the rivalries, the rematch…", text: $session.notes, axis: .vertical).lineLimit(4...8).padding(13).background(fieldBackground) }
                     Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }.disabled(session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.entries.isEmpty || importing)
@@ -75,13 +79,21 @@ struct SessionEditor: View {
                 }
             }
         }
-        .background(Theme.cream).foregroundStyle(Theme.ink).navigationTitle(store.data.sessions.contains { $0.id == session.id } ? "Edit session" : "Log a game").navigationBarTitleDisplayMode(.inline)
+        .background(Theme.cream).foregroundStyle(Theme.ink).navigationTitle(isNewSession ? "Log a game" : "Edit session").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .postHogScreenView("Session Editor")
         .toolbar(.visible, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { discard = true } } }
         .interactiveDismissDisabled()
-        .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) { Button("Discard changes", role: .destructive) { PostHogSDK.shared.capture("session_editor_discarded", properties: ["source": creationSource.rawValue]); dismiss() }; Button("Keep editing", role: .cancel) {} }
+        .alert("Discard unsaved changes?", isPresented: $discard) {
+            Button("Discard changes", role: .destructive) {
+                if isNewSession {
+                    store.analytics.capture(.sessionEditorDiscarded(source: creationSource))
+                }
+                dismiss()
+            }
+            Button("Keep editing", role: .cancel) {}
+        }
         .alert("Couldn’t complete that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         .sheet(isPresented: $showCamera) { CameraPicker { image in if let image { session.photo = resized(image); PostHogSDK.shared.capture("session_photo_added", properties: ["source": "camera"]) }; showCamera = false } }
         .task(id: photoItem) {
@@ -95,6 +107,24 @@ struct SessionEditor: View {
                 PostHogSDK.shared.capture("session_photo_added", properties: ["source": "library"])
             } catch { if !Task.isCancelled { self.error = "That photo couldn’t be loaded. Try another photo." } }
         }
+    }
+
+    private var ratingPicker: some View {
+        HStack(spacing: 13) {
+            ForEach(1...5, id: \.self) { value in
+                Button {
+                    session.rating = session.rating == value ? 0 : value
+                } label: {
+                    Image(systemName: value <= session.rating ? "star.fill" : "star")
+                        .font(.system(size: 30))
+                        .foregroundStyle(Theme.gold)
+                        .frame(minHeight: 44)
+                }
+                .accessibilityLabel("\(value) stars")
+                .accessibilityAddTraits(session.rating == value ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var gameNameField: some View {

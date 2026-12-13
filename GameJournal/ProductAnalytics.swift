@@ -8,6 +8,8 @@ enum SessionCreationSource: String, Encodable {
 enum ProductEvent: Equatable {
     case sessionCreated(source: SessionCreationSource, scoreMode: ScoreFormat)
     case playAgainUsed
+    case sessionEditorDiscarded(source: SessionCreationSource)
+    case recapShareCompleted
 }
 
 struct ProductAnalytics {
@@ -48,6 +50,10 @@ extension ProductEvent {
             ("session_created", ["source": source.rawValue, "score_mode": scoreMode.rawValue])
         case .playAgainUsed:
             ("play_again_used", [:])
+        case let .sessionEditorDiscarded(source):
+            ("session_editor_discarded", ["source": source.rawValue])
+        case .recapShareCompleted:
+            ("recap_share_completed", [:])
         }
     }
 }
@@ -103,7 +109,7 @@ private final class PostHogConsentSink: AnalyticsSink {
                 "session_saved", "play_again_used", "session_editor_discarded",
                 "player_added_to_session", "player_removed_from_session", "session_photo_added",
                 "score_format_changed", "score_category_added", "session_recap_opened",
-                "session_recap_share_tapped", "session_filters_applied", "profile_name_changed"
+                "session_recap_share_tapped", "recap_share_completed", "session_filters_applied", "profile_name_changed"
             ]
             guard issuedEvents.contains(event.event) else { return nil }
             let keys: Set<String> = [

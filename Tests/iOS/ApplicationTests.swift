@@ -195,6 +195,39 @@ final class ApplicationTests: XCTestCase {
         }
         XCTAssertEqual(distinctIDs.count, expected.count)
     }
+
+    func testDiagnosticTransportCancelsInFlightRequestsOnOptOut() {
+        var enabled = false
+        var sessionCount = 0
+        let diagnostics = JournalDiagnostics.postHogProject(projectToken: "phc_synthetic_test", makeSession: {
+            sessionCount += 1
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [PendingDiagnosticRequest.self]
+            return URLSession(configuration: configuration)
+        }, isEnabled: { enabled })
+        defer { diagnostics.cancelPendingRequests() }
+
+        diagnostics.captureWriteFailure(.saveSession)
+        XCTAssertEqual(sessionCount, 0)
+
+        let started = XCTNSNotificationExpectation(name: PendingDiagnosticRequest.started)
+        enabled = true
+        diagnostics.captureWriteFailure(.saveSession)
+        XCTAssertEqual(sessionCount, 1)
+        XCTAssertEqual(XCTWaiter.wait(for: [started], timeout: 5), .completed)
+
+        let stopped = XCTNSNotificationExpectation(name: PendingDiagnosticRequest.stopped)
+        diagnostics.cancelPendingRequests()
+        enabled = false
+        XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 5), .completed)
+        diagnostics.captureWriteFailure(.saveSession)
+        XCTAssertEqual(sessionCount, 1)
+
+        enabled = true
+        XCTAssertEqual(sessionCount, 1)
+        diagnostics.captureWriteFailure(.saveSession)
+        XCTAssertEqual(sessionCount, 2)
+    }
     #endif
 
     func testRecapExportsThePreviewAsPNG() async throws {
@@ -341,3 +374,21 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(delivered, [.missingName, .missingName, .selectedName("Wren"), .cancelled])
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+private final class PendingDiagnosticRequest: URLProtocol {
+    static let started = Notification.Name("PendingDiagnosticRequest.started")
+    static let stopped = Notification.Name("PendingDiagnosticRequest.stopped")
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        NotificationCenter.default.post(name: Self.started, object: nil)
+    }
+
+    override func stopLoading() {
+        NotificationCenter.default.post(name: Self.stopped, object: nil)
+    }
+}
+#endif

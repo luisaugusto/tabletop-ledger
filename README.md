@@ -20,6 +20,7 @@ To install a reviewed PR on an iPhone with TestFlight, see [iPhone PR previews](
 - Player profiles and histories, multiple-winner-aware win rates, and head-to-head counts.
 - Local atomic JSON persistence, including photo data. New players are added to the internal list only when their session is saved. [Privacy policy](docs/privacy-policy.md)
 - Optional analytics are off by default and can be enabled in Me. Developers can verify PostHog events with a synthetic journal in a Debug simulator build. [Product analytics](docs/product-analytics.md)
+- Optional journal write diagnostics have a separate opt-in in Me. [Error Tracking verification](docs/error-tracking.md)
 
 ## Statistics
 

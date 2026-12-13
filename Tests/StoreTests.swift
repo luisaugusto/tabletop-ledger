@@ -29,8 +29,10 @@ struct StoreTests {
 
         var events: [ProductEvent] = []
         let analytics = ProductAnalytics { events.append($0) }
+        var writeFailures: [JournalDiagnostics.Operation] = []
+        let diagnostics = JournalDiagnostics { writeFailures.append($0) }
         let url = root.appendingPathComponent("synthetic.json")
-        let store = JournalStore(url: url, analytics: analytics)
+        let store = JournalStore(url: url, analytics: analytics, diagnostics: diagnostics)
         try check(store.error == nil && store.data.sessions.isEmpty, "New journal starts empty")
         try check(store.data.players.count == 1 && store.me.isMe, "New journal includes Me")
         try check(!FileManager.default.fileExists(atPath: url.path), "Opening does not create a journal")
@@ -81,7 +83,7 @@ struct StoreTests {
         for (index, invalid) in [Data("invalid JSON".utf8), Data("{\"players\":false}".utf8)].enumerated() {
             let corruptURL = root.appendingPathComponent("corrupt-\(index).json")
             try invalid.write(to: corruptURL)
-            let corrupt = JournalStore(url: corruptURL, analytics: analytics)
+            let corrupt = JournalStore(url: corruptURL, analytics: analytics, diagnostics: diagnostics)
             try check(corrupt.error != nil, "Invalid journal surfaces an error")
             try check(corrupt.data.sessions.isEmpty && corrupt.me.isMe, "Invalid journal has safe fallback data")
             let originalPlayers = corrupt.data.players
@@ -92,9 +94,10 @@ struct StoreTests {
             let remainingBytes = try Data(contentsOf: corruptURL)
             try check(remainingBytes == invalid, "Blocked writes preserve original bytes")
         }
+        try check(writeFailures.isEmpty, "Successful saves, journal reads and protected corrupt files do not report write failures")
 
         let missingParentURL = root.appendingPathComponent("missing/failed-write.json")
-        let unwritable = JournalStore(url: missingParentURL, analytics: analytics)
+        let unwritable = JournalStore(url: missingParentURL, analytics: analytics, diagnostics: diagnostics)
         let originalPlayers = unwritable.data.players
         try expectFailure { try unwritable.save(session, players: [friend]) }
         try expectFailure { try unwritable.renameMe("Must not persist") }
@@ -103,6 +106,8 @@ struct StoreTests {
         try check(!FileManager.default.fileExists(atPath: missingParentURL.path), "Failed write creates no journal")
         try check(events == [.sessionCreated(source: .manual), .sessionCreated(source: .playAgain)],
                   "Only successful creations capture events, with their original source")
+        try check(writeFailures == [.saveSession, .renameProfile], "Each failed journal write reports its operation once")
+        try testDiagnosticRequests(at: missingParentURL, session: session, player: friend)
 
         let scoringURL = root.appendingPathComponent("scoring.json")
         let category = ScoreCategory(name: "Buildings")
@@ -173,6 +178,70 @@ struct StoreTests {
 
         print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, rename, reopen, corrupt-file protection, failed-write rollback")
         print("PASS: analytics captures successful new saves with their source, excluding edits and failed saves")
+        print("PASS: journal write diagnostics route allowlisted failures, respect consent, and serialize only sanitized fields")
         print("PASS: both scoring formats and manual winners persist through edits and category removal")
+    }
+
+    @MainActor
+    private static func testDiagnosticRequests(at url: URL, session: GameSession, player: Player) throws {
+        let offline = URLError(.notConnectedToInternet)
+        let wrappedOffline = CocoaError(.fileWriteUnknown, userInfo: [NSUnderlyingErrorKey: offline as NSError])
+        let cancelled = CocoaError(.userCancelled)
+        let interrupted = CocoaError(.fileWriteUnknown, userInfo: [NSUnderlyingErrorKey: POSIXError(.ECANCELED) as NSError])
+        for excluded in [offline, wrappedOffline, cancelled, interrupted, CancellationError()] as [Error] {
+            try check(!JournalStore.isReportableWriteFailure(excluded), "Cancellation and offline errors are excluded")
+        }
+
+        var enabled = false
+        var requests: [URLRequest] = []
+        let diagnostics = JournalDiagnostics.postHog(projectToken: "phc_synthetic_test", appVersion: "1.2.3", appBuild: "47",
+                                                     isEnabled: { enabled }) { requests.append($0) }
+        let store = JournalStore(url: url, diagnostics: diagnostics)
+        try expectFailure { try store.save(session, players: [player]) }
+        try check(requests.isEmpty, "Diagnostics start disabled")
+
+        enabled = true
+        try check(requests.isEmpty, "Opting in does not upload earlier failures")
+        try expectFailure { try store.save(session, players: [player]) }
+        try expectFailure { try store.renameMe("Synthetic unsaved name") }
+        try check(requests.count == 2, "Opted-in write failures send one exception each")
+
+        enabled = false
+        try expectFailure { try store.save(session, players: [player]) }
+        try check(requests.count == 2, "Opting out stops new diagnostic requests")
+
+        let invalidVersion = JournalDiagnostics.postHog(projectToken: "phc_synthetic_test", appVersion: "Synthetic invalid version",
+                                                        appBuild: "1..2", isEnabled: { true }) { requests.append($0) }
+        invalidVersion.captureWriteFailure(.saveSession)
+        try check(requests.count == 3, "Invalid metadata still produces a report with sanitized version fields")
+
+        var distinctIDs: Set<UUID> = []
+        let expected = [("save_session", "1.2.3", "47"), ("rename_profile", "1.2.3", "47"), ("save_session", "unknown", "unknown")]
+        for (request, (operation, version, build)) in zip(requests, expected) {
+            try check(request.url?.absoluteString == "https://us.i.posthog.com/i/v0/e/" && request.httpMethod == "POST",
+                      "The exception uses PostHog's HTTPS Capture endpoint")
+            try check(request.allHTTPHeaderFields == ["Content-Type": "application/json", "User-Agent": "TabletopLedger",
+                                                     "Accept-Language": "*"], "The request sets only the fixed transport headers")
+            guard let body = request.httpBody,
+                  let payload = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  var properties = payload["properties"] as? [String: Any],
+                  let distinctID = properties.removeValue(forKey: "distinct_id") as? String,
+                  let id = UUID(uuidString: distinctID) else {
+                throw Failure(description: "Expected a serialized exception with a random identifier")
+            }
+            distinctIDs.insert(id)
+            try check(Set(payload.keys) == ["api_key", "event", "properties"]
+                      && payload["api_key"] as? String == "phc_synthetic_test"
+                      && payload["event"] as? String == "$exception", "The capture envelope is an Error Tracking exception")
+            let expectedProperties: [String: Any] = [
+                "$exception_list": [["type": "JournalWriteError", "value": "Local journal write failed",
+                                     "mechanism": ["type": "generic", "handled": true]]],
+                "$exception_level": "error", "failure_code": "journal_write_failed", "operation": operation,
+                "$app_version": version, "$app_build": build, "$process_person_profile": false, "$geoip_disable": true
+            ]
+            try check(NSDictionary(dictionary: properties).isEqual(to: expectedProperties),
+                      "Exception properties and nested fields match the full diagnostic allowlist")
+        }
+        try check(distinctIDs.count == requests.count, "Every diagnostic request uses a fresh identifier")
     }
 }

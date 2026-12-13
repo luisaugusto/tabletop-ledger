@@ -6,4 +6,6 @@ You can attach a photo you select from the system photo picker or grant camera p
 
 Usage analytics is optional and off by default. If you turn on **Me → Share usage analytics**, we use PostHog to count when a new session saves and when Play Again opens. A saved session event says only whether it started from Log game or Play Again. Each event gets a fresh random identifier rather than a persistent user or device identifier. PostHog receives the connection’s IP address as part of delivery; we disable geographic enrichment. The app does not send names, contacts, titles, scores, ratings, notes, photos, or crash logs as analytics. We do not use these events to track you across other companies’ apps or sites.
 
-You can stop future collection by turning the switch off in Me. This does not remove events already sent. Contact [hello@luis.app](mailto:hello@luis.app) with privacy questions.
+Optional diagnostics start off. If you turn on **Me → Share diagnostics**, we use PostHog to record failures when the app tries to write your journal on the device. A report contains a fixed error code, the failed operation, the app version and build, and a fresh random identifier. The PostHog project is required to discard IP addresses, and we disable geographic enrichment. Reports are used to diagnose and fix app failures.
+
+You can stop future usage analytics or diagnostics by turning off the corresponding switch in Me. Reports sent before you turn a switch off may still be retained. Contact [hello@luis.app](mailto:hello@luis.app) with privacy questions.

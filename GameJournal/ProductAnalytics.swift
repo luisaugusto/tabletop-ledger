@@ -31,14 +31,7 @@ extension ProductAnalytics {
     static func postHog(projectToken: String, send: @escaping (URLRequest) -> Void) -> Self {
         ProductAnalytics { event in
             let payload = PostHogEvent(projectToken: projectToken, event: event)
-            guard let body = try? JSONEncoder().encode(payload) else { return }
-
-            var request = URLRequest(url: URL(string: "https://us.i.posthog.com/i/v0/e/")!)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("TabletopLedger", forHTTPHeaderField: "User-Agent")
-            request.setValue("*", forHTTPHeaderField: "Accept-Language")
-            request.httpBody = body
+            guard let request = PostHogCapture.request(for: payload) else { return }
             send(request)
         }
     }
@@ -46,21 +39,14 @@ extension ProductAnalytics {
     #if !DEBUG && !targetEnvironment(simulator)
     static func forProductionApp(bundleID: String?) -> Self {
         guard bundleID == productionBundleID else { return .disabled }
-        // This is PostHog's public, ingestion-only project token, not a personal API key.
-        return postHogProject(projectToken: "phc_wJXNaQwUcPyxjb3ij7k8oZ5YaDcE8JkuJr6wVsYroxbE").gated {
+        return postHogProject(projectToken: PostHogCapture.productionProjectToken).gated {
             UserDefaults.standard.bool(forKey: preferenceKey)
         }
     }
     #endif
 
     static func postHogProject(projectToken: String) -> Self {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForResource = 5
-        let session = URLSession(configuration: configuration, delegate: PostHogRedirectPolicy(), delegateQueue: nil)
+        let session = PostHogCapture.ephemeralSession()
         return postHog(projectToken: projectToken) { request in
             session.dataTask(with: request) { _, _, _ in }.resume()
         }
@@ -102,13 +88,6 @@ private struct PostHogEvent: Encodable {
             self.event = "play_again_used"
             properties = Properties(source: nil)
         }
-    }
-}
-
-private final class PostHogRedirectPolicy: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
     }
 }
 #endif

@@ -10,6 +10,13 @@ enum UITestJournal {
 
         let journalID = UUID(uuidString: journal)
         #if targetEnvironment(simulator)
+        if journal == "failed-write" {
+            let url = URL.temporaryDirectory
+                .appending(path: "ui-test-missing-\(UUID().uuidString)", directoryHint: .isDirectory)
+                .appending(path: "journal.json")
+            return JournalStore(url: url, diagnostics: diagnostics(for: environment))
+        }
+
         if let fixtureID = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] {
             guard let id = UUID(uuidString: fixtureID),
                   let bytes = Data(base64Encoded: journal) else {
@@ -54,6 +61,14 @@ enum UITestJournal {
     }
 
     #if targetEnvironment(simulator)
+    private static func diagnostics(for environment: [String: String]) -> JournalDiagnostics {
+        guard environment["TABLETOP_LEDGER_TEST_DIAGNOSTICS"] == "posthog",
+              let token = environment["TABLETOP_LEDGER_POSTHOG_TEST_PROJECT_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              token.hasPrefix("phc_"), token.count > 4,
+              token != PostHogCapture.productionProjectToken else { return .disabled }
+        return .postHogProject(projectToken: token, isEnabled: { true })
+    }
+
     private struct CapturedEvent: Codable {
         struct Properties: Codable {
             let source: String?

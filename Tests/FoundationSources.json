@@ -6,6 +6,8 @@
   "store-tests": [
     "GameJournal/Models.swift",
     "GameJournal/Store.swift",
+    "GameJournal/JournalDiagnostics.swift",
+    "GameJournal/PostHogCapture.swift",
     "GameJournal/ProductAnalytics.swift",
     "Tests/StoreTests.swift"
   ]

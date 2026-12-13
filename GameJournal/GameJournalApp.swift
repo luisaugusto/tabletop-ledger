@@ -80,7 +80,8 @@ private extension EnvironmentValues {
         #endif
         #endif
         #if !DEBUG && !targetEnvironment(simulator)
-        return JournalStore(analytics: .forProductionApp(bundleID: Bundle.main.bundleIdentifier))
+        return JournalStore(analytics: .forProductionApp(bundleID: Bundle.main.bundleIdentifier),
+                            diagnostics: .forProductionApp())
         #else
         return JournalStore()
         #endif

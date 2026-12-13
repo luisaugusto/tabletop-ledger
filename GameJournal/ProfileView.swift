@@ -32,6 +32,7 @@ struct ProfileView: View {
                     #if !DEBUG && !targetEnvironment(simulator)
                     if Bundle.main.bundleIdentifier == ProductAnalytics.productionBundleID {
                         AnalyticsPreference()
+                        DiagnosticsPreference()
                     }
                     #endif
                 }
@@ -105,6 +106,27 @@ private struct AnalyticsPreference: View {
     }
 }
 #endif
+
+private struct DiagnosticsPreference: View {
+    @Environment(JournalStore.self) private var store
+    @AppStorage(JournalDiagnostics.preferenceKey) private var sharesDiagnostics = false
+
+    var body: some View {
+        let sharing = Binding(get: { sharesDiagnostics }, set: { enabled in
+            if !enabled { store.diagnostics.cancelPendingRequests() }
+            sharesDiagnostics = enabled
+        })
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Share diagnostics", isOn: sharing)
+                .tint(Theme.forest)
+            Text("Optional. Sends the failed action, a failure code, and the app version and build to PostHog when a journal write fails.")
+                .font(.footnote)
+                .foregroundStyle(profileSecondary)
+        }
+        .padding(16)
+        .profileCard()
+    }
+}
 
 struct ProfileSessionsLink: View {
     let count: Int

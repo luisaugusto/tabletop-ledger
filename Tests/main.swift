@@ -286,12 +286,24 @@ let filterJournal = JournalData(players: [friend, friendWithSameName, me], sessi
 ])
 
 assert(filterJournal.sessionGameTitles == ["Pine Circuit", "Pine Circuit Duel"])
-let allFilters = SessionFilters(gameTitle: "PINE  circuit", outcome: .wins, playerID: friend.id,
-                                playDate: .range(playDate(7, 12)...playDate(8, 12)))
-assert(allFilters.count == 4)
-assert(allFilters.sessions(in: filterJournal, calendar: playCalendar) == [winOnThrough, sharedOnFrom])
+var filtered = SessionFilters(gameTitle: "PINE  circuit")
+assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [
+    winAfter, winOnThrough, otherPlayer, noWinner, lost, absent, sharedOnFrom, winBefore
+])
+filtered.outcome = .wins
+assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [
+    winAfter, winOnThrough, otherPlayer, sharedOnFrom, winBefore
+])
+filtered.playerID = friend.id
+assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [winAfter, winOnThrough, sharedOnFrom, winBefore])
+filtered.playDate = .preset(.lastWeek)
+assert(filtered.sessions(in: filterJournal, calendar: playCalendar, now: playDate(8, 12)) == [
+    winOnThrough, sharedOnFrom, winBefore
+])
+filtered.playDate = .range(playDate(7, 12)...playDate(8, 12))
+assert(filtered.count == 4)
+assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [winOnThrough, sharedOnFrom])
 
-var filtered = allFilters
 filtered.outcome = .losses
 assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [lost])
 filtered.outcome = nil

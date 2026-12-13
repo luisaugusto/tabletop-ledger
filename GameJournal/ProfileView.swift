@@ -41,6 +41,7 @@ struct ProfileView: View {
             }
             .background(Theme.cream)
             .navigationTitle(me.name)
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: SessionRoute.self) { $0.destination }
             .toolbarBackground(Theme.cream, for: .navigationBar)
             .toolbar {

@@ -146,7 +146,7 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(image.label.hasSuffix(". Session photo included"))
 
         app.buttons["close-recap-preview"].tap()
-        XCTAssertTrue(app.staticTexts[session.game].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars[session.game].waitForExistence(timeout: 8))
         tapSessionAction("Share recap", in: app)
         XCTAssertTrue(includePhoto.waitForExistence(timeout: 8))
         XCTAssertEqual(includePhoto.value as? String, "0")
@@ -254,9 +254,10 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func assertSessionDetail(_ game: String, in app: XCUIApplication) {
-        XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.navigationBars["Session"].buttons["session-actions"].firstMatch.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts[game].waitForExistence(timeout: 8))
+        let detail = app.navigationBars[game]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertTrue(detail.buttons["session-actions"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(detail.staticTexts[game].waitForExistence(timeout: 8))
     }
 
     private func assertBackReturnsToHistory(sessionCount: Int, in app: XCUIApplication) {
@@ -327,7 +328,7 @@ final class SessionRecapUITests: XCTestCase {
 @MainActor
 extension XCUIApplication {
     func openSessionActionsMenu(file: StaticString = #filePath, line: UInt = #line) {
-        let bar = navigationBars["Session"]
+        let bar = navigationBars.containing(.button, identifier: "session-actions").firstMatch
         let button = bar.buttons["session-actions"].firstMatch
         guard button.waitForExistence(timeout: 12) else {
             XCTFail("Expected the session actions menu", file: file, line: line)
@@ -364,7 +365,8 @@ extension XCUIApplication {
     }
 
     func returnToHistoryFromSession() {
-        let back = navigationBars["Session"].buttons
+        let detail = navigationBars.containing(.button, identifier: "session-actions").firstMatch
+        let back = detail.buttons
             .matching(NSPredicate(format: "identifier != %@", "session-actions")).firstMatch
         XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 8))
         back.tap()

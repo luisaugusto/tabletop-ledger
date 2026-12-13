@@ -31,7 +31,8 @@ set -eu
 case "$1 $2" in
   'simctl list') echo '{"runtimes":[{"isAvailable":true,"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-18-5","version":"18.5"}]}' ;;
   'simctl create') echo fixture-device ;;
-  'simctl shutdown'|'simctl delete') test "$3" = fixture-device ;;
+  'simctl shutdown') test "$3" = fixture-device ;;
+  'simctl delete') test "$3" = fixture-device; echo 'deleted fixture device' ;;
   'xccov view') test -d "$5"; echo '{"targets":[]}' ;;
   *) exit 2 ;;
 esac
@@ -41,7 +42,7 @@ set -eu
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -resultBundlePath ]]; then
     mkdir "$2"
-    exit
+    exit "${FIXTURE_XCODEBUILD_STATUS:-0}"
   fi
   shift
 done
@@ -66,5 +67,20 @@ exit 2
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue((report / "TestResults.xcresult").is_dir())
                 self.assertEqual((report / "coverage.json").read_text(), '{"targets":[]}\n')
+                timings = (report / "ios-timings.tsv").read_text().splitlines()
+                self.assertEqual([line.split("\t")[0] for line in timings],
+                                 ["simulator-setup", "xcodebuild", "coverage-export"])
+                self.assertTrue(all(line.endswith("\t0") for line in timings))
+            failed_report = root / "failed attempt"
+            failure = subprocess.run(command, env={**env, "IOS_TEST_REPORT_DIR": str(failed_report),
+                                                   "FIXTURE_XCODEBUILD_STATUS": "65"},
+                                     capture_output=True, text=True)
+            self.assertEqual(failure.returncode, 65, failure.stderr)
+            self.assertIn("deleted fixture device", failure.stdout)
+            self.assertTrue((failed_report / "TestResults.xcresult").is_dir())
+            self.assertFalse((failed_report / "coverage.json").exists())
+            timings = (failed_report / "ios-timings.tsv").read_text().splitlines()
+            self.assertEqual([line.split("\t")[0] for line in timings], ["simulator-setup", "xcodebuild"])
+            self.assertTrue(timings[-1].endswith("\t65"))
             self.assertEqual(marker.read_text(), "old result")
             self.assertEqual(old_coverage.read_text(), "old coverage")

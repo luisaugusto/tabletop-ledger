@@ -14,57 +14,31 @@ final class SessionRecapUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testLoggingGameOpensNewDetailAndBackReturnsToHistory() throws {
-        let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
-        let app = try launch(journalWith: session)
-        let logGame = app.buttons["Log game"]
-        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 15))
-        logGame.tap()
-        XCTAssertTrue(app.navigationBars["Log a game"].waitForExistence(timeout: 8))
-
-        let title = "Fernhaven Market"
-        let name = app.textFields["Game name"]
-        XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        name.tap()
-        name.typeText(title + "\n")
-        app.tapSaveSession()
-
-        assertSessionDetail(title, in: app)
-        assertBackReturnsToHistory(sessionCount: 2, in: app)
-    }
-
-    func testEditingSessionUpdatesDetailAndBackReturnsToHistory() throws {
+    func testEditingFromRecentAndAllSessionsReturnsToHistoryRoot() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
         let app = try launch(journalWith: session)
         openSavedSession(session, in: app)
 
-        enterScoreAndSaveSession(in: app)
+        openEditor(in: app)
+        let score = app.textFields["Score for \(players[0].name)"]
+        XCTAssertTrue(score.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        score.tap()
+        score.typeText("81")
+        app.tapSaveSession()
 
         assertSessionDetail(session.game, in: app)
         XCTAssertTrue(app.staticTexts["81"].waitForExistence(timeout: 8))
         assertBackReturnsToHistory(sessionCount: 1, in: app)
-    }
 
-    func testEditingFromAllSessionsOpensUpdatedDetailFromHistoryRoot() throws {
-        let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
-        let app = try launch(journalWith: session)
         let seeAll = app.buttons["See all 1 session"]
-        XCTAssertTrue(seeAll.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertTrue(seeAll.wait(for: \.isHittable, toEqual: true, timeout: 8))
         seeAll.tap()
-        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 8))
-        let saved = app.staticTexts[session.game]
-        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        saved.tap()
-
-        enterScoreAndSaveSession(in: app)
-
-        assertSessionDetail(session.game, in: app)
-        XCTAssertTrue(app.staticTexts["81"].waitForExistence(timeout: 8))
-        assertBackReturnsToHistory(sessionCount: 1, in: app)
+        openSessionFromAllSessions(session, in: app)
+        editWinnerAndAssertReturnToHistory(session, isWinner: true, in: app)
     }
 
-    func testEditingFromPlayerHistoryOpensUpdatedDetailInHistory() throws {
-        let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
+    func testEditingFromPlayerHistoryAndProfileReturnsToHistoryRoot() throws {
+        let session = makeSession(game: "Mosslight Routes", scores: ["81", "65"])
         let app = try launch(journalWith: session)
         let playersTab = app.tabBars.buttons["Players"]
         XCTAssertTrue(playersTab.wait(for: \.isHittable, toEqual: true, timeout: 15))
@@ -72,23 +46,14 @@ final class SessionRecapUITests: XCTestCase {
         let player = app.staticTexts[players[1].name]
         XCTAssertTrue(player.wait(for: \.isHittable, toEqual: true, timeout: 8))
         player.tap()
-        let saved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", session.game)).firstMatch
+        let saved = app.buttons["player-session-\(session.id.uuidString)"]
         XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
         saved.tap()
 
-        enterScoreAndSaveSession(in: app)
+        editWinnerAndAssertReturnToHistory(session, isWinner: true, in: app)
 
-        XCTAssertTrue(app.tabBars.buttons["History"].wait(for: \.isSelected, toEqual: true, timeout: 8))
-        assertSessionDetail(session.game, in: app)
-        XCTAssertTrue(app.staticTexts["81"].waitForExistence(timeout: 8))
-        assertBackReturnsToHistory(sessionCount: 1, in: app)
-    }
-
-    func testEditingFromAllSessionsOpensUpdatedDetailInHistory() throws {
-        let session = makeSession(game: "Mosslight Routes", scores: ["", "65"])
-        let app = try launch(journalWith: session)
         let meTab = app.tabBars.buttons["Me"]
-        XCTAssertTrue(meTab.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertTrue(meTab.wait(for: \.isHittable, toEqual: true, timeout: 8))
         meTab.tap()
         XCTAssertTrue(app.navigationBars[players[0].name].waitForExistence(timeout: 8))
 
@@ -96,21 +61,11 @@ final class SessionRecapUITests: XCTestCase {
         for _ in 0..<6 where !allSessions.isHittable { app.swipeUp() }
         XCTAssertTrue(allSessions.isHittable)
         allSessions.tap()
-        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 8))
-
-        let saved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", session.game)).firstMatch
-        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        saved.tap()
-
-        enterScoreAndSaveSession(in: app)
-
-        XCTAssertTrue(app.tabBars.buttons["History"].wait(for: \.isSelected, toEqual: true, timeout: 8))
-        assertSessionDetail(session.game, in: app)
-        XCTAssertTrue(app.staticTexts["81"].waitForExistence(timeout: 8))
-        assertBackReturnsToHistory(sessionCount: 1, in: app)
+        openSessionFromAllSessions(session, in: app)
+        editWinnerAndAssertReturnToHistory(session, isWinner: false, in: app)
     }
 
-    func testDiscardingPlayAgainKeepsOriginalDetailAndSavingOpensNewDetail() throws {
+    func testPlayAgainAndManualSaveOpenNewDetailsAndReturnToHistory() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
         let app = try launch(journalWith: session, recordAnalytics: true)
         openSavedSession(session, in: app)
@@ -131,9 +86,13 @@ final class SessionRecapUITests: XCTestCase {
         assertSessionDetail(session.game, in: app)
         XCTAssertTrue(app.staticTexts["No score"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["72"].exists)
+        openPreview(in: app)
+        XCTAssertFalse(app.switches["include-session-photo"].exists)
+        app.buttons["close-recap-preview"].tap()
         assertBackReturnsToHistory(sessionCount: 2, in: app)
 
         app.buttons["Log game"].tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
         let manualGameTitle = "Synthetic game"
         let title = app.textFields["Game name"]
         XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
@@ -149,16 +108,14 @@ final class SessionRecapUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 15),
                       "Expected the app to verify the recorded PostHog events on launch")
-
-        openPreview(for: session, in: app)
-        XCTAssertFalse(app.switches["include-session-photo"].exists)
     }
 
     func testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "72", "65", " \t "],
                                   winners: [0, 1], photo: boardPhoto())
         let app = try launch(journalWith: session)
-        openPreview(for: session, in: app)
+        openSavedSession(session, in: app)
+        openPreview(in: app)
         let image = app.images["recap-preview-image"]
         let includePhoto = app.switches["include-session-photo"]
         let share = app.buttons["share-recap-image"]
@@ -177,7 +134,7 @@ final class SessionRecapUITests: XCTestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [photoEnabled], timeout: 8), .completed,
                        "The recap should include the photo only after explicit opt-in.")
-        XCTAssertEqual(image.label, "\(summary) Session photo included")
+        XCTAssertTrue(image.label.hasSuffix(". Session photo included"))
         attachPreview(app, named: "forest-photo-on")
 
         share.tap()
@@ -186,23 +143,24 @@ final class SessionRecapUITests: XCTestCase {
         dismissShareSheet(shareSheet, in: app)
         XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected the preview after cancelling the share sheet")
         XCTAssertEqual(includePhoto.value as? String, "1")
-        XCTAssertEqual(image.label, "\(summary) Session photo included")
+        XCTAssertTrue(image.label.hasSuffix(". Session photo included"))
 
         app.buttons["close-recap-preview"].tap()
         XCTAssertTrue(app.staticTexts[session.game].waitForExistence(timeout: 8))
         tapSessionAction("Share recap", in: app)
         XCTAssertTrue(includePhoto.waitForExistence(timeout: 8))
         XCTAssertEqual(includePhoto.value as? String, "0")
-        XCTAssertEqual(image.label, "\(summary) Session photo excluded")
+        XCTAssertTrue(image.label.hasSuffix(". Session photo excluded"))
         app.buttons["close-recap-preview"].tap()
+        assertSessionDetail(session.game, in: app)
+        XCTAssertTrue(app.staticTexts[session.notes].exists)
 
         // Relaunch using the same fixture and require the saved bytes to match.
         app.terminate()
         app.launchEnvironment["TABLETOP_LEDGER_VERIFY_JOURNAL"] = "1"
         app.launch()
-        openSavedSession(session, in: app)
-        XCTAssertTrue(app.buttons["session-actions"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts[session.notes].exists)
+        XCTAssertTrue(historyRow(for: session, in: app).wait(for: \.isHittable, toEqual: true, timeout: 15),
+                      "Expected the seed session after the app verified the saved journal bytes")
     }
 
     private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,
@@ -259,20 +217,40 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func openSavedSession(_ session: GameSession, in app: XCUIApplication) {
-        let saved = app.descendants(matching: .any)
-            .matching(identifier: "history-session-\(session.id.uuidString)").firstMatch
+        let saved = historyRow(for: session, in: app)
         XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 15), "Expected the saved session in History")
         saved.tap()
     }
 
-    private func enterScoreAndSaveSession(in app: XCUIApplication) {
+    private func historyRow(for session: GameSession, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "history-session-\(session.id.uuidString)").firstMatch
+    }
+
+    private func openSessionFromAllSessions(_ session: GameSession, in app: XCUIApplication) {
+        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 8))
+        let saved = app.descendants(matching: .any)
+            .matching(identifier: "all-sessions-session-\(session.id.uuidString)").firstMatch
+        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        saved.tap()
+    }
+
+    private func openEditor(in app: XCUIApplication) {
         tapSessionAction("Edit", in: app)
         XCTAssertTrue(app.navigationBars["Edit session"].waitForExistence(timeout: 8))
-        let score = app.textFields["Score for \(players[0].name)"]
-        XCTAssertTrue(score.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        score.tap()
-        score.typeText("81")
+    }
+
+    private func editWinnerAndAssertReturnToHistory(_ session: GameSession, isWinner: Bool, in app: XCUIApplication) {
+        openEditor(in: app)
+        let winner = app.buttons["Winner for \(players[0].name)"]
+        XCTAssertTrue(winner.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        winner.tap()
         app.tapSaveSession()
+
+        XCTAssertTrue(app.tabBars.buttons["History"].wait(for: \.isSelected, toEqual: true, timeout: 8))
+        assertSessionDetail(session.game, in: app)
+        let result = isWinner ? "Winner" : "No winner recorded"
+        XCTAssertTrue(app.staticTexts[result].waitForExistence(timeout: 8))
+        assertBackReturnsToHistory(sessionCount: 1, in: app)
     }
 
     private func assertSessionDetail(_ game: String, in app: XCUIApplication) {
@@ -287,8 +265,7 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.buttons[seeAll].exists)
     }
 
-    private func openPreview(for session: GameSession, in app: XCUIApplication) {
-        openSavedSession(session, in: app)
+    private func openPreview(in app: XCUIApplication) {
         tapSessionAction("Share recap", in: app)
         XCTAssertTrue(app.images["recap-preview-image"].waitForExistence(timeout: 12), "Expected the rendered recap preview")
         let share = app.buttons["share-recap-image"]

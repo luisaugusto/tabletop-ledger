@@ -49,6 +49,15 @@ enum JournalSyncDiagnostic: String {
     case unexpected = "SYNC-UNEXPECTED"
 }
 
+enum JournalSyncStep: String {
+    case verifyAccount = "verify_account"
+    case enableSync = "enable_sync"
+    case listChanges = "list_changes"
+    case readRecord = "read_record"
+    case applyChanges = "apply_changes"
+    case writeRecord = "write_record"
+}
+
 enum JournalCloudError: LocalizedError, Equatable {
     case signedOut, accountChanged, offline, unavailable, conflict, invalidRecord
     case diagnostic(JournalSyncDiagnostic)
@@ -129,6 +138,7 @@ enum JournalSyncStatus: Equatable {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var checksAccount = false
     @ObservationIgnored private var syncedRevision: Int?
+    @ObservationIgnored private var reportedFailure = false
 
     init(store: JournalStore, cloud: any JournalCloud) {
         self.store = store
@@ -167,16 +177,18 @@ enum JournalSyncStatus: Equatable {
         isConfirmingAccount = true
         defer { isConfirmingAccount = false }
         let attempt = generation
+        var step = JournalSyncStep.verifyAccount
         do {
             let account = try await verifyAccount()
             try Task.checkCancellation()
             guard generation == attempt else { throw JournalCloudError.accountChanged }
             verifiedAccount = account
             if let expectedAccount, expectedAccount != account { throw JournalCloudError.accountChanged }
+            step = .enableSync
             try store.enableSync(account: account)
             status = .syncing
         } catch {
-            if generation == attempt { report(error) }
+            if generation == attempt { report(error, step: step) }
             throw error
         }
     }
@@ -189,6 +201,7 @@ enum JournalSyncStatus: Equatable {
     }
 
     private func stopWork() {
+        reportedFailure = false
         generation += 1
         worker?.cancel()
         worker = nil
@@ -203,6 +216,7 @@ enum JournalSyncStatus: Equatable {
     }
 
     private func reconcile() async {
+        var step = JournalSyncStep.verifyAccount
         do {
             let account = try await verifyAccount()
             verifiedAccount = account
@@ -212,7 +226,7 @@ enum JournalSyncStatus: Equatable {
                 let revision = store.localRevision
                 for attempt in 0..<3 {
                     do {
-                        try await exchange(account: account)
+                        try await exchange(account: account, step: &step)
                         break
                     } catch JournalCloudError.conflict where attempt < 2 {
                         try Task.checkCancellation()
@@ -221,12 +235,14 @@ enum JournalSyncStatus: Equatable {
                 syncedRevision = revision
             } while syncedRevision != store.localRevision
             status = .upToDate
+            reportedFailure = false
         } catch {
-            if !Task.isCancelled { report(error) }
+            if !Task.isCancelled { report(error, step: step) }
         }
     }
 
-    private func exchange(account: String) async throws {
+    private func exchange(account: String, step: inout JournalSyncStep) async throws {
+        step = .listChanges
         var remote = try await cloud.versions(account: account)
         try Task.checkCancellation()
         var incoming: [JournalChange] = []
@@ -234,6 +250,7 @@ enum JournalSyncStatus: Equatable {
             if version.deleted {
                 incoming.append(JournalChange(key: key, version: version, value: nil))
             } else {
+                step = .readRecord
                 let change = try await cloud.read(key, account: account)
                 try Task.checkCancellation()
                 guard change.key == key, change.version >= version else { throw JournalCloudError.conflict }
@@ -241,20 +258,24 @@ enum JournalSyncStatus: Equatable {
                 remote[key] = change.version
             }
         }
+        step = .verifyAccount
         guard try await verifyAccount() == account else { throw JournalCloudError.accountChanged }
+        step = .applyChanges
         if !incoming.isEmpty { status = .syncing }
         try store.merge(incoming)
 
+        step = .writeRecord
         for key in store.syncKeys {
             guard let version = store.version(for: key), remote[key].map({ $0 < version }) ?? true,
                   let change = try store.change(for: key) else { continue }
             try Task.checkCancellation()
             try await cloud.write(change, replacing: remote[key], account: account)
         }
+        step = .verifyAccount
         guard try await verifyAccount() == account else { throw JournalCloudError.accountChanged }
     }
 
-    private func report(_ error: Error) {
+    private func report(_ error: Error, step: JournalSyncStep) {
         verifiedAccount = nil
         let cloudError = error as? JournalCloudError
         switch cloudError {
@@ -264,6 +285,10 @@ enum JournalSyncStatus: Equatable {
         case .unavailable: lastDiagnostic = .unavailable
         case .signedOut, .accountChanged, .offline: lastDiagnostic = nil
         case nil: lastDiagnostic = .unexpected
+        }
+        if !reportedFailure, let code = lastDiagnostic {
+            // A retry is part of the same episode until sync recovers or is reset.
+            reportedFailure = store.analytics.consent?.captureSyncFailure(code, step: step) ?? false
         }
         switch cloudError {
         case .signedOut: status = .signedOut

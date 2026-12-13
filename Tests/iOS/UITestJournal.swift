@@ -93,6 +93,7 @@ enum UITestJournal {
     private final class ConsentTestSink: AnalyticsSink {
         func capture(_ event: ProductEvent) {}
         func captureWriteFailure(_ operation: JournalWriteOperation) {}
+        func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {}
         func stopAndDiscard() {}
     }
 

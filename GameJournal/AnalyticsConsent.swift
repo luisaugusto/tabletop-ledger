@@ -10,6 +10,7 @@ enum JournalWriteOperation: Equatable {
 protocol AnalyticsSink: AnyObject {
     func capture(_ event: ProductEvent)
     func captureWriteFailure(_ operation: JournalWriteOperation)
+    func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep)
     func stopAndDiscard()
 }
 
@@ -66,6 +67,13 @@ final class AnalyticsConsent {
     func captureWriteFailure(_ operation: JournalWriteOperation) {
         guard isSharing else { return }
         sink?.captureWriteFailure(operation)
+    }
+
+    @discardableResult
+    func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) -> Bool {
+        guard isSharing, let sink else { return false }
+        sink.captureSyncFailure(code, step: step)
+        return true
     }
 
     private func save(_ choice: Choice) {

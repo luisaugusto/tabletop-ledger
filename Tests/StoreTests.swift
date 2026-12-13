@@ -129,7 +129,7 @@ struct StoreTests {
         let expectedWithBreakdown = expectedCreations + [.sessionCreated(source: .manual, scoreMode: .breakdown)]
         try check(events == expectedWithBreakdown, "A new manual save captures Score breakdown when selected")
 
-        try testAnalyticsConsent(in: root)
+        try await testAnalyticsConsent(in: root)
         try testScoringPersistence(at: root.appendingPathComponent("scoring.json"))
 
         analyticsEnabled = false
@@ -210,18 +210,23 @@ struct StoreTests {
         private(set) var events: [ProductEvent] = []
         private(set) var writeFailures: [JournalWriteOperation] = []
         private(set) var stops = 0
+        private(set) var syncFailures: [String] = []
 
         func capture(_ event: ProductEvent) { events.append(event) }
         func captureWriteFailure(_ operation: JournalWriteOperation) { writeFailures.append(operation) }
+        func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {
+            syncFailures.append(code.rawValue + ":" + step.rawValue)
+        }
         func stopAndDiscard() {
             stops += 1
             events.removeAll()
             writeFailures.removeAll()
+            syncFailures.removeAll()
         }
     }
 
     @MainActor
-    private static func testAnalyticsConsent(in root: URL) throws {
+    private static func testAnalyticsConsent(in root: URL) async throws {
         var sinks: [BufferedAnalyticsSink] = []
         func makeSink() -> any AnalyticsSink {
             let sink = BufferedAnalyticsSink()
@@ -255,6 +260,7 @@ struct StoreTests {
         try store.save(session, players: [])
         try expectFailure { try unwritable.save(session, players: []) }
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
+        try check(!consent.captureSyncFailure(.creatorMissing, step: .listChanges), "Sync failures are dropped before consent")
         try check(sinks.isEmpty, "Successful and failed journal actions never initialize analytics while opted out")
 
         consent.setSharing(true)
@@ -269,14 +275,32 @@ struct StoreTests {
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
         try check(sink.events == [.playAgainUsed, .sessionCreated(source: .playAgain, scoreMode: .single)],
                   "The sink gets one event per action and one creation per successful insert")
+        try check(consent.captureSyncFailure(.creatorMissing, step: .listChanges), "Consent enables handled sync errors")
+        try check(sink.syncFailures == ["CK-CREATOR-MISSING:list_changes"], "Sync error uses only allowlisted diagnostic and step")
         try check(sink.writeFailures == [.saveSession, .renameProfile],
                   "Handled write failures contain only the allowlisted operation")
+
+        let cloud = SyntheticJournalCloud()
+        let sync = JournalSync(store: store, cloud: cloud)
+        try await sync.turnOn(expectedAccount: nil)
+        cloud.accountError = .diagnostic(.creatorMismatch)
+        await sync.refresh()
+        await sync.refresh()
+        try check(sink.syncFailures.count == 2 && sink.syncFailures.last == "CK-CREATOR-MISMATCH:verify_account",
+                  "Repeated sync errors are reported once per failure episode")
+        cloud.accountError = nil
+        await sync.refresh()
+        try check(sync.status == .upToDate, "Synthetic sync recovers")
+        cloud.accountError = .diagnostic(.creatorMismatch)
+        await sync.refresh()
+        try check(sink.syncFailures.count == 3, "A failure after recovery is a new episode")
 
         consent.setSharing(false)
         consent.setSharing(false)
         analytics.capture(.playAgainUsed)
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
-        try check(sink.stops == 1 && sink.events.isEmpty && sink.writeFailures.isEmpty,
+        try check(!consent.captureSyncFailure(.creatorMismatch, step: .listChanges), "Withdrawal blocks sync errors")
+        try check(sink.stops == 1 && sink.events.isEmpty && sink.writeFailures.isEmpty && sink.syncFailures.isEmpty,
                   "Withdrawal discards buffered captures and stops both product and diagnostic capture")
 
         let relaunch = AnalyticsConsent(defaults: legacyDefaults, makeSink: makeSink)

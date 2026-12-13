@@ -97,7 +97,7 @@ private struct AnalyticsPreference: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Share usage analytics", isOn: $sharesAnalytics)
                 .tint(Theme.forest)
-            Text("Optional. Shares new session saves, Play Again use, and completed recap shares with PostHog. New session events include how the session started and which scoring format it used. Scores and other journal details stay in your journal. You can turn this off anytime.")
+            Text("Optional. Uses PostHog to count new session saves, confirmed discards of new session drafts, Play Again opens, and recap shares that iOS reports as complete. Saves and discards include how the draft started. Saves also include the scoring format. Scores and other journal details stay in your journal. You can turn this off anytime.")
                 .font(.footnote)
                 .foregroundStyle(profileSecondary)
         }

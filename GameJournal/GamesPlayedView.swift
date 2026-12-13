@@ -54,7 +54,7 @@ struct GamesPlayedView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.cream)
         .navigationTitle("Games Played")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .historyStatsSubtitle(for: window)
     }
 
@@ -130,7 +130,7 @@ struct GameHistoryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.cream)
         .navigationTitle(game?.title ?? "Session History")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .historyStatsSubtitle(for: window)
     }
 

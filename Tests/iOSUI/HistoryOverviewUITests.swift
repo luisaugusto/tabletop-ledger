@@ -53,8 +53,9 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertLessThan(companions.frame.minX, rate.frame.minX)
         XCTAssertFalse(app.buttons["Win rate"].exists)
 
-        verifyScopedGames(in: app, boundaryNote: boundaryNote)
-        verifyScopedPlayers(in: app, companion: guests[2], olderGuest: olderGuest, boundarySession: sessions[7])
+        let boundarySession = sessions[7]
+        verifyScopedGames(in: app, boundarySession: boundarySession)
+        verifyScopedPlayers(in: app, companion: guests[2], olderGuest: olderGuest, boundarySession: boundarySession)
 
         let playersTab = app.tabBars.buttons["Players"]
         playersTab.tap()
@@ -72,9 +73,10 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertTrue(recent.element(boundBy: 1).label.hasSuffix("2 players"))
         recent.element(boundBy: 0).tap()
 
-        let detail = app.navigationBars["Session"]
+        let detail = app.navigationBars[titles[0]]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts[titles[0]].exists)
+        XCTAssertTrue(detail.staticTexts[titles[0]].exists)
+        XCTAssertFalse(app.scrollViews.staticTexts[titles[0]].exists)
         detail.buttons["Back"].tap()
 
         let seeAll = app.buttons["See all 12 sessions"]
@@ -125,7 +127,7 @@ final class HistoryOverviewUITests: XCTestCase {
             .matching(identifier: "all-sessions-session-\(session.id.uuidString)").firstMatch
         XCTAssertTrue(sessionRow.wait(for: \.isHittable, toEqual: true, timeout: 8))
         sessionRow.tap()
-        let detail = app.navigationBars["Session"]
+        let detail = app.navigationBars[session.game]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
 
         historyTab.tap()
@@ -175,7 +177,7 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Your gaming circle"].exists)
     }
 
-    private func verifyScopedGames(in app: XCUIApplication, boundaryNote: String) {
+    private func verifyScopedGames(in app: XCUIApplication, boundarySession: GameSession) {
         let tile = app.buttons["Games played"]
         tile.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.2)).tap()
         let games = app.navigationBars["Games Played"]
@@ -194,10 +196,11 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertEqual(rows.allElementsBoundByIndex.compactMap { $0.value as? String },
                        ["1 player, Win", "2 players, No winner recorded"])
         rows.element(boundBy: 1).tap()
-        let detail = app.navigationBars["Session"]
-        XCTAssertTrue(detail.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts[boundaryNote].exists)
+        let detail = app.navigationBars[boundarySession.game]
+        XCTAssertTrue(detail.buttons["session-actions"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts[boundarySession.notes].exists)
         detail.buttons.firstMatch.tap()
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 8))
         history.buttons.firstMatch.tap()
         games.buttons.firstMatch.tap()
         XCTAssertTrue(tile.wait(for: \.isHittable, toEqual: true, timeout: 8))
@@ -232,7 +235,7 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertTrue(boundary.isHittable)
         XCTAssertEqual(sessions.count, 2)
         boundary.tap()
-        let detail = app.navigationBars["Session"]
+        let detail = app.navigationBars[boundarySession.game]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts[boundarySession.notes].exists)
         detail.buttons.firstMatch.tap()

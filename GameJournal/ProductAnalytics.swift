@@ -6,7 +6,7 @@ enum SessionCreationSource: String, Encodable {
 }
 
 enum ProductEvent: Equatable {
-    case sessionCreated(source: SessionCreationSource)
+    case sessionCreated(source: SessionCreationSource, scoreMode: ScoreFormat)
     case playAgainUsed
 }
 
@@ -73,12 +73,14 @@ private struct PostHogEvent: Encodable {
         let processPersonProfile = false
         let geoIPDisabled = true
         let source: SessionCreationSource?
+        let scoreMode: ScoreFormat?
 
         enum CodingKeys: String, CodingKey {
             case distinctID = "distinct_id"
             case processPersonProfile = "$process_person_profile"
             case geoIPDisabled = "$geoip_disable"
             case source
+            case scoreMode = "score_mode"
         }
     }
 
@@ -95,12 +97,12 @@ private struct PostHogEvent: Encodable {
     init(projectToken: String, event: ProductEvent) {
         apiKey = projectToken
         switch event {
-        case .sessionCreated(let source):
+        case .sessionCreated(let source, let scoreMode):
             self.event = "session_created"
-            properties = Properties(source: source)
+            properties = Properties(source: source, scoreMode: scoreMode)
         case .playAgainUsed:
             self.event = "play_again_used"
-            properties = Properties(source: nil)
+            properties = Properties(source: nil, scoreMode: nil)
         }
     }
 }

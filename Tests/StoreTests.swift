@@ -28,7 +28,9 @@ struct StoreTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         var events: [ProductEvent] = []
-        let analytics = ProductAnalytics { events.append($0) }
+        var analyticsEnabled = true
+        let analytics = ProductAnalytics { events.append($0) }.gated { analyticsEnabled }
+        let manualCreation = ProductEvent.sessionCreated(source: .manual, scoreMode: .single)
         let url = root.appendingPathComponent("synthetic.json")
         let store = JournalStore(url: url, analytics: analytics)
         try check(store.error == nil && store.data.sessions.isEmpty, "New journal starts empty")
@@ -39,27 +41,33 @@ struct StoreTests {
 
         let me = store.me
         let friend = Player(name: "Synthetic Alex")
+        let retainedCategory = ScoreCategory(name: "Synthetic retained category")
         var session = GameSession(
             game: "Synthetic game", date: Date(timeIntervalSince1970: 1_700_000_000),
             entries: [Entry(playerID: me.id, score: "42", isWinner: true),
-                      Entry(playerID: friend.id, score: "37")],
-            rating: 4, notes: "Synthetic notes", photo: Data([0x01, 0x02, 0x03])
+                      Entry(playerID: friend.id, score: "37", subtotals: [retainedCategory.id: "10"])],
+            rating: 4, notes: "Synthetic notes", photo: Data([0x01, 0x02, 0x03]),
+            scoreCategories: [retainedCategory]
         )
         try store.save(session, players: [me, friend, friend])
         try check(store.data.players == [me, friend], "Save deduplicates players by identity")
         try check(store.name(friend.id) == friend.name, "Saved player lookup")
         try check(store.data.sessions == [session], "Save appends a new session")
-        try check(events == [.sessionCreated(source: .manual)], "A new save captures one manual creation")
+        try check(events == [manualCreation], "A manual save captures Single score even with retained breakdown data")
         let reopened = JournalStore(url: url)
         try check(reopened.error == nil, "Saved journal can be reopened")
         try check(reopened.data.players == store.data.players, "Players survive reopening")
         try check(reopened.data.sessions == [session], "All session fields and photo survive reopening")
 
         session.game = "Synthetic edited game"
+        session.entries[0].score = "81"
         session.entries[1].isWinner = true
         session.photo = nil
+        session.scoreFormat = .breakdown
         try store.save(session, players: [friend])
-        try check(events == [.sessionCreated(source: .manual)], "An edit does not capture a creation")
+        try check(JournalStore(url: url).data.sessions == [session],
+                  "An edit persists the new score and other changed fields on the original record")
+        try check(events == [manualCreation], "Editing the scoring format does not capture a creation")
         let second = session.playAgainDraft()
         try store.save(second, players: [], creationSource: .playAgain)
         try check(store.data.sessions == [session, second], "Edit replaces by identity and preserves order")
@@ -101,10 +109,37 @@ struct StoreTests {
         try check(unwritable.data.players == originalPlayers && unwritable.data.sessions.isEmpty,
                   "Disk write failures do not commit in-memory changes")
         try check(!FileManager.default.fileExists(atPath: missingParentURL.path), "Failed write creates no journal")
-        try check(events == [.sessionCreated(source: .manual), .sessionCreated(source: .playAgain)],
-                  "Only successful creations capture events, with their original source")
+        let expectedCreations: [ProductEvent] = [manualCreation, .sessionCreated(source: .playAgain, scoreMode: .single)]
+        try check(events == expectedCreations,
+                  "Only successful creations capture events, with their original source and Single score")
+
+        let scoringURL = root.appendingPathComponent("scoring-analytics.json")
+        let category = ScoreCategory(name: "Buildings")
+        let scoring = JournalStore(url: scoringURL, analytics: analytics)
+        let scored = GameSession(
+            game: "Synthetic score formats",
+            entries: [Entry(playerID: me.id, score: "19", isWinner: true, subtotals: [category.id: "-4"]),
+                      Entry(playerID: friend.id, score: "34", subtotals: [category.id: "0"])],
+            scoreFormat: .breakdown,
+            scoreCategories: [category]
+        )
+        try scoring.save(scored, players: [me, friend])
+        let breakdown = JournalStore(url: scoringURL)
+        try check(breakdown.data.sessions == [scored], "Breakdown format and both sets of scores survive reopening")
+        let expectedWithBreakdown = expectedCreations + [.sessionCreated(source: .manual, scoreMode: .breakdown)]
+        try check(events == expectedWithBreakdown, "A new manual save captures Score breakdown when selected")
 
         try testScoringPersistence(at: root.appendingPathComponent("scoring.json"))
+
+        analyticsEnabled = false
+        let optedOutSessions = [GameSession(game: "Synthetic private single", scoreFormat: .single),
+                               GameSession(game: "Synthetic private breakdown", scoreFormat: .breakdown)]
+        for newSession in optedOutSessions {
+            try store.save(newSession, players: [])
+        }
+        try check(JournalStore(url: url).data.sessions == [session, second] + optedOutSessions,
+                  "Both scoring formats persist when analytics is off")
+        try check(events == expectedWithBreakdown, "Opted-out saves emit no analytics in either scoring format")
 
         let replayURL = root.appendingPathComponent("replay.json")
         let replayStore = JournalStore(url: replayURL)
@@ -147,7 +182,7 @@ struct StoreTests {
         print("PASS: Play Again saves separately; profile counts track all records")
 
         print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, rename, reopen, corrupt-file protection, failed-write rollback")
-        print("PASS: analytics captures successful new saves with their source, excluding edits and failed saves")
+        print("PASS: analytics captures source and scoring format for opted-in new saves, excluding edits and failed saves")
         let cases: [(String, (URL) async throws -> Void)] = [
             ("migration and idempotent retry", SyncStorageScenarios.migrationAndRetry),
             ("deterministic conflicts and deletions", SyncStorageScenarios.conflictsAndDeletions),

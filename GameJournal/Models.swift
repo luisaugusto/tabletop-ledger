@@ -145,20 +145,52 @@ enum SessionOutcome: CaseIterable {
     case wins, losses
 }
 
+enum SessionDatePreset: CaseIterable {
+    case lastWeek, lastMonth, lastYear
+
+    func dates(through date: Date, calendar: Calendar) -> ClosedRange<Date> {
+        let today = calendar.startOfDay(for: date)
+        let period: Calendar.Component = switch self {
+        case .lastWeek: .weekOfYear
+        case .lastMonth: .month
+        case .lastYear: .year
+        }
+        // Start the day after the cutoff so Last Week includes seven local dates.
+        guard let cutoff = calendar.date(byAdding: period, value: -1, to: today),
+              let start = calendar.date(byAdding: .day, value: 1, to: cutoff) else {
+            return today...today
+        }
+        return calendar.startOfDay(for: start)...today
+    }
+}
+
+enum SessionDateFilter {
+    case range(ClosedRange<Date>)
+    case preset(SessionDatePreset)
+
+    func dates(through date: Date, calendar: Calendar) -> ClosedRange<Date> {
+        switch self {
+        case .range(let dates): dates
+        case .preset(let preset): preset.dates(through: date, calendar: calendar)
+        }
+    }
+}
+
 struct SessionFilters {
     var gameTitle: String?
     var outcome: SessionOutcome?
     var playerID: UUID?
-    var playDates: ClosedRange<Date>?
+    var playDate: SessionDateFilter?
 
     var count: Int {
-        [gameTitle != nil, outcome != nil, playerID != nil, playDates != nil].filter { $0 }.count
+        [gameTitle != nil, outcome != nil, playerID != nil, playDate != nil].filter { $0 }.count
     }
 
     var isEmpty: Bool { count == 0 }
 
-    func sessions(in journal: JournalData, calendar: Calendar) -> [GameSession] {
+    func sessions(in journal: JournalData, calendar: Calendar, now: Date = .now) -> [GameSession] {
         let myID = journal.players.first(where: \.isMe)?.id
+        let playDates = playDate?.dates(through: now, calendar: calendar)
         return journal.sessionsNewestFirst(matching: gameTitle.map(SessionFilter.gameTitle)).filter { session in
             if let playerID, !session.entries.contains(where: { $0.playerID == playerID }) { return false }
             if let playDates {

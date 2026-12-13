@@ -597,7 +597,6 @@ struct SessionDetail: View {
                             PhotoTile(data: photo).frame(height: 230).clipShape(RoundedRectangle(cornerRadius: 22))
                         }
                         VStack(alignment: .leading, spacing: 9) {
-                            Text(session.game).font(.system(.largeTitle, design: .serif).bold()).foregroundStyle(Theme.forest)
                             Label(session.date.formatted(date: .long, time: .omitted), systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
                             Label("\(session.entries.count) players", systemImage: "person.2").font(.subheadline).foregroundStyle(.secondary)
                         }
@@ -668,7 +667,10 @@ struct SessionDetail: View {
             } else {
                 ContentUnavailableView("Session unavailable", systemImage: "calendar.badge.exclamationmark")
             }
-        }.background(Theme.cream).navigationTitle("Session").navigationBarTitleDisplayMode(.inline)
+        }
+            .background(Theme.cream)
+            .navigationTitle(session?.game ?? String(localized: "Session"))
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
             .alert("Delete this session?", isPresented: $confirmingDeletion) {
                 Button("Cancel", role: .cancel) {}
@@ -755,6 +757,7 @@ private struct PlayersList: View {
             }
         }
         .navigationTitle("Players")
+        .navigationBarTitleDisplayMode(.inline)
         .historyStatsSubtitle(for: window)
     }
 }
@@ -796,6 +799,7 @@ struct PlayerDetail: View {
         }
         .background(Theme.cream)
         .navigationTitle(player.name)
+        .navigationBarTitleDisplayMode(.inline)
         .historyStatsSubtitle(for: window)
         .toolbar {
             if !player.isMe {

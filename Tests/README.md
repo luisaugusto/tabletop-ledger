@@ -145,6 +145,25 @@ Comparable job records and the GH-94 full check result are pending.
 | Full job elapsed | | Pending | Pending |
 | Combined app line coverage | | Pending | Pending |
 
+## Recap and session navigation (GH-95)
+
+`SessionRecapUITests` uses four seeded journals and six app launches, including
+two verification relaunches. It previously used seven journals and nine
+launches.
+
+| Previous checks | Current coverage |
+| --- | --- |
+| Manual entry appeared in both the log-game and Play Again tests. | `testPlayAgainAndManualSaveOpenNewDetailsAndReturnToHistory` taps through manual creation once. It checks the new detail and Back to History for both save flows, discards a replay and checks the original score, and verifies both creation sources and Play Again events on relaunch. |
+| Each edit route entered the same score and checked it in the saved detail. | `testEditingFromRecentAndAllSessionsReturnsToHistoryRoot` still enters a score in Recent sessions and verifies it in the detail. History All Sessions, Players history, and Me → All Sessions use a real winner edit and check the changed result, the History tab, and Back to the History root. `StoreTests.swift` reopens the journal immediately after an edit and checks the updated score and the rest of the original record. |
+| All recap photo states repeated the full accessibility summary. | `Tests/main.swift` checks the complete co-winner and blank-score summary with and without photo inclusion. The share UI test still checks the complete initial label, the photo label and switch as they change, and the two rendered preview states. `ApplicationTests.testRecapExportsThePreviewAsPNG` covers the actual photo rendering and export. |
+| The Play Again test reopened a seeded no-photo session after analytics verification. | The Play Again flow now opens the saved replay's preview directly and checks that the photo switch is absent. |
+| The share test reentered the session after verifying journal bytes. | The share test still presents and dismisses the native share sheet, checks that selection survives dismissal and resets on reopening, and checks the original detail and notes when the preview closes. It then relaunches for the same byte-for-byte journal comparison and checks that the seed row loads. |
+
+The issue reports **4m 07s** for the reference recap suite. Use the GH-93
+protocol above to measure the recap suite, UI bundle, and completed job elapsed
+for the baseline and candidate, together with combined application line
+coverage. A filtered local XCTest run has its own suite and command elapsed.
+
 ## What is measured
 
 The shared scheme instruments the **GameJournal application target**. The iOS

@@ -49,7 +49,9 @@ import Observation
         }
         try persist(next)
         localRevision += 1
-        if existingSession == nil { analytics.capture(.sessionCreated(source: creationSource)) }
+        if existingSession == nil {
+            analytics.capture(.sessionCreated(source: creationSource, scoreMode: session.scoreFormat))
+        }
     }
 
     func renameMe(_ name: String) throws {

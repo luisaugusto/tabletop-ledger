@@ -43,6 +43,7 @@ struct ProfileView: View {
             }
             .background(Theme.cream)
             .navigationTitle(me.name)
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: SessionRoute.self) { $0.destination }
             .toolbarBackground(Theme.cream, for: .navigationBar)
             .toolbar {
@@ -99,7 +100,7 @@ private struct AnalyticsPreference: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Share usage analytics", isOn: $sharesAnalytics)
                 .tint(Theme.forest)
-            Text("Optional. Sends counts for new sessions and Play Again use to PostHog. No journal content is sent. You can turn this off anytime.")
+            Text("Optional. Shares new session saves and Play Again use with PostHog, including how each new session started and which scoring format it used. Scores and other journal details stay in your journal. You can turn this off anytime.")
                 .font(.footnote)
                 .foregroundStyle(profileSecondary)
         }

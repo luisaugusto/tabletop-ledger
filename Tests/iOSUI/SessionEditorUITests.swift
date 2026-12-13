@@ -36,8 +36,9 @@ final class SessionEditorUITests: XCTestCase {
                 score.typeText("18\n")
             }
             app.tapSaveSession()
-            XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8))
-            XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 8))
+            let detail = app.navigationBars[name]
+            XCTAssertTrue(detail.waitForExistence(timeout: 8))
+            XCTAssertTrue(detail.staticTexts[name].waitForExistence(timeout: 8))
             if index == 0 {
                 XCTAssertTrue(app.staticTexts["18"].exists)
             }

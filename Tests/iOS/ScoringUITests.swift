@@ -29,7 +29,7 @@ final class ScoringUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
 
-        openSession(session.id, in: app)
+        openSession(session, in: app)
         XCTAssertTrue(app.staticTexts["17"].exists)
         XCTAssertTrue(app.staticTexts["No score"].exists)
         openEditor(in: app)
@@ -55,7 +55,7 @@ final class ScoringUITests: XCTestCase {
         app.terminate()
         app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_JOURNAL_JSON")
         app.launch()
-        openSession(session.id, in: app)
+        openSession(session, in: app)
         assertBreakdownSummary(in: app)
         openEditor(in: app)
         XCTAssertTrue(app.buttons["Score breakdown"].isSelected)
@@ -160,11 +160,11 @@ final class ScoringUITests: XCTestCase {
         assertBlank(app.textFields["Score for Ellis Reed"])
     }
 
-    private func openSession(_ id: UUID, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let row = app.descendants(matching: .any).matching(identifier: "history-session-\(id.uuidString)").firstMatch
+    private func openSession(_ session: GameSession, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let row = app.descendants(matching: .any).matching(identifier: "history-session-\(session.id.uuidString)").firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15), file: file, line: line)
         tap(row, in: app, file: file, line: line)
-        XCTAssertTrue(app.navigationBars["Session"].waitForExistence(timeout: 8), file: file, line: line)
+        XCTAssertTrue(app.navigationBars[session.game].waitForExistence(timeout: 8), file: file, line: line)
     }
 
     private func openEditor(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {

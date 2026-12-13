@@ -67,10 +67,11 @@ private extension EnvironmentValues {
             }
 
             #if DEBUG && targetEnvironment(simulator)
+            let journalWithTestContacts = journal.environment(\.playerContacts, UITestJournal.playerContacts)
             if ProcessInfo.processInfo.arguments.contains("--test-accessibility-text-size") {
-                journal.dynamicTypeSize(.accessibility5)
+                journalWithTestContacts.dynamicTypeSize(.accessibility5)
             } else {
-                journal
+                journalWithTestContacts
             }
             #else
             journal

@@ -6,5 +6,7 @@
 	<false/>
 	<key>JournalCloudContainer</key>
 	<string>$(ICLOUD_CONTAINER_IDENTIFIER)</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Search contact names when adding players. Your journal keeps only the names of contacts you select and save as players.</string>
 </dict>
 </plist>

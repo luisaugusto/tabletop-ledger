@@ -4,6 +4,7 @@
     "GameJournal/JournalSync.swift",
     "GameJournal/Store.swift",
     "GameJournal/ProductAnalytics.swift",
+    "GameJournal/PlayerSearch.swift",
     "Tests/main.swift"
   ],
   "store-tests": [

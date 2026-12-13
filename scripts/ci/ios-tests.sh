@@ -67,6 +67,13 @@ print(max(runtimes, key=lambda r: tuple(map(int, r['version'].split('.'))))['ide
 PY
 )
 printf '%s\n' "$runtime" > "$report_dir/runtime.txt" || true
+# XCTest runs on one Simulator in the runner's native architecture. Keep the
+# app and Swift packages on the same slice; the separate preview build is universal.
+simulator_arch=$(uname -m)
+case "$simulator_arch" in
+  arm64|x86_64) ;;
+  *) printf 'Unsupported Simulator host architecture: %s\n' "$simulator_arch" >&2; exit 2 ;;
+esac
 device=$(xcrun simctl create "Ledger CI $(uuidgen)" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro "$runtime")
 next_phase xcodebuild
 xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
@@ -75,6 +82,7 @@ xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
   -clonedSourcePackagesDirPath build/ci/SourcePackages \
   -disableAutomaticPackageResolution -parallel-testing-enabled NO \
   -enableCodeCoverage YES -resultBundlePath "$report_dir/TestResults.xcresult" \
+  ARCHS="$simulator_arch" ONLY_ACTIVE_ARCH=YES \
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test
 next_phase coverage-export
 xcrun xccov view --report --json "$report_dir/TestResults.xcresult" > "$report_dir/coverage.json"

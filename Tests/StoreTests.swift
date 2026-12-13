@@ -129,6 +129,7 @@ struct StoreTests {
         let expectedWithBreakdown = expectedCreations + [.sessionCreated(source: .manual, scoreMode: .breakdown)]
         try check(events == expectedWithBreakdown, "A new manual save captures Score breakdown when selected")
 
+        try testAnalyticsConsent(in: root)
         try testScoringPersistence(at: root.appendingPathComponent("scoring.json"))
 
         analyticsEnabled = false
@@ -194,6 +195,99 @@ struct StoreTests {
             try await test(directory)
             print("PASS: sync \(name)")
         }
+    }
+
+    private final class ConsentDefaults: UserDefaults {
+        private var values: [String: Any] = [:]
+
+        override func string(forKey defaultName: String) -> String? { values[defaultName] as? String }
+        override func bool(forKey defaultName: String) -> Bool { values[defaultName] as? Bool ?? false }
+        override func set(_ value: Bool, forKey defaultName: String) { values[defaultName] = value }
+        override func set(_ value: Any?, forKey defaultName: String) { values[defaultName] = value }
+    }
+
+    private final class BufferedAnalyticsSink: AnalyticsSink {
+        private(set) var events: [ProductEvent] = []
+        private(set) var writeFailures: [JournalWriteOperation] = []
+        private(set) var stops = 0
+
+        func capture(_ event: ProductEvent) { events.append(event) }
+        func captureWriteFailure(_ operation: JournalWriteOperation) { writeFailures.append(operation) }
+        func stopAndDiscard() {
+            stops += 1
+            events.removeAll()
+            writeFailures.removeAll()
+        }
+    }
+
+    @MainActor
+    private static func testAnalyticsConsent(in root: URL) throws {
+        var sinks: [BufferedAnalyticsSink] = []
+        func makeSink() -> any AnalyticsSink {
+            let sink = BufferedAnalyticsSink()
+            sinks.append(sink)
+            return sink
+        }
+
+        let freshDefaults = ConsentDefaults()
+        let fresh = AnalyticsConsent(defaults: freshDefaults, makeSink: makeSink)
+        try check(fresh.choice == .unprompted && !fresh.isSharing, "New installs start off and can show the prompt")
+        try check(fresh.recordPromptShown(), "A first presentation records the prompt")
+        let quitWithoutChoice = AnalyticsConsent(defaults: freshDefaults, makeSink: makeSink)
+        try check(quitWithoutChoice.choice == .shown && !quitWithoutChoice.isSharing,
+                  "Leaving or quitting at the prompt keeps sharing off and remembers the presentation")
+        try check(!quitWithoutChoice.recordPromptShown(), "The prompt can be shown only once")
+
+        let legacyDefaults = ConsentDefaults()
+        legacyDefaults.set(true, forKey: ProductAnalytics.preferenceKey)
+        let upgrade = AnalyticsConsent(defaults: legacyDefaults, makeSink: makeSink)
+        try check(upgrade.choice == .unprompted && !upgrade.isSharing, "Legacy opt-in cannot grant expanded consent")
+        try check(upgrade.recordPromptShown(), "Legacy opt-in still gets the prompt")
+        upgrade.setSharing(false)
+        let consent = AnalyticsConsent(defaults: legacyDefaults, makeSink: makeSink)
+        try check(consent.choice == .declined && !consent.recordPromptShown(), "A decline survives relaunch")
+
+        let analytics = ProductAnalytics(consent: consent)
+        let store = JournalStore(url: root.appendingPathComponent("consent.json"), analytics: analytics)
+        let unwritable = JournalStore(url: root.appendingPathComponent("missing/diagnostics.json"), analytics: analytics)
+        let session = GameSession(game: "Synthetic private title", notes: "Synthetic private notes")
+        analytics.capture(.playAgainUsed)
+        try store.save(session, players: [])
+        try expectFailure { try unwritable.save(session, players: []) }
+        try expectFailure { try unwritable.renameMe("Synthetic private name") }
+        try check(sinks.isEmpty, "Successful and failed journal actions never initialize analytics while opted out")
+
+        consent.setSharing(true)
+        consent.setSharing(true)
+        try check(consent.isSharing && sinks.count == 1, "Affirmative consent starts one sink")
+        let sink = sinks[0]
+        analytics.capture(.playAgainUsed)
+        let replay = session.playAgainDraft()
+        try store.save(replay, players: [], creationSource: .playAgain)
+        try store.save(replay, players: [], creationSource: .playAgain)
+        try expectFailure { try unwritable.save(session, players: []) }
+        try expectFailure { try unwritable.renameMe("Synthetic private name") }
+        try check(sink.events == [.playAgainUsed, .sessionCreated(source: .playAgain, scoreMode: .single)],
+                  "The sink gets one event per action and one creation per successful insert")
+        try check(sink.writeFailures == [.saveSession, .renameProfile],
+                  "Handled write failures contain only the allowlisted operation")
+
+        consent.setSharing(false)
+        consent.setSharing(false)
+        analytics.capture(.playAgainUsed)
+        try expectFailure { try unwritable.renameMe("Synthetic private name") }
+        try check(sink.stops == 1 && sink.events.isEmpty && sink.writeFailures.isEmpty,
+                  "Withdrawal discards buffered captures and stops both product and diagnostic capture")
+
+        let relaunch = AnalyticsConsent(defaults: legacyDefaults, makeSink: makeSink)
+        try check(!relaunch.isSharing && sinks.count == 1, "Withdrawal prevents startup on relaunch")
+        relaunch.setSharing(true)
+        try check(sinks.count == 2 && sinks[1].events.isEmpty && sinks[1].writeFailures.isEmpty,
+                  "Re-enabling starts a fresh sink without withdrawn captures")
+        let returnWhileSharing = AnalyticsConsent(defaults: legacyDefaults, makeSink: makeSink)
+        try check(returnWhileSharing.isSharing && sinks.count == 3 && !returnWhileSharing.recordPromptShown(),
+                  "Returning with expanded consent starts the sink without a prompt")
+        print("PASS: expanded consent, legacy migration, one-time presentation, mock withdrawal and sanitized write failures")
     }
 
     @MainActor

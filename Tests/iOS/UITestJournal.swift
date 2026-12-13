@@ -90,6 +90,12 @@ enum UITestJournal {
         }
     }
 
+    private final class ConsentTestSink: AnalyticsSink {
+        func capture(_ event: ProductEvent) {}
+        func captureWriteFailure(_ operation: JournalWriteOperation) {}
+        func stopAndDiscard() {}
+    }
+
     private struct CapturedEvent: Codable {
         struct Properties: Codable {
             let source: String?
@@ -100,6 +106,14 @@ enum UITestJournal {
 
     private static func analytics(for id: UUID, environment: [String: String]) throws -> ProductAnalytics {
         switch environment["TABLETOP_LEDGER_TEST_ANALYTICS"] {
+        case "consent":
+            guard let defaults = UserDefaults(suiteName: "ledger-ui-test-consent-\(id.uuidString)") else {
+                preconditionFailure("Could not open synthetic consent preferences")
+            }
+            if environment["TABLETOP_LEDGER_TEST_LEGACY_OPT_IN"] == "1" {
+                defaults.set(true, forKey: ProductAnalytics.preferenceKey)
+            }
+            return ProductAnalytics(consent: AnalyticsConsent(defaults: defaults) { ConsentTestSink() })
         case "record":
             let url = URL.temporaryDirectory.appending(path: "ui-test-analytics-\(id.uuidString).json")
             if let expected = environment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] {
@@ -112,19 +126,15 @@ enum UITestJournal {
 
             var captured: [CapturedEvent] = []
             try JSONEncoder().encode(captured).write(to: url, options: .atomic)
-            return .postHog(projectToken: "phc_synthetic_test") { request in
-                guard let body = request.httpBody else { preconditionFailure("Missing test analytics request body") }
+            return ProductAnalytics { event in
+                let value = event.sdkCapture
+                captured.append(CapturedEvent(event: value.name, properties: .init(source: value.properties["source"] as? String)))
                 do {
-                    captured.append(try JSONDecoder().decode(CapturedEvent.self, from: body))
                     try JSONEncoder().encode(captured).write(to: url, options: .atomic)
                 } catch {
                     preconditionFailure("Could not record the synthetic analytics event")
                 }
             }
-        case "posthog":
-            guard let token = environment["TABLETOP_LEDGER_POSTHOG_TEST_PROJECT_TOKEN"],
-                  token.hasPrefix("phc_"), token.count > 4 else { return .disabled }
-            return .postHogProject(projectToken: token)
         default:
             return .disabled
         }

@@ -4,6 +4,7 @@
     "GameJournal/JournalSync.swift",
     "GameJournal/Store.swift",
     "GameJournal/ProductAnalytics.swift",
+    "GameJournal/AnalyticsConsent.swift",
     "GameJournal/PlayerSearch.swift",
     "Tests/main.swift"
   ],
@@ -12,6 +13,7 @@
     "GameJournal/Store.swift",
     "GameJournal/JournalSync.swift",
     "GameJournal/ProductAnalytics.swift",
+    "GameJournal/AnalyticsConsent.swift",
     "Tests/StoreTests.swift",
     "Tests/SyncStorageScenarios.swift"
   ]

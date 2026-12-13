@@ -3,14 +3,14 @@
 `.github/workflows/pr-tests.yml` runs on pull request `opened`, `reopened`, and
 `synchronize` events. The check is **Tests and 70% app coverage**. Owner PRs
 from this repository triggered by the owner use the self-hosted Mac and its
-selected Xcode. Other PRs use `macos-15` and Xcode 16.4. The workflow uses
+selected Xcode. Other PRs use `xcode-27` and Xcode 27.2. The workflow uses
 read-only `contents` permission and checkout without persisted credentials.
-No developer account, provisioning profile, packages, or third-party test
-dependencies are required. Simulator signing is local ad-hoc.
+No developer account or provisioning profile is required. Xcode resolves the
+pinned PostHog Swift package when building the app. Simulator signing is local ad-hoc.
 
 ## Run the same checks locally
 
-Use a Mac with Xcode 16.4 or newer selected and an installed iOS Simulator
+Use a Mac with Xcode 26 or newer selected and an installed iOS Simulator
 runtime. The complete iOS run requires a disposable macOS host or account with
 a fresh default CoreSimulator device set, as provided by a GitHub-hosted runner.
 Run from the repository root:
@@ -283,5 +283,5 @@ Photos was performed. Shell syntax, workflow YAML syntax and trigger/permission
 settings, shared scheme XML, and Xcode project syntax were also checked locally.
 
 **No GitHub Actions run was triggered.** The first hosted PR run must still
-confirm execution on the pinned macOS 15 / Xcode 16.4 environment. Requiring the
+confirm execution on the pinned `xcode-27` / Xcode 27.2 environment. Requiring the
 check through branch protection remains a maintainer action.

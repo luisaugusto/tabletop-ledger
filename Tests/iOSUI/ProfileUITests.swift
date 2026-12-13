@@ -86,6 +86,78 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No sessions yet"].exists)
     }
 
+    func testExpandedAnalyticsConsentFromHistoryAndMe() throws {
+        let app = try makeApp(journal: JournalData(players: [me]))
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "consent"
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_LEGACY_OPT_IN"] = "1"
+        app.launch()
+
+        let close = app.buttons["Close analytics prompt"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        XCTAssertTrue(app.staticTexts["App usage"].exists)
+        XCTAssertTrue(app.staticTexts["Diagnostics"].exists)
+        XCTAssertTrue(app.buttons["Log game"].isHittable)
+        let share = app.buttons["Share analytics"]
+        reveal(share, in: app)
+        XCTAssertGreaterThanOrEqual(share.frame.height, 44)
+        share.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+
+        openMe(in: app)
+        let toggle = app.switches["share-usage-analytics"]
+        reveal(toggle, in: app)
+        XCTAssertEqual(toggle.label, "Share usage analytics")
+        XCTAssertEqual(toggle.value as? String, "1")
+        toggleAnalytics(toggle)
+        XCTAssertEqual(toggle.value as? String, "0")
+        XCTAssertTrue(app.staticTexts["App usage"].exists)
+        XCTAssertTrue(app.staticTexts["Diagnostics"].exists)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertFalse(close.exists)
+        openMe(in: app)
+        reveal(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "0")
+        toggleAnalytics(toggle)
+        XCTAssertEqual(toggle.value as? String, "1")
+    }
+
+    func testClosingOrLeavingAnalyticsPromptKeepsSharingOff() throws {
+        for opensEditor in [false, true] {
+            let app = try makeApp(journal: JournalData(players: [me]))
+            app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "consent"
+            app.launch()
+
+            let close = app.buttons["Close analytics prompt"]
+            let logGame = app.buttons["Log game"]
+            XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            if opensEditor {
+                logGame.tap()
+                let editor = app.navigationBars["Log a game"]
+                XCTAssertTrue(editor.waitForExistence(timeout: 8))
+                editor.buttons["Cancel"].tap()
+                app.buttons["Discard changes"].tap()
+                XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            } else {
+                close.tap()
+            }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            XCTAssertFalse(close.exists)
+            openMe(in: app)
+            let toggle = app.switches["share-usage-analytics"]
+            reveal(toggle, in: app)
+            XCTAssertEqual(toggle.value as? String, "0")
+            app.terminate()
+        }
+    }
+
     private func populatedJournal() -> JournalData {
         let dara = Player(name: "Dara Field")
         let nico = Player(name: "Nico Maple")
@@ -105,6 +177,13 @@ final class ProfileUITests: XCTestCase {
     }
 
     private func launch(journal: JournalData, textSize: UIContentSizeCategory = .large) throws -> XCUIApplication {
+        let app = try makeApp(journal: journal, textSize: textSize)
+        app.launch()
+        openMe(in: app)
+        return app
+    }
+
+    private func makeApp(journal: JournalData, textSize: UIContentSizeCategory = .large) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
                                "-UIPreferredContentSizeCategoryName", textSize.rawValue]
@@ -112,14 +191,20 @@ final class ProfileUITests: XCTestCase {
             "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(journal).base64EncodedString(),
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString
         ]
-        app.launch()
         addTeardownBlock { app.terminate() }
+        return app
+    }
 
+    private func openMe(in app: XCUIApplication) {
         let tab = app.tabBars.buttons["Me"]
         XCTAssertTrue(tab.wait(for: \.isHittable, toEqual: true, timeout: 10))
         tab.tap()
         XCTAssertTrue(app.navigationBars[me.name].waitForExistence(timeout: 8))
-        return app
+    }
+
+    private func toggleAnalytics(_ toggle: XCUIElement) {
+        let control = toggle.switches.firstMatch
+        (control.exists ? control : toggle).tap()
     }
 
     private func profileElement(_ identifier: String, in app: XCUIApplication) -> XCUIElement {

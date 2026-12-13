@@ -47,7 +47,7 @@ import Observation
             put(session, in: &next.sessions)
             mark(key, in: &next)
         }
-        try persist(next)
+        try persist(next, operation: .saveSession)
         localRevision += 1
         if existingSession == nil {
             analytics.capture(.sessionCreated(source: creationSource, scoreMode: session.scoreFormat))
@@ -60,7 +60,7 @@ import Observation
             next.players[index].name = name
             mark(.profile, in: &next)
         }
-        try persist(next)
+        try persist(next, operation: .renameProfile)
         localRevision += 1
     }
 
@@ -179,10 +179,15 @@ import Observation
         else { items.append(item) }
     }
 
-    private func persist(_ next: JournalData) throws {
+    private func persist(_ next: JournalData, operation: JournalWriteOperation? = nil) throws {
         guard error == nil else { throw CocoaError(.fileReadCorruptFile) }
-        let encoded = try JSONEncoder().encode(next)
-        try encoded.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        do {
+            let encoded = try JSONEncoder().encode(next)
+            try encoded.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            if let operation { analytics.captureWriteFailure(operation) }
+            throw error
+        }
         data = next
     }
 }

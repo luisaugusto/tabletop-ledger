@@ -1,5 +1,4 @@
 import Contacts
-import CoreTransferable
 import ImageIO
 import XCTest
 import SwiftUI
@@ -162,6 +161,17 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(narrow.height, wide.height, accuracy: 1)
     }
 
+    func testAnalyticsPromptWrapsAtNarrowAccessibilityWidth() {
+        let prompt = AnalyticsConsentPrompt { _ in }.dynamicTypeSize(.accessibility5)
+        let host = UIHostingController(rootView: prompt)
+
+        let wide = host.sizeThatFits(in: CGSize(width: 430, height: 2000))
+        let narrow = host.sizeThatFits(in: CGSize(width: 318, height: 2000))
+
+        XCTAssertEqual(narrow.width, 318, accuracy: 1)
+        XCTAssertGreaterThan(narrow.height, wide.height)
+    }
+
     func testAllSessionsRendersEmptyJournalAndUpdatesTotalWithActiveFilter() throws {
         let store = JournalStore(url: try scratch().appendingPathComponent("synthetic.json"))
         let empty = try render(NavigationStack { AllSessionsView() }.environment(store))
@@ -205,61 +215,99 @@ final class ApplicationTests: XCTestCase {
     }
 
     #if DEBUG && targetEnvironment(simulator)
-    func testAnalyticsChecksConsentOnEveryEvent() {
-        var allowed = false
-        var requests: [URLRequest] = []
-        let analytics = ProductAnalytics.postHog(projectToken: "phc_synthetic_test") { requests.append($0) }
-            .gated { allowed }
-        analytics.capture(.playAgainUsed)
-        XCTAssertTrue(requests.isEmpty)
-        allowed = true
-        analytics.capture(.sessionCreated(source: .manual, scoreMode: .single))
-        XCTAssertEqual(requests.count, 1)
-        allowed = false
-        analytics.capture(.playAgainUsed)
-        analytics.capture(.sessionCreated(source: .playAgain, scoreMode: .breakdown))
-        XCTAssertEqual(requests.count, 1)
+    func testPostHogSDKEventMappingKeepsTheProductionEventNames() {
+        let saved = ProductEvent.sessionCreated(source: .playAgain, scoreMode: .breakdown).sdkCapture
+        XCTAssertEqual(saved.name, "session_created")
+        XCTAssertEqual(Set(saved.properties.keys), ["source", "score_mode"])
+        XCTAssertEqual(saved.properties["source"] as? String, "play_again")
+        XCTAssertEqual(saved.properties["score_mode"] as? String, "breakdown")
+        let replay = ProductEvent.playAgainUsed.sdkCapture
+        XCTAssertEqual(replay.name, "play_again_used")
+        XCTAssertTrue(replay.properties.isEmpty)
+        for source in [SessionCreationSource.manual, .playAgain] {
+            let discard = ProductEvent.sessionEditorDiscarded(source: source).sdkCapture
+            XCTAssertEqual(discard.name, "session_editor_discarded")
+            XCTAssertEqual(Set(discard.properties.keys), ["source"])
+            XCTAssertEqual(discard.properties["source"] as? String, source.rawValue)
+        }
+        let share = ProductEvent.recapShareCompleted.sdkCapture
+        XCTAssertEqual(share.name, "recap_share_completed")
+        XCTAssertTrue(share.properties.isEmpty)
     }
 
-    func testPostHogRequestsContainOnlyAllowedEventsAndProperties() throws {
-        var requests: [URLRequest] = []
-        let analytics = ProductAnalytics.postHog(projectToken: "phc_synthetic_test") { requests.append($0) }
-        analytics.capture(.sessionCreated(source: .manual, scoreMode: .single))
-        analytics.capture(.playAgainUsed)
-        analytics.capture(.sessionCreated(source: .playAgain, scoreMode: .breakdown))
+    func testRecapShareRecordsOnlySuccessfulCompletionsWithConsent() throws {
+        let (store, _, session) = try fixture()
+        let recap = SessionRecap(session: session, store: store)
+        let output = try XCTUnwrap(RecapRendering(recap: recap, includePhoto: false).output)
+        var events: [ProductEvent] = []
+        var allowed = true
+        let analytics = ProductAnalytics { events.append($0) }.gated { allowed }
+        let share = RecapShareSheet(item: output.item, image: output.image, title: recap.game, analytics: analytics)
 
-        let expected: [(event: String, source: String?, scoreMode: String?)] = [
-            ("session_created", "manual", "single"),
-            ("play_again_used", nil, nil),
-            ("session_created", "play_again", "breakdown")
-        ]
-        XCTAssertEqual(requests.count, expected.count)
-        var distinctIDs: Set<UUID> = []
-        for (request, event) in zip(requests, expected) {
-            XCTAssertEqual(request.url?.absoluteString, "https://us.i.posthog.com/i/v0/e/")
-            XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "TabletopLedger")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Accept-Language"), "*")
+        let cancel = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
+        XCTAssertTrue(events.isEmpty)
+        cancel(nil, false, nil, nil)
+        XCTAssertTrue(events.isEmpty)
 
-            let json = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody))
-            let payload = try XCTUnwrap(json as? [String: Any])
-            XCTAssertEqual(Set(payload.keys), ["api_key", "event", "properties"])
-            XCTAssertEqual(payload["api_key"] as? String, "phc_synthetic_test")
-            XCTAssertEqual(payload["event"] as? String, event.event)
-            let properties = try XCTUnwrap(payload["properties"] as? [String: Any])
-            var keys: Set<String> = ["distinct_id", "$process_person_profile", "$geoip_disable"]
-            if event.source != nil { keys.insert("source") }
-            if event.scoreMode != nil { keys.insert("score_mode") }
-            XCTAssertEqual(Set(properties.keys), keys)
-            XCTAssertEqual(properties["source"] as? String, event.source)
-            XCTAssertEqual(properties["score_mode"] as? String, event.scoreMode)
-            XCTAssertEqual(properties["$process_person_profile"] as? Bool, false)
-            XCTAssertEqual(properties["$geoip_disable"] as? Bool, true)
-            let id = try XCTUnwrap(properties["distinct_id"] as? String)
-            distinctIDs.insert(try XCTUnwrap(UUID(uuidString: id)))
+        let fail = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
+        fail(.copyToPasteboard, true, nil, CocoaError(.fileWriteUnknown))
+        XCTAssertTrue(events.isEmpty)
+
+        let complete = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
+        complete(.copyToPasteboard, true, ["Synthetic share result"], nil)
+        complete(.copyToPasteboard, true, nil, nil)
+        XCTAssertEqual(events, [.recapShareCompleted])
+
+        let shareAgain = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
+        shareAgain(.copyToPasteboard, true, nil, nil)
+        XCTAssertEqual(events, [.recapShareCompleted, .recapShareCompleted])
+
+        let completeAfterOptOut = try XCTUnwrap(share.makeActivityViewController().completionWithItemsHandler)
+        allowed = false
+        completeAfterOptOut(.copyToPasteboard, true, nil, nil)
+        XCTAssertEqual(events, [.recapShareCompleted, .recapShareCompleted])
+    }
+
+    func testPostHogUplinkRejectsRevokedAndPreConsentUploads() async throws {
+        let first = UUID().uuidString, second = UUID().uuidString
+        let payload = Data("synthetic telemetry".utf8)
+        let outward = URLSessionConfiguration.ephemeral
+        outward.protocolClasses = [SyntheticPostHogUplink.self]
+
+        func status(_ generation: String) async -> Int {
+            let inward = URLSessionConfiguration.ephemeral
+            inward.protocolClasses = [PostHogConsentProtocol.self]
+            let session = URLSession(configuration: inward)
+            defer { session.invalidateAndCancel() }
+            var request = URLRequest(url: URL(string: "https://us.i.posthog.com/ci-probe")!)
+            request.httpMethod = "POST"
+            request.setValue(generation, forHTTPHeaderField: PostHogConsentProtocol.key)
+            do {
+                let (data, response) = try await session.upload(for: request, from: payload)
+                XCTAssertEqual(data, payload)
+                return (response as? HTTPURLResponse)?.statusCode ?? -1
+            } catch {
+                return (error as NSError).code
+            }
         }
-        XCTAssertEqual(distinctIDs.count, expected.count)
+
+        defer {
+            PostHogConsentProtocol.revoke(first)
+            PostHogConsentProtocol.revoke(second)
+        }
+        let preConsent = await status(first)
+        XCTAssertEqual(preConsent, NSURLErrorCancelled)
+        PostHogConsentProtocol.activateForTests(first, session: URLSession(configuration: outward))
+        let allowed = await status(first)
+        XCTAssertEqual(allowed, 200)
+        PostHogConsentProtocol.revoke(first)
+        let afterWithdrawal = await status(first)
+        XCTAssertEqual(afterWithdrawal, NSURLErrorCancelled)
+        PostHogConsentProtocol.activateForTests(second, session: URLSession(configuration: outward))
+        let staleConsent = await status(first)
+        XCTAssertEqual(staleConsent, NSURLErrorCancelled)
+        let newConsent = await status(second)
+        XCTAssertEqual(newConsent, 200)
     }
     #endif
 
@@ -271,10 +319,15 @@ final class ApplicationTests: XCTestCase {
         let plain = try XCTUnwrap(withoutPhoto.output)
         let illustrated = try XCTUnwrap(withPhoto.output)
         let png = illustrated.item.data
-        if #available(iOS 18.2, *) {
-            let exported = try await illustrated.item.exported(as: .png)
-            XCTAssertEqual(exported, png)
+        let provider = illustrated.item.makeItemProvider()
+        XCTAssertEqual(provider.registeredTypeIdentifiers, [UTType.png.identifier])
+        let exported: Data? = try await withCheckedThrowingContinuation { continuation in
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.png.identifier) { data, error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume(returning: data) }
+            }
         }
+        XCTAssertEqual(exported, png)
         let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
         let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
         let plainImage = try XCTUnwrap(plain.image.cgImage)
@@ -410,3 +463,34 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSContactsUsageDescription"))
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+private final class SyntheticPostHogUplink: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard request.value(forHTTPHeaderField: PostHogConsentProtocol.key) == nil else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        var bytes = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 1_024)
+            while true {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                bytes.append(contentsOf: buffer.prefix(count))
+            }
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: bytes)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+#endif

@@ -67,8 +67,19 @@ final class SessionRecapUITests: XCTestCase {
 
     func testPlayAgainAndManualSaveOpenNewDetailsAndReturnToHistory() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
-        let app = try launch(journalWith: session, recordAnalytics: true)
+        let app = try launch(journalWith: session, analytics: "record")
         openSavedSession(session, in: app)
+
+        tapSessionAction("Edit", in: app)
+        let edit = app.navigationBars["Edit session"]
+        let title = app.textFields["Game name"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        title.tap()
+        title.typeText(" revised\n")
+        edit.buttons["Cancel"].tap()
+        app.buttons["Discard changes"].tap()
+        assertSessionDetail(session.game, in: app)
 
         tapSessionAction("Play Again", in: app)
         let editor = app.navigationBars["Log a game"]
@@ -81,6 +92,11 @@ final class SessionRecapUITests: XCTestCase {
 
         tapSessionAction("Play Again", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.buttons["Cancel"].tap()
+        let keepEditing = app.alerts["Discard unsaved changes?"].buttons["Keep editing"]
+        XCTAssertTrue(keepEditing.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        keepEditing.tap()
+        XCTAssertTrue(editor.buttons["Cancel"].wait(for: \.isHittable, toEqual: true, timeout: 8))
         app.tapSaveSession()
 
         assertSessionDetail(session.game, in: app)
@@ -91,10 +107,16 @@ final class SessionRecapUITests: XCTestCase {
         app.buttons["close-recap-preview"].tap()
         assertBackReturnsToHistory(sessionCount: 2, in: app)
 
-        app.buttons["Log game"].tap()
+        let logGame = app.buttons["Log game"]
+        logGame.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.buttons["Cancel"].tap()
+        app.buttons["Discard changes"].tap()
+        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 8))
+
+        logGame.tap()
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         let manualGameTitle = "Synthetic game"
-        let title = app.textFields["Game name"]
         XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
         title.tap()
         title.typeText(manualGameTitle + "\n")
@@ -102,9 +124,17 @@ final class SessionRecapUITests: XCTestCase {
         assertSessionDetail(manualGameTitle, in: app)
         assertBackReturnsToHistory(sessionCount: 3, in: app)
 
+        logGame.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(editor.waitForExistence(timeout: 8), "Expected the draft to stay open after backgrounding")
         app.terminate()
-        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] =
-            "play_again_used,play_again_used,session_created/play_again,session_created/manual"
+        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] = [
+            "play_again_used", "session_editor_discarded/play_again",
+            "play_again_used", "session_created/play_again",
+            "session_editor_discarded/manual", "session_created/manual"
+        ].joined(separator: ",")
         app.launch()
         XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 15),
                       "Expected the app to verify the recorded PostHog events on launch")
@@ -113,7 +143,13 @@ final class SessionRecapUITests: XCTestCase {
     func testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "72", "65", " \t "],
                                   winners: [0, 1], photo: boardPhoto())
-        let app = try launch(journalWith: session)
+        let app = try launch(journalWith: session, analytics: "consent")
+        let decline = app.buttons["Not now"]
+        XCTAssertTrue(decline.waitForExistence(timeout: 10))
+        for _ in 0..<6 where !decline.isHittable { app.swipeUp() }
+        XCTAssertTrue(decline.isHittable)
+        decline.tap()
+        XCTAssertTrue(decline.waitForNonExistence(timeout: 8))
         openSavedSession(session, in: app)
         openPreview(in: app)
         let image = app.images["recap-preview-image"]
@@ -161,12 +197,17 @@ final class SessionRecapUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(historyRow(for: session, in: app).wait(for: \.isHittable, toEqual: true, timeout: 15),
                       "Expected the seed session after the app verified the saved journal bytes")
+        XCTAssertFalse(app.buttons["Close analytics prompt"].exists)
     }
 
     private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,
                                    file: StaticString = #filePath, line: UInt = #line) {
-        let close = shareSheet.buttons["Close"].firstMatch
-        if close.exists && close.isHittable {
+        // The remote activity UI loads asynchronously. On newer iOS builds its
+        // native Close button has a distinct accessibility identifier.
+        let close = shareSheet.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "header.closeButton", "Close"
+        )).firstMatch
+        if close.wait(for: \.isHittable, toEqual: true, timeout: 5) {
             close.tap()
             if shareSheet.waitForNonExistence(timeout: 4) { return }
         }
@@ -203,7 +244,7 @@ final class SessionRecapUITests: XCTestCase {
                            rating: 4, notes: "Synthetic private rematch notes", photo: photo)
     }
 
-    private func launch(journalWith session: GameSession, recordAnalytics: Bool = false) throws -> XCUIApplication {
+    private func launch(journalWith session: GameSession, analytics: String? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         let fixture = JournalData(players: players, sessions: [session])
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -211,7 +252,7 @@ final class SessionRecapUITests: XCTestCase {
             "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(fixture).base64EncodedString(),
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString
         ]
-        if recordAnalytics { app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "record" }
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = analytics
         app.launch()
         return app
     }

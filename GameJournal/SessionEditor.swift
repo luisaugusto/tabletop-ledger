@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import AVFoundation
+import PostHog
 
 struct SessionEditor: View {
     private struct SubtotalField: Hashable {
@@ -25,12 +26,12 @@ struct SessionEditor: View {
     @State private var error: String?
     @State private var importing = false
     @State private var discard = false
-    private let creationSource: SessionCreationSource
-    private let onSave: (UUID) -> Void
-
     private var isNewSession: Bool {
         !store.data.sessions.contains { $0.id == session.id }
     }
+
+    private let creationSource: SessionCreationSource
+    private let onSave: (UUID) -> Void
 
     init(
         session: GameSession,
@@ -63,7 +64,7 @@ struct SessionEditor: View {
                     }
                     playersAndScores(scroll: scroll)
                     section("Session enjoyment") {
-                        HStack(spacing: 13) { ForEach(1...5, id: \.self) { i in Button { session.rating = session.rating == i ? 0 : i } label: { Image(systemName: i <= session.rating ? "star.fill" : "star").font(.system(size: 30)).foregroundStyle(Theme.gold).frame(minHeight: 44) }.accessibilityLabel("\(i) stars").accessibilityAddTraits(session.rating == i ? .isSelected : []) } }.frame(maxWidth: .infinity)
+                        ratingPicker
                     }
                     section("Notes · optional") { TextField("The highlights, the rivalries, the rematch…", text: $session.notes, axis: .vertical).lineLimit(4...8).padding(13).background(fieldBackground) }
                     Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }.disabled(session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.entries.isEmpty || importing)
@@ -80,6 +81,7 @@ struct SessionEditor: View {
         }
         .background(Theme.cream).foregroundStyle(Theme.ink).navigationTitle(isNewSession ? "Log a game" : "Edit session").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
+        .postHogScreenView("Session Editor")
         .toolbar(.visible, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { discard = true } } }
         .interactiveDismissDisabled()
@@ -93,7 +95,7 @@ struct SessionEditor: View {
             Button("Keep editing", role: .cancel) {}
         }
         .alert("Couldn’t complete that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
-        .sheet(isPresented: $showCamera) { CameraPicker { image in if let image { session.photo = resized(image) }; showCamera = false } }
+        .sheet(isPresented: $showCamera) { CameraPicker { image in if let image { session.photo = resized(image); PostHogSDK.shared.capture("session_photo_added", properties: ["source": "camera"]) }; showCamera = false } }
         .task(id: photoItem) {
             guard let photoItem else { return }
             importing = true
@@ -102,8 +104,27 @@ struct SessionEditor: View {
                 guard let data = try await photoItem.loadTransferable(type: Data.self), let image = UIImage(data: data) else { throw CocoaError(.fileReadCorruptFile) }
                 guard !Task.isCancelled else { return }
                 session.photo = resized(image)
+                PostHogSDK.shared.capture("session_photo_added", properties: ["source": "library"])
             } catch { if !Task.isCancelled { self.error = "That photo couldn’t be loaded. Try another photo." } }
         }
+    }
+
+    private var ratingPicker: some View {
+        HStack(spacing: 13) {
+            ForEach(1...5, id: \.self) { value in
+                Button {
+                    session.rating = session.rating == value ? 0 : value
+                } label: {
+                    Image(systemName: value <= session.rating ? "star.fill" : "star")
+                        .font(.system(size: 30))
+                        .foregroundStyle(Theme.gold)
+                        .frame(minHeight: 44)
+                }
+                .accessibilityLabel("\(value) stars")
+                .accessibilityAddTraits(session.rating == value ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var gameNameField: some View {
@@ -169,6 +190,7 @@ struct SessionEditor: View {
             }
             focusedSubtotal = nil
             session.scoreFormat = format
+            PostHogSDK.shared.capture("score_format_changed", properties: ["score_format": format.rawValue])
         }
         .onChange(of: hasBreakdownCards, initial: true) { _, hasCards in
             if hasCards && expandedEntryID == nil {
@@ -182,6 +204,7 @@ struct SessionEditor: View {
         ), presenting: playerToRemove) { entry in
             Button("Remove player", role: .destructive) {
                 session.entries.removeAll { $0.id == entry.id }
+                PostHogSDK.shared.capture("player_removed_from_session", properties: ["player_count": session.entries.count])
                 if expandedEntryID == entry.id { expandedEntryID = nil }
             }
             Button("Cancel", role: .cancel) {}
@@ -412,8 +435,10 @@ struct SessionEditor: View {
 
     private func addPlayer(_ player: Player) {
         guard !session.entries.contains(where: { $0.playerID == player.id }) else { return }
-        if !players.contains(where: { $0.id == player.id }) { players.append(player) }
+        let isNewPlayer = !players.contains(where: { $0.id == player.id })
+        if isNewPlayer { players.append(player) }
         session.entries.append(Entry(playerID: player.id))
+        PostHogSDK.shared.capture("player_added_to_session", properties: ["source": "search", "is_new_player": isNewPlayer, "player_count": session.entries.count])
     }
 
     private func validateSubtotals() -> Bool {
@@ -432,9 +457,23 @@ struct SessionEditor: View {
         session.game = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
         guard session.scoreFormat == .single || validateSubtotals() else { return }
+        let isEdit = store.data.sessions.contains { $0.id == session.id }
         do {
             let sessionPlayers = players.filter { player in session.entries.contains { $0.playerID == player.id } }
             try store.save(session, players: sessionPlayers, creationSource: creationSource)
+            if isEdit { PostHogSDK.shared.capture("session_saved", properties: [
+                "is_edit": isEdit,
+                "player_count": session.entries.count,
+                "winner_count": session.entries.filter(\.isWinner).count,
+                "score_format": session.scoreFormat.rawValue,
+                "score_category_count": session.scoreCategories.count,
+                "has_photo": session.photo != nil,
+                "has_notes": !session.notes.isEmpty
+            ]) }
+            PostHogSDK.shared.logger?.info("session saved", attributes: [
+                "is_edit": isEdit,
+                "player_count": session.entries.count
+            ])
             onSave(session.id)
             dismiss()
         } catch {
@@ -522,6 +561,7 @@ private struct ScoreCategoriesSheet: View {
         let name = trimmed(newCategoryName)
         guard !name.isEmpty else { return }
         session.scoreCategories.append(ScoreCategory(name: name))
+        PostHogSDK.shared.capture("score_category_added", properties: ["score_category_count": session.scoreCategories.count])
         newCategoryName = ""
     }
 }

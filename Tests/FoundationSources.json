@@ -8,6 +8,7 @@
     "GameJournal/Models.swift",
     "GameJournal/Store.swift",
     "GameJournal/ProductAnalytics.swift",
+    "GameJournal/AnalyticsConsent.swift",
     "Tests/StoreTests.swift"
   ]
 }

@@ -7,14 +7,29 @@ enum SessionCreationSource: String, Encodable {
 
 enum ProductEvent: Equatable {
     case sessionCreated(source: SessionCreationSource, scoreMode: ScoreFormat)
-    case sessionEditorDiscarded(source: SessionCreationSource)
     case playAgainUsed
+    case sessionEditorDiscarded(source: SessionCreationSource)
     case recapShareCompleted
 }
 
 struct ProductAnalytics {
-    let capture: (ProductEvent) -> Void
+    let consent: AnalyticsConsent?
+    let capture: @MainActor (ProductEvent) -> Void
     static let disabled = ProductAnalytics { _ in }
+
+    init(_ capture: @escaping @MainActor (ProductEvent) -> Void) {
+        consent = nil
+        self.capture = capture
+    }
+
+    @MainActor init(consent: AnalyticsConsent) {
+        self.consent = consent
+        capture = consent.capture
+    }
+
+    @MainActor func captureWriteFailure(_ operation: JournalWriteOperation) {
+        consent?.captureWriteFailure(operation)
+    }
 
     func gated(by isEnabled: @escaping () -> Bool) -> Self {
         ProductAnalytics { event in
@@ -28,97 +43,280 @@ struct ProductAnalytics {
     static let preferenceKey = "shareOptionalProductAnalytics"
 }
 
-#if os(iOS)
-extension ProductAnalytics {
-    static func postHog(projectToken: String, send: @escaping (URLRequest) -> Void) -> Self {
-        ProductAnalytics { event in
-            let payload = PostHogEvent(projectToken: projectToken, event: event)
-            guard let body = try? JSONEncoder().encode(payload) else { return }
-
-            var request = URLRequest(url: URL(string: "https://us.i.posthog.com/i/v0/e/")!)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("TabletopLedger", forHTTPHeaderField: "User-Agent")
-            request.setValue("*", forHTTPHeaderField: "Accept-Language")
-            request.httpBody = body
-            send(request)
+extension ProductEvent {
+    var sdkCapture: (name: String, properties: [String: Any]) {
+        switch self {
+        case let .sessionCreated(source, scoreMode):
+            ("session_created", ["source": source.rawValue, "score_mode": scoreMode.rawValue])
+        case .playAgainUsed:
+            ("play_again_used", [:])
+        case let .sessionEditorDiscarded(source):
+            ("session_editor_discarded", ["source": source.rawValue])
+        case .recapShareCompleted:
+            ("recap_share_completed", [:])
         }
     }
+}
 
-    #if !DEBUG && !targetEnvironment(simulator)
+#if os(iOS)
+import PostHog
+
+#if !DEBUG && !targetEnvironment(simulator)
+extension ProductAnalytics {
+    @MainActor
     static func forProductionApp(bundleID: String?) -> Self {
         guard bundleID == productionBundleID else { return .disabled }
-        // This is PostHog's public, ingestion-only project token, not a personal API key.
-        return postHogProject(projectToken: "phc_wJXNaQwUcPyxjb3ij7k8oZ5YaDcE8JkuJr6wVsYroxbE").gated {
-            UserDefaults.standard.bool(forKey: preferenceKey)
+        return ProductAnalytics(consent: AnalyticsConsent(defaults: .standard) {
+            PostHogConsentSink(bundleID: productionBundleID)
+        })
+    }
+}
+
+@MainActor
+private final class PostHogConsentSink: AnalyticsSink {
+    // Public PostHog project ingestion token, not an account credential.
+    private static let projectToken = "phc_wJXNaQwUcPyxjb3ij7k8oZ5YaDcE8JkuJr6wVsYroxbE"
+    private static let purgePreference = "postHogQueuesNeedConsentPurge"
+    private let bundleID: String
+    private let generation = UUID().uuidString
+    private var started = false
+
+    init(bundleID: String) {
+        self.bundleID = bundleID
+        if UserDefaults.standard.bool(forKey: Self.purgePreference) {
+            guard discardQueues() else { return }
+            UserDefaults.standard.removeObject(forKey: Self.purgePreference)
         }
+        let config = PostHogConfig(projectToken: Self.projectToken, host: "https://us.i.posthog.com")
+        config.captureApplicationLifecycleEvents = true
+        config.captureScreenViews = false // SwiftUI views explicitly name their screens.
+        config.captureElementInteractions = false
+        config.captureSwiftUIElementInteractions = false
+        config.capturePushNotificationOpened = false
+        config.capturePushNotificationSubscriptions = false
+        config.preloadFeatureFlags = false
+        config.sendFeatureFlagEvent = false
+        config.setDefaultPersonProperties = false
+        config.personProfiles = .never
+        config.disableGeoIp = true
+        config.sessionReplay = false
+        config.surveys = false
+        config.errorTrackingConfig.autoCapture = true
+        config.setBeforeSend { (event: PostHogEvent) -> PostHogEvent? in
+            let issuedEvents: Set<String> = [
+                "Application Installed", "Application Updated", "Application Opened",
+                "Application Backgrounded", "$screen", "$exception", "session_created",
+                "session_saved", "play_again_used", "session_editor_discarded",
+                "player_added_to_session", "player_removed_from_session", "session_photo_added",
+                "score_format_changed", "score_category_added", "session_recap_opened",
+                "session_recap_share_tapped", "recap_share_completed", "session_filters_applied", "profile_name_changed"
+            ]
+            guard issuedEvents.contains(event.event) else { return nil }
+            let keys: Set<String> = [
+                "$lib", "$lib_version", "$app_version", "$app_build", "$os_name", "$os_version",
+                "$screen_name", "from_background", "source", "score_mode", "is_edit", "player_count",
+                "winner_count", "score_format", "score_category_count", "has_photo", "has_notes",
+                "is_new_player", "includes_photo", "filter_count", "operation",
+                "$exception_list", "$exception_level", "$exception_source", "$debug_images"
+            ]
+            var properties = event.properties.filter { keys.contains($0.key) }
+            if let exceptions = properties["$exception_list"] as? [[String: Any]] {
+                properties["$exception_list"] = exceptions.map { exception in
+                    var redacted = exception.filter { ["type", "mechanism", "stacktrace"].contains($0.key) }
+                    redacted["value"] = "Application exception"
+                    return redacted
+                }
+            }
+            if let debugImages = properties["$debug_images"] as? [[String: Any]] {
+                properties["$debug_images"] = debugImages.map { image in
+                    var sanitized = image
+                    if let path = image["code_file"] as? String {
+                        sanitized["code_file"] = (path as NSString).lastPathComponent
+                    }
+                    return sanitized
+                }
+            }
+            properties["$geoip_disable"] = true
+            event.properties = properties
+            event.options["process_person_profile"] = false
+            return event
+        }
+
+        config.logs.serviceName = "game-journal-ios"
+        config.logs.environment = "production"
+        config.logs.setBeforeSend { record in
+            record.distinctId = nil
+            record.sessionId = nil
+            record.screenName = nil
+            record.featureFlagKeys = []
+            return record
+        }
+
+        // The SDK remains responsible for encoding and retrying; the URL protocol
+        // adds a revocable, per-consent network capability for all SDK endpoints.
+        let session = URLSessionConfiguration.ephemeral
+        session.protocolClasses = [PostHogConsentProtocol.self]
+        // Also covers PostHog's separate US remote-config CDN, for which
+        // the SDK intentionally does not apply config.requestHeaders.
+        session.httpAdditionalHeaders = [PostHogConsentProtocol.key: generation]
+        config.urlSessionConfiguration = session
+        config.requestHeaders = [PostHogConsentProtocol.key: generation]
+        PostHogConsentProtocol.activate(generation)
+        PostHogSDK.shared.setup(config)
+        started = true
+        PostHogSDK.shared.logger?.info("app launched")
+    }
+
+    func capture(_ event: ProductEvent) {
+        guard started else { return }
+        let mapped = event.sdkCapture
+        PostHogSDK.shared.capture(mapped.name, properties: mapped.properties)
+    }
+
+    func captureWriteFailure(_ operation: JournalWriteOperation) {
+        guard started else { return }
+        let label = operation == .saveSession ? "save_session" : "rename_profile"
+        let sanitized = NSError(domain: "TabletopLedger.JournalWriteFailure", code: operation == .saveSession ? 1 : 2,
+                                userInfo: [NSLocalizedDescriptionKey: "Local journal write failed"])
+        PostHogSDK.shared.captureException(sanitized, properties: ["operation": label])
+        PostHogSDK.shared.logger?.error("local journal write failed", attributes: ["operation": label])
+    }
+
+    func stopAndDiscard() {
+        guard started else { return }
+        started = false
+        UserDefaults.standard.set(true, forKey: Self.purgePreference)
+        PostHogConsentProtocol.revoke(generation)
+        PostHogSDK.shared.optOut() // Keeps the native crash reporter's opted-out marker.
+        PostHogSDK.shared.close()  // Any attempted SDK flush is blocked by the revoked capability.
+        _ = discardQueues()
+    }
+
+    private func discardQueues() -> Bool {
+        // Version-specific paths from the pinned SDK. Do not remove the prior
+        // process's crash-consent marker or any app-owned files.
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return false
+        }
+        let sdkData = support.appendingPathComponent(bundleID).appendingPathComponent(Self.projectToken)
+        let queueNames = ["posthog.queueFolder.uuid", "posthog.queueFolder", "posthog.queue.plist",
+                          "posthog.logsFolder", "posthog.aiFolder", "posthog.replayFolder.uuid",
+                          "posthog.replayFolder", "posthog.replayBufferFolder", "posthog.optOut"]
+        do {
+            for name in queueNames {
+                let url = sdkData.appendingPathComponent(name)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            }
+            return true
+        } catch {
+            return false // Fail closed on the next enable if queue removal did not finish.
+        }
+    }
+}
+#endif
+
+final class PostHogConsentProtocol: URLProtocol, @unchecked Sendable {
+    static let key = "X-Ledger-Consent-Generation"
+    private static let lock = NSLock()
+    private static var active: (String, URLSession)?
+    private var forwardingTask: URLSessionDataTask?
+
+    static func activate(_ generation: String) {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        install(generation, session: URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil))
+    }
+
+    private static func install(_ generation: String, session: URLSession) {
+        lock.lock()
+        let previous = active?.1
+        active = (generation, session)
+        lock.unlock()
+        previous?.invalidateAndCancel()
+    }
+
+    #if DEBUG
+    static func activateForTests(_ generation: String, session: URLSession) {
+        install(generation, session: session)
     }
     #endif
 
-    static func postHogProject(projectToken: String) -> Self {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForResource = 5
-        let session = URLSession(configuration: configuration, delegate: PostHogRedirectPolicy(), delegateQueue: nil)
-        return postHog(projectToken: projectToken) { request in
-            session.dataTask(with: request) { _, _, _ in }.resume()
+    static func revoke(_ generation: String) {
+        lock.lock()
+        guard active?.0 == generation else { lock.unlock(); return }
+        let revoked = active?.1
+        active = nil
+        lock.unlock()
+        revoked?.invalidateAndCancel()
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        // uploadTask(from:) exposes its body as a stream to URLProtocol.
+        // Materialize it so the forwarded request preserves the SDK payload.
+        var outgoing = request
+        if let body = outgoing.httpBodyStream {
+            var payload = Data()
+            var buffer = [UInt8](repeating: 0, count: 16_384)
+            body.open()
+            defer { body.close() }
+            while true {
+                let count = body.read(&buffer, maxLength: buffer.count)
+                if count == 0 { break }
+                guard count > 0, payload.count + count <= 10_000_000 else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.requestBodyStreamExhausted))
+                    return
+                }
+                payload.append(contentsOf: buffer.prefix(count))
+            }
+            outgoing.httpBody = payload
         }
-    }
-}
 
-private struct PostHogEvent: Encodable {
-    struct Properties: Encodable {
-        let distinctID = UUID().uuidString
-        let processPersonProfile = false
-        let geoIPDisabled = true
-        let source: SessionCreationSource?
-        let scoreMode: ScoreFormat?
-
-        enum CodingKeys: String, CodingKey {
-            case distinctID = "distinct_id"
-            case processPersonProfile = "$process_person_profile"
-            case geoIPDisabled = "$geoip_disable"
-            case source
-            case scoreMode = "score_mode"
+        Self.lock.lock()
+        guard let (generation, session) = Self.active,
+              request.value(forHTTPHeaderField: Self.key) == generation,
+              let url = request.url, url.scheme == "https", url.port == nil,
+              url.user == nil, url.password == nil,
+              url.host == "us.i.posthog.com"
+                || (url.host == "us-assets.i.posthog.com" && request.httpMethod == "GET"
+                    && url.path.hasPrefix("/array/") && url.path.hasSuffix("/config"))
+        else {
+            Self.lock.unlock()
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
         }
-    }
-
-    let apiKey: String
-    let event: String
-    let properties: Properties
-
-    enum CodingKeys: String, CodingKey {
-        case apiKey = "api_key"
-        case event
-        case properties
-    }
-
-    init(projectToken: String, event: ProductEvent) {
-        apiKey = projectToken
-        switch event {
-        case .sessionCreated(let source, let scoreMode):
-            self.event = "session_created"
-            properties = Properties(source: source, scoreMode: scoreMode)
-        case .sessionEditorDiscarded(let source):
-            self.event = "session_editor_discarded"
-            properties = Properties(source: source, scoreMode: nil)
-        case .playAgainUsed:
-            self.event = "play_again_used"
-            properties = Properties(source: nil, scoreMode: nil)
-        case .recapShareCompleted:
-            self.event = "recap_share_completed"
-            properties = Properties(source: nil, scoreMode: nil)
+        outgoing.setValue(nil, forHTTPHeaderField: Self.key)
+        let task = session.dataTask(with: outgoing) { [weak self] data, response, error in
+            guard let self else { return }
+            if let error { self.client?.urlProtocol(self, didFailWithError: error); return }
+            if let response { self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
+            if let data { self.client?.urlProtocol(self, didLoad: data) }
+            self.client?.urlProtocolDidFinishLoading(self)
         }
+        self.forwardingTask = task
+        task.resume()
+        Self.lock.unlock()
     }
-}
 
-private final class PostHogRedirectPolicy: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
+    override func stopLoading() {
+        Self.lock.lock()
+        let task = self.forwardingTask
+        Self.lock.unlock()
+        task?.cancel()
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
     }
 }
 #endif

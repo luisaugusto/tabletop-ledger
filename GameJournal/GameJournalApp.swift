@@ -1,3 +1,4 @@
+import PostHog
 import SwiftUI
 
 private struct OpenSavedSessionKey: EnvironmentKey {
@@ -23,16 +24,19 @@ private extension EnvironmentValues {
         WindowGroup {
             let journal = LaunchExperience {
                 TabView(selection: $selectedTab) {
-                    HistoryView(path: $historyPath) {
+                    HistoryView(path: $historyPath, isSelected: selectedTab == .history) {
                         profileNavigationID = UUID()
                         selectedTab = .profile
                     }
+                    .postHogScreenView("History")
                     .tabItem { Label("History", systemImage: "calendar") }
                     .tag(Tab.history)
                     PlayersView()
+                        .postHogScreenView("Players")
                         .tabItem { Label("Players", systemImage: "person.2") }
                         .tag(Tab.players)
                     ProfileView(navigationID: profileNavigationID) { selectedTab = .players }
+                        .postHogScreenView("Me")
                         .tabItem { Label("Me", systemImage: "person.crop.circle") }
                         .tag(Tab.profile)
                 }
@@ -98,9 +102,9 @@ enum SessionRoute: Hashable {
     @MainActor @ViewBuilder var destination: some View {
         switch self {
         case .session(let id, let keepsNavigationAfterEdit):
-            SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit)
+            SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit).postHogScreenView("Session Detail")
         case .allSessions:
-            AllSessionsView(sessionRoute: { .session($0) })
+            AllSessionsView(sessionRoute: { .session($0) }).postHogScreenView("All Sessions")
         case .gamesPlayed(let window):
             GamesPlayedView(window: window)
         case .gameHistory(let key, let window):
@@ -116,10 +120,16 @@ enum SessionRoute: Hashable {
 struct HistoryView: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.calendar) private var calendar
+    @Environment(\.launchHeaderVisible) private var launchFinished
+    @Environment(\.scenePhase) private var scenePhase
     @Binding var path: [SessionRoute]
+    var isSelected = true
     let openMe: () -> Void
     @State private var editing: GameSession?
     @State private var savedSessionID: UUID?
+    @State private var analyticsPromptVisible = false
+
+    private var isHistoryRoot: Bool { isSelected && path.isEmpty && editing == nil }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -135,6 +145,12 @@ struct HistoryView: View {
                     .frame(height: 165)
 
                     VStack(alignment: .leading, spacing: 18) {
+                        if let consent = store.analytics.consent, shouldShowAnalyticsPrompt(consent) {
+                            AnalyticsConsentPrompt(choose: consent.setSharing)
+                                .onAppear {
+                                    if consent.recordPromptShown() { analyticsPromptVisible = true }
+                                }
+                        }
                         TimelineView(.everyMinute) { context in
                             let summary = HistorySummary(playerID: store.me.id, sessions: store.data.sessions,
                                                          now: context.date, calendar: calendar)
@@ -165,6 +181,18 @@ struct HistoryView: View {
                     SessionEditor(session: draft, players: store.data.players) { savedSessionID = $0 }
                 }
             }
+        }
+        .onChange(of: isHistoryRoot) { _, atRoot in
+            if !atRoot { analyticsPromptVisible = false }
+        }
+    }
+
+    private func shouldShowAnalyticsPrompt(_ consent: AnalyticsConsent) -> Bool {
+        guard isHistoryRoot else { return false }
+        switch consent.choice {
+        case .unprompted: return launchFinished && scenePhase == .active
+        case .shown: return analyticsPromptVisible
+        case .declined, .granted: return false
         }
     }
 
@@ -602,6 +630,7 @@ struct SessionDetail: View {
                             .accessibilityHint("Opens a new session with the same game and players")
 
                             Button("Share recap", systemImage: "square.and.arrow.up") {
+                                PostHogSDK.shared.capture("session_recap_opened", properties: ["has_photo": session.photo != nil])
                                 sheet = .recap(SessionRecap(session: session, store: store))
                             }
 

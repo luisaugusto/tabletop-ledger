@@ -1,40 +1,66 @@
-# Product analytics
+# Product analytics and diagnostics
 
-| Event | When it fires | Event fields |
-| --- | --- | --- |
-| `session_created` | After the app successfully writes a new session to the journal. Editing an existing session and failed saves do not emit this event. | `source` is `manual` for **Log game** or `play_again` for a saved replay. `score_mode` is `single` or `breakdown` from the saved session's scoring format. |
-| `session_editor_discarded` | Once when the player confirms **Discard changes** for a new session draft. | `source` is `manual` for **Log game** or `play_again` for **Play Again**. |
-| `play_again_used` | When **Play Again** opens a new draft. Discarding the draft still counts as opening it. | None. |
-| `recap_share_completed` | Once per share when iOS reports a successful recap share. Opening the share sheet, cancelling, and errors do not emit this event. | None. |
+Use the pinned PostHog iOS package in production. No SDK setup or requests occur
+before the expanded one-time choice, and old consent is not carried forward.
+The choice is reversible under **Me → Share usage analytics**. Declining
+does not change how the journal works. No production setup is compiled for
+Debug or Simulator builds; the distinct signed Preview bundle also cannot
+initialize the production project.
 
-Count replay starts from `play_again_used`. Compare aggregate `session_created` and `session_editor_discarded` counts by `source` over the same reporting period. For breakdown usage, divide the `breakdown` count by the sum of the `single` and `breakdown` counts. This measures new saves from opted-in users on app versions that report `score_mode`. Use `recap_share_completed` to count shares that iOS reported as complete. The count gives no evidence of delivery to a recipient. Each event has a new random `distinct_id` required by PostHog's capture API. The payload carries no identifier shared across events.
+Supported signals:
+- PostHog app lifecycle, and named SwiftUI screens (History, Players, Me,
+  All Sessions, Session Detail, and Session Editor).
+- Successful saves, Play Again opens, explicit draft discards, player adds
+  and removals, photo adds, scoring format/category changes, recap opens/share
+  taps and successful shares, applied filters, and successful profile name changes. We send action
+  categories and counts, never the title, profile/player/Contact names, scores,
+  rating, notes, or photos. Use `recap_share_completed` for successful
+  completions (not delivery); it has no share-specific fields. The wizard's
+  `session_recap_share_tapped` is a separate measure of intent.
+- Automatic PostHog crash/exception reporting after consent; sanitized handled
+  errors for failed session saves and profile renames; explicit app launch,
+  successful session save, and local journal write failure logs. No OSLog
+  forwarding, network tracing, replay, surveys, or ad tracking.
 
-## Collection controls and defaults
+## Wizard dashboard mapping
 
-The wrapper uses PostHog's capture API directly, with no SDK dependency. The request body has only the public ingestion token, one of the event names above, and a fixed property schema. `$process_person_profile` is `false` and `$geoip_disable` is `true` on every event. Lifecycle, screen and UI autocapture, session replay, identity linking, feature flags, experiments and error capture are disabled. Share destinations, recipient details, shared images and text, contact and player data, journal IDs, titles, scores, score category names, notes, photos and error messages stay out of the payload.
+Keep existing production events so current graphs continue to work. Use
+`session_created` for a new save and `session_saved` for an edit; together
+they replace the wizard's all-saves `session_saved` series without double
+counting. `source` and `score_mode` are unchanged on `session_created`.
+Use `play_again_used` in place of `session_play_again_started`. Other
+wizard events use the original names. Player suggestions now come from the
+new search field, so the source label reflects that UI.
 
-Analytics is off by default. In the production app on a device, **Me → Share usage analytics** controls whether a new event can send a request. The preference stays local and is checked at capture time; turning it off stops new requests but cannot recall already-sent events. Debug, Simulator, and PR Preview builds do not contact the production project. A Debug Simulator can use a separately configured test token with a synthetic journal. The HTTPS client uses an ephemeral session with cookies, credential storage, caching and redirects disabled. It sends a fixed user agent and language preference. The app keeps no upload queue and schedules no retries. A failed capture cannot block a journal save. Network infrastructure can see the source IP even with GeoIP enrichment disabled.
+## Consent and verification
 
-## Verify with synthetic sessions
+App-level event properties are allowlisted. The SDK can associate events using
+an anonymous installation identifier after consent; this is not equivalent to
+the old independent UUID for every event. Logs remove their SDK identity
+context. Events opt out of GeoIP enrichment. Source IP is visible in transit;
+keep server-side IP discard enabled. Crash reports contain diagnostic stack
+data; redact exception reason strings and do not pass raw application errors.
+Person profiles are disabled and the app does not identify a user.
 
-The native UI test confirms a discard and saves a draft from each source. It also discards an edit to a saved session, cancels a discard confirmation, and backgrounds and exits the app with a new draft open. On relaunch it checks the ordered event names and sources recorded from serialized PostHog requests. App-hosted tests check consent toggling, both scoring formats, the payload allowlist, and per-event IDs with a fake project token. An app-hosted test invokes the share completion callback with synthetic results and checks the events captured for completion, cancellation, errors, repeated callbacks and opt-out. The store tests verify successful new saves in both scoring formats, including saves with analytics turned off. These checks run offline. [Local verification](../Tests/README.md#symphony-local-verification)
+On withdrawal, block the old SDK network generation, cancel its network
+tasks, opt out and close the SDK, then remove the version-pinned event/log
+queues. The next opt-in checks that cleanup succeeded before starting the SDK.
+The SDK's native crash marker is retained so it can recognize a crash recorded
+after consent was withdrawn. Reverify all of this before upgrading the SDK;
+already delivered data cannot be recalled by turning the switch off.
 
-For a supervised check of PostHog receipt, use a dedicated test simulator and a disposable US PostHog project with synthetic data only. Confirm that the project's IP handling, access and deletion settings support this test before uploading. Limit access to the maintainer and delete the project after verification, within seven days of the first upload. Keep ingestion tokens out of source, logs and shared schemes.
+Run Foundation and native tests using synthetic journals with no production
+traffic. Before release, use a separately authorized isolated PostHog test
+project to inspect actual event, crash, and log payloads and verify:
+- cold launch with no consent sends nothing;
+- opt in, lifecycle/screen events and actions produce one intended signal each;
+- induced write errors send only the expected diagnostic data;
+- opt out with uploads queued/offline, reconnect, relaunch, and opt in again
+  without sending the old payloads;
+- run an isolated test crash and verify the native share sheet still opens.
 
-Launch a Debug build with a new UUID in `TABLETOP_LEDGER_TEST_JOURNAL_ID`, a base64-encoded synthetic `JournalData` fixture in `TABLETOP_LEDGER_TEST_JOURNAL`, and `TABLETOP_LEDGER_TEST_ANALYTICS=posthog`. Supply that isolated project's ingest token in the local launch environment as `TABLETOP_LEDGER_POSTHOG_TEST_PROJECT_TOKEN`. The following fixture starts with an empty synthetic journal.
-
-```json
-{"players":[{"id":"873D50F5-63B4-454E-BCE2-CCBB23665D81","name":"Synthetic Me","isMe":true}],"sessions":[]}
-```
-
-Start the app, log a synthetic game, edit that saved game, discard a manual draft, discard one Play Again draft, and save a second. In the test project, verify one creation and one discard per source, plus two Play Again opens. Inspect event properties and confirm that launch and editing produce no events and that the captures create no person profiles or GeoIP properties. Remove the test launch setting and token, then relaunch to turn collection off. Network delivery is best effort.
-
-## Before shipping
-
-Review the disclosure of explicit draft discards and scoring format in **Me → Share usage analytics** and the privacy policy. Update the published policy and confirm that App Store Connect disclosures reflect Product Interaction for Analytics before submitting an analytics-enabled build.
-
-Verify observed delivery with synthetic sessions in a dedicated PostHog test project. Recheck access and retention for the production project and vendor logs. No persistent device identifiers or ad tracking are used by this capture path.
-
-Before releasing recap share counts, review the updated **Me → Share usage analytics** copy and publish the corresponding privacy policy update.
-
-Release rollout, dashboards, feature flags, replay, crash capture and logs are separate decisions.
+Review both GitHub-hosted and self-hosted CI, the combined app/SDK privacy
+manifest, dSYM upload needs, and App Store Connect classification for Product
+Interaction, identifiers and diagnostics. Publish privacy disclosures only
+for the release that actually enables this collection. This PR does not change
+the live PostHog dashboard, public Privacy page, or App Store Connect.

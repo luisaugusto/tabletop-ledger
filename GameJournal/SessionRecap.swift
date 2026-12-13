@@ -1,4 +1,5 @@
 import LinkPresentation
+import PostHog
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -97,6 +98,7 @@ struct SessionRecapSheet: View {
 
             if let output = preview.output {
                 Button {
+                    PostHogSDK.shared.capture("session_recap_share_tapped", properties: ["includes_photo": preview.includesPhoto])
                     sharePresenter.present(
                         RecapShareSheet(item: output.item, image: output.image, title: recap.game, analytics: analytics)
                             .makeActivityViewController()

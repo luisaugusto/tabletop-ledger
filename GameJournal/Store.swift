@@ -27,7 +27,7 @@ import Observation
         let existingIndex = next.sessions.firstIndex(where: { $0.id == session.id })
         if let index = existingIndex { next.sessions[index] = session }
         else { next.sessions.append(session) }
-        try persist(next)
+        try persist(next, operation: .saveSession)
         if existingIndex == nil {
             analytics.capture(.sessionCreated(source: creationSource, scoreMode: session.scoreFormat))
         }
@@ -35,12 +35,17 @@ import Observation
     func renameMe(_ name: String) throws {
         var next = data
         if let index = next.players.firstIndex(where: \.isMe) { next.players[index].name = name }
-        try persist(next)
+        try persist(next, operation: .renameProfile)
     }
-    private func persist(_ next: JournalData) throws {
+    private func persist(_ next: JournalData, operation: JournalWriteOperation) throws {
         guard error == nil else { throw CocoaError(.fileReadCorruptFile) }
-        let encoded = try JSONEncoder().encode(next)
-        try encoded.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        do {
+            let encoded = try JSONEncoder().encode(next)
+            try encoded.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            analytics.captureWriteFailure(operation)
+            throw error
+        }
         data = next
     }
 }

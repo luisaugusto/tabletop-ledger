@@ -16,15 +16,15 @@ jobs:
     name: Unsigned iOS Simulator build
     # Only PRs opened and triggered by the owner from this repository use the Mac.
     # Keep bot and fork workloads on GitHub-hosted runners.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && '["self-hosted","macOS","ARM64"]' || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && '["self-hosted","macOS","ARM64"]' || '["xcode-27"]') }}
     timeout-minutes: 20
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - name: Use Xcode 16.4 on GitHub-hosted runners
+      - name: Use Xcode 27.2 on GitHub-hosted runners
         if: runner.environment == 'github-hosted'
-        run: echo 'DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer' >> "$GITHUB_ENV"
+        run: echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -58,14 +58,14 @@ jobs:
     name: Tests and 70% app coverage
     # Only PRs opened and triggered by the owner from this repository use the Mac.
     # Keep bot and fork workloads on GitHub-hosted runners.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && '["self-hosted","macOS","ARM64"]' || '["macos-15"]') }}
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && '["self-hosted","macOS","ARM64"]' || '["xcode-27"]') }}
     timeout-minutes: 30
     steps:
       - name: Start timing runner steps
         run: printf 'IOS_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
-      - name: Use Xcode 16.4 on GitHub-hosted runners
+      - name: Use Xcode 27.2 on GitHub-hosted runners
         if: runner.environment == 'github-hosted'
-        run: echo 'DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer' >> "$GITHUB_ENV"
+        run: echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: tests-checkout
         with:

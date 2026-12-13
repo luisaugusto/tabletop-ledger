@@ -109,32 +109,7 @@ struct StoreTests {
         try check(writeFailures == [.saveSession, .renameProfile], "Each failed journal write reports its operation once")
         try testDiagnosticRequests(at: missingParentURL, session: session, player: friend)
 
-        let scoringURL = root.appendingPathComponent("scoring.json")
-        let category = ScoreCategory(name: "Buildings")
-        let scoring = JournalStore(url: scoringURL)
-        var scored = GameSession(
-            game: "Synthetic score formats",
-            entries: [Entry(playerID: me.id, score: "19", isWinner: true, subtotals: [category.id: "-4"]),
-                      Entry(playerID: friend.id, score: "34", subtotals: [category.id: "0"])],
-            scoreFormat: .breakdown,
-            scoreCategories: [category]
-        )
-        try scoring.save(scored, players: [me, friend])
-        let breakdown = JournalStore(url: scoringURL)
-        try check(breakdown.data.sessions == [scored], "Breakdown format and both sets of scores survive reopening")
-        scored.scoreFormat = .single
-        scored.scoreCategories[0].name = "Structures"
-        try breakdown.save(scored, players: [])
-        let single = JournalStore(url: scoringURL)
-        try check(single.data.sessions == [scored], "Saving Single score preserves the edited breakdown")
-        scored = single.data.sessions[0]
-        scored.scoreFormat = .breakdown
-        try check(scored.finalScore(for: scored.entries[0]) == "-4", "Reopened subtotal is shown after switching back")
-        scored.removeScoreCategory(category.id)
-        try single.save(scored, players: [])
-        let removed = JournalStore(url: scoringURL).data.sessions[0]
-        try check(removed.entries.allSatisfy { $0.subtotals.isEmpty }, "Category removal clears every player's subtotals")
-        try check(removed.entries.map(\.score) == ["19", "34"], "Category removal preserves Single score fields")
+        try testScoringPersistence(at: root.appendingPathComponent("scoring.json"))
 
         let replayURL = root.appendingPathComponent("replay.json")
         let replayStore = JournalStore(url: replayURL)
@@ -179,7 +154,76 @@ struct StoreTests {
         print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, rename, reopen, corrupt-file protection, failed-write rollback")
         print("PASS: analytics captures successful new saves with their source, excluding edits and failed saves")
         print("PASS: journal write diagnostics route allowlisted failures, respect consent, and serialize only sanitized fields")
-        print("PASS: both scoring formats and manual winners persist through edits and category removal")
+    }
+
+    @MainActor
+    static func testScoringPersistence(at url: URL) throws {
+        let legacy = """
+        {
+          "players": [
+            {"id":"00000000-0000-0000-0000-000000000001","name":"Nora Flint","isMe":true},
+            {"id":"00000000-0000-0000-0000-000000000002","name":"Ellis Reed","isMe":false},
+            {"id":"00000000-0000-0000-0000-000000000003","name":"Juno Vale","isMe":false}
+          ],
+          "sessions": [{
+            "id":"00000000-0000-0000-0000-000000000004","game":"Synthetic legacy game","date":780000000,"rating":0,"notes":"",
+            "entries": [
+              {"id":"00000000-0000-0000-0000-000000000005","playerID":"00000000-0000-0000-0000-000000000001","score":"17","isWinner":true},
+              {"id":"00000000-0000-0000-0000-000000000006","playerID":"00000000-0000-0000-0000-000000000002","score":"7","isWinner":false},
+              {"id":"00000000-0000-0000-0000-000000000007","playerID":"00000000-0000-0000-0000-000000000003","score":"","isWinner":false}
+            ]
+          }]
+        }
+        """
+        try Data(legacy.utf8).write(to: url)
+        let store = JournalStore(url: url)
+        try check(store.error == nil && store.data.sessions.count == 1, "Open a journal written before score breakdowns")
+        var session = store.data.sessions[0]
+        try check(session.scoreFormat == .single && session.scoreCategories.isEmpty, "Legacy sessions default to Single score without categories")
+        try check(session.entries.allSatisfy { $0.subtotals.isEmpty }, "Legacy entries start without subtotals")
+        try check(session.entries.map(\.score) == ["17", "7", ""], "Legacy scores retain their stored text and blanks")
+        try check(session.entries.map { session.finalScore(for: $0) } == ["17", "7", nil], "Legacy single scores format correctly")
+        try check(session.entries.map(\.isWinner) == [true, false, false], "Legacy manual winner is preserved")
+
+        let buildings = ScoreCategory(name: "Buildings")
+        let milestones = ScoreCategory(name: "Milestones")
+        let penalties = ScoreCategory(name: "Penalties")
+        session.scoreFormat = .breakdown
+        session.scoreCategories = [buildings, milestones, penalties]
+        session.entries[0].subtotals = [buildings.id: "36", milestones.id: "0", penalties.id: "-4"]
+        session.entries[1].subtotals = [buildings.id: "41", penalties.id: "-4"]
+        try store.save(session, players: [])
+        let breakdownStore = JournalStore(url: url)
+        try check(breakdownStore.data.sessions == [session], "Reopen the selected breakdown, single scores, raw subtotals and winners")
+        var reopened = breakdownStore.data.sessions[0]
+        try check(reopened.entries.map { reopened.finalScore(for: $0) } == ["32", "37", nil], "Each player's total uses only their subtotals")
+        try check(reopened.entries.map(\.isWinner) == [true, false, false], "A higher total does not change the manual winner")
+
+        reopened.scoreFormat = .single
+        reopened.entries[0].score = "71"
+        reopened.entries[1].isWinner = true
+        reopened.scoreCategories[0].name = "Structures"
+        try breakdownStore.save(reopened, players: [])
+        let singleStore = JournalStore(url: url)
+        try check(singleStore.data.sessions == [reopened], "Reopen the edited single scores and co-winners with the inactive breakdown intact")
+        session = singleStore.data.sessions[0]
+        try check(session.entries.map { session.finalScore(for: $0) } == ["71", "7", nil], "Single format displays the edited scores")
+        session.scoreFormat = .breakdown
+        try check(session.entries[0].subtotals == [buildings.id: "36", milestones.id: "0", penalties.id: "-4"],
+                  "Switching back restores the exact positive, zero and negative subtotal text after renaming")
+        try check(session.entries.map { session.finalScore(for: $0) } == ["32", "37", nil], "Switching back restores the breakdown totals")
+
+        session.removeScoreCategory(penalties.id)
+        try check(session.entries.allSatisfy { $0.subtotals[penalties.id] == nil }, "Removal clears the category for every player")
+        try check(session.entries.map { session.finalScore(for: $0) } == ["36", "41", nil], "Removal recomputes only the affected totals")
+        let removedEntry = session.entries.remove(at: 1)
+        try singleStore.save(session, players: [])
+        let afterRemoval = JournalStore(url: url)
+        try check(afterRemoval.data.sessions == [session], "Reopen the remaining scores after removing a category and player")
+        try check(afterRemoval.data.players == store.data.players, "Removing an entry leaves the player in the roster")
+        try check(afterRemoval.data.sessions[0].entries.allSatisfy { $0.playerID != removedEntry.playerID }, "The removed player and both scores stay out of the session")
+        try check(afterRemoval.data.sessions[0].entries.map(\.score) == ["71", ""], "Removing scores preserves other players' single scores")
+        print("PASS: legacy decoding, both scoring formats, manual winners, and score removal survive reopening")
     }
 
     @MainActor

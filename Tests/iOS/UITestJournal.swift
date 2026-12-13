@@ -70,6 +70,12 @@ enum UITestJournal {
     }
 
     #if targetEnvironment(simulator)
+    private final class ConsentTestSink: AnalyticsSink {
+        func capture(_ event: ProductEvent) {}
+        func captureWriteFailure(_ operation: JournalWriteOperation) {}
+        func stopAndDiscard() {}
+    }
+
     private struct CapturedEvent: Codable {
         struct Properties: Codable {
             let source: String?
@@ -80,6 +86,14 @@ enum UITestJournal {
 
     private static func analytics(for id: UUID, environment: [String: String]) throws -> ProductAnalytics {
         switch environment["TABLETOP_LEDGER_TEST_ANALYTICS"] {
+        case "consent":
+            guard let defaults = UserDefaults(suiteName: "ledger-ui-test-consent-\(id.uuidString)") else {
+                preconditionFailure("Could not open synthetic consent preferences")
+            }
+            if environment["TABLETOP_LEDGER_TEST_LEGACY_OPT_IN"] == "1" {
+                defaults.set(true, forKey: ProductAnalytics.preferenceKey)
+            }
+            return ProductAnalytics(consent: AnalyticsConsent(defaults: defaults) { ConsentTestSink() })
         case "record":
             let url = URL.temporaryDirectory.appending(path: "ui-test-analytics-\(id.uuidString).json")
             if let expected = environment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] {

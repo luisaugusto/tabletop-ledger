@@ -30,11 +30,15 @@ struct ProfileView: View {
                     WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
                     highlights(stats)
                     ProfileSessionsLink(count: journal.sessions.count)
-                    #if !DEBUG && !targetEnvironment(simulator)
-                    if Bundle.main.bundleIdentifier == ProductAnalytics.productionBundleID {
-                        AnalyticsPreference()
+                    if let consent = store.analytics.consent {
+                        AnalyticsPreference(consent: consent)
+                    } else {
+                        #if !DEBUG && !targetEnvironment(simulator)
+                        if Bundle.main.bundleIdentifier == ProductAnalytics.productionBundleID {
+                            LegacyAnalyticsPreference()
+                        }
+                        #endif
                     }
-                    #endif
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -91,8 +95,130 @@ struct ProfileView: View {
     }
 }
 
-#if !DEBUG && !targetEnvironment(simulator)
 private struct AnalyticsPreference: View {
+    let consent: AnalyticsConsent
+
+    var body: some View {
+        AnalyticsDisclosureCard {
+            Toggle(isOn: Binding(get: { consent.isSharing }, set: consent.setSharing)) {
+                Text("Share usage analytics")
+                    .font(.headline)
+                    .foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(minHeight: 44)
+            .tint(Theme.forest)
+            .accessibilityIdentifier("share-usage-analytics")
+            .accessibilityHint("Shares app usage and diagnostic data with PostHog.")
+        } footer: {
+            Text("Player names, exact scores, notes, and photos stay in your journal. You can turn sharing off here anytime.")
+                .font(.footnote)
+                .foregroundStyle(profileSecondary)
+        }
+    }
+}
+
+struct AnalyticsConsentPrompt: View {
+    let choose: (Bool) -> Void
+
+    var body: some View {
+        AnalyticsDisclosureCard {
+            HStack(spacing: 8) {
+                Text("Share analytics?")
+                    .font(.headline)
+                    .foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+
+                Spacer(minLength: 0)
+
+                Button {
+                    choose(false)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.forest)
+                .accessibilityLabel("Close analytics prompt")
+            }
+        } footer: {
+            Text("You can change this anytime under Me → Share usage analytics.")
+                .font(.footnote)
+                .foregroundStyle(profileSecondary)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    choiceButton("Share analytics", sharing: true, fitsOnOneLine: true)
+                    choiceButton("Not now", sharing: false, fitsOnOneLine: true)
+                }
+                VStack(spacing: 8) {
+                    choiceButton("Share analytics", sharing: true)
+                    choiceButton("Not now", sharing: false)
+                }
+            }
+            .buttonStyle(.bordered)
+            .tint(Theme.forest)
+        }
+    }
+
+    private func choiceButton(_ title: LocalizedStringKey, sharing: Bool, fitsOnOneLine: Bool = false) -> some View {
+        Button {
+            choose(sharing)
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: fitsOnOneLine, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+    }
+}
+
+private struct AnalyticsDisclosureCard<Header: View, Footer: View>: View {
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let footer: () -> Footer
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header()
+
+            Text("Optional sharing with PostHog helps improve Tabletop Ledger.")
+                .font(.subheadline)
+                .foregroundStyle(profileSecondary)
+
+            Divider()
+
+            disclosure("App usage", "When you open or leave the app, which screens you visit, and actions like saving a session or sharing a recap.")
+            disclosure("Diagnostics", "Crash reports, app errors, and limited logs, such as which operation failed. These can include app and device information.")
+
+            Divider()
+
+            footer()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .profileCard()
+    }
+
+    private func disclosure(_ title: LocalizedStringKey, _ description: LocalizedStringKey) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.forest)
+                .accessibilityAddTraits(.isHeader)
+
+            Text(description)
+                .font(.footnote)
+                .foregroundStyle(profileSecondary)
+        }
+    }
+}
+
+#if !DEBUG && !targetEnvironment(simulator)
+private struct LegacyAnalyticsPreference: View {
     @AppStorage(ProductAnalytics.preferenceKey) private var sharesAnalytics = false
 
     var body: some View {

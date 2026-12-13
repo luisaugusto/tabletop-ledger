@@ -100,6 +100,17 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(narrow.height, wide.height, accuracy: 1)
     }
 
+    func testAnalyticsPromptWrapsAtNarrowAccessibilityWidth() {
+        let prompt = AnalyticsConsentPrompt { _ in }.dynamicTypeSize(.accessibility5)
+        let host = UIHostingController(rootView: prompt)
+
+        let wide = host.sizeThatFits(in: CGSize(width: 430, height: 2000))
+        let narrow = host.sizeThatFits(in: CGSize(width: 318, height: 2000))
+
+        XCTAssertEqual(narrow.width, 318, accuracy: 1)
+        XCTAssertGreaterThan(narrow.height, wide.height)
+    }
+
     func testAllSessionsRendersEmptyJournalAndUpdatesTotalWithActiveFilter() throws {
         let store = JournalStore(url: try scratch().appendingPathComponent("synthetic.json"))
         let empty = try render(NavigationStack { AllSessionsView() }.environment(store))

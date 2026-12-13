@@ -34,3 +34,10 @@ Review the scoring format disclosure in the updated **Me → Share usage analyti
 Verify observed delivery with synthetic sessions in a dedicated PostHog test project. Recheck access and retention for the production project and vendor logs. No persistent device identifiers or ad tracking are used by this capture path.
 
 The wizard dashboard’s session/screen funnels and crash/log checks do not apply to this narrower rollout. Create event counts for `play_again_used` and split `session_created` by `source`; per-event IDs intentionally cannot join those into a user-level funnel. Release rollout, dashboards, feature flags, replay, crash capture and logs are separate decisions.
+
+### Disclosure review for the PostHog iOS SDK rollout
+
+- Review the pinned SDK privacy manifest and the archive's combined privacy report. Check the required-reason APIs and collection declarations against the SDK configuration and payloads observed in the isolated test project.
+- Review the App Store Connect categories for Product Interaction, Crash Data, Other Diagnostic Data and any device or installation identifiers against those payloads. Confirm the analytics purpose, linkage and tracking answers. Check how SDK-generated identifiers associate events and whether withdrawal and a subsequent opt-in start a fresh identity.
+- Update the published privacy policy to describe the optional lifecycle, screen and feature data, crash reports, handled errors, structured logs, and associated app and device information sent to PostHog. Explain the consent and withdrawal controls, account for source IP and vendor retention, and verify that replay and ad tracking are disabled.
+- Match the launch and Me disclosures to the verified payloads. Check automatic diagnostic fields for raw error text and journal content before enabling production delivery.

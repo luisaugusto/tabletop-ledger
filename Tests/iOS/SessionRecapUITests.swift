@@ -67,7 +67,7 @@ final class SessionRecapUITests: XCTestCase {
 
     func testPlayAgainAndManualSaveOpenNewDetailsAndReturnToHistory() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "65"])
-        let app = try launch(journalWith: session, recordAnalytics: true)
+        let app = try launch(journalWith: session, analytics: "record")
         openSavedSession(session, in: app)
 
         tapSessionAction("Play Again", in: app)
@@ -113,7 +113,13 @@ final class SessionRecapUITests: XCTestCase {
     func testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "72", "65", " \t "],
                                   winners: [0, 1], photo: boardPhoto())
-        let app = try launch(journalWith: session)
+        let app = try launch(journalWith: session, analytics: "consent")
+        let decline = app.buttons["Not now"]
+        XCTAssertTrue(decline.waitForExistence(timeout: 10))
+        for _ in 0..<6 where !decline.isHittable { app.swipeUp() }
+        XCTAssertTrue(decline.isHittable)
+        decline.tap()
+        XCTAssertTrue(decline.waitForNonExistence(timeout: 8))
         openSavedSession(session, in: app)
         openPreview(in: app)
         let image = app.images["recap-preview-image"]
@@ -161,6 +167,7 @@ final class SessionRecapUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(historyRow(for: session, in: app).wait(for: \.isHittable, toEqual: true, timeout: 15),
                       "Expected the seed session after the app verified the saved journal bytes")
+        XCTAssertFalse(app.buttons["Close analytics prompt"].exists)
     }
 
     private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,
@@ -203,7 +210,7 @@ final class SessionRecapUITests: XCTestCase {
                            rating: 4, notes: "Synthetic private rematch notes", photo: photo)
     }
 
-    private func launch(journalWith session: GameSession, recordAnalytics: Bool = false) throws -> XCUIApplication {
+    private func launch(journalWith session: GameSession, analytics: String? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         let fixture = JournalData(players: players, sessions: [session])
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -211,7 +218,7 @@ final class SessionRecapUITests: XCTestCase {
             "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(fixture).base64EncodedString(),
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString
         ]
-        if recordAnalytics { app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "record" }
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = analytics
         app.launch()
         return app
     }

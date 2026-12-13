@@ -11,8 +11,23 @@ enum ProductEvent: Equatable {
 }
 
 struct ProductAnalytics {
-    let capture: (ProductEvent) -> Void
+    let consent: AnalyticsConsent?
+    let capture: @MainActor (ProductEvent) -> Void
     static let disabled = ProductAnalytics { _ in }
+
+    init(_ capture: @escaping @MainActor (ProductEvent) -> Void) {
+        consent = nil
+        self.capture = capture
+    }
+
+    @MainActor init(consent: AnalyticsConsent) {
+        self.consent = consent
+        capture = consent.capture
+    }
+
+    @MainActor func captureWriteFailure(_ operation: JournalWriteOperation) {
+        consent?.captureWriteFailure(operation)
+    }
 
     func gated(by isEnabled: @escaping () -> Bool) -> Self {
         ProductAnalytics { event in

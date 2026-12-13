@@ -32,12 +32,6 @@ struct ProfileView: View {
                     ProfileSessionsLink(count: journal.sessions.count)
                     if let consent = store.analytics.consent {
                         AnalyticsPreference(consent: consent)
-                    } else {
-                        #if !DEBUG && !targetEnvironment(simulator)
-                        if Bundle.main.bundleIdentifier == ProductAnalytics.productionBundleID {
-                            LegacyAnalyticsPreference()
-                        }
-                        #endif
                     }
                 }
                 .padding(.horizontal, 20)
@@ -111,7 +105,7 @@ private struct AnalyticsPreference: View {
             .accessibilityIdentifier("share-usage-analytics")
             .accessibilityHint("Shares app usage and diagnostic data with PostHog.")
         } footer: {
-            Text("Player names, exact scores, notes, and photos stay in your journal. You can turn sharing off here anytime.")
+            Text("Sharing includes app usage, screens, and diagnostic reports. Player names, scores, notes, and photos stay in your journal. You can turn sharing off here anytime.")
                 .font(.footnote)
                 .foregroundStyle(profileSecondary)
         }
@@ -145,7 +139,7 @@ struct AnalyticsConsentPrompt: View {
                 .accessibilityLabel("Close analytics prompt")
             }
         } footer: {
-            Text("You can change this anytime under Me → Share usage analytics.")
+            Text("PostHog receives app usage, screen visits, and diagnostic reports. You can change this anytime under Me → Share usage analytics.")
                 .font(.footnote)
                 .foregroundStyle(profileSecondary)
 
@@ -217,23 +211,7 @@ private struct AnalyticsDisclosureCard<Header: View, Footer: View>: View {
     }
 }
 
-#if !DEBUG && !targetEnvironment(simulator)
-private struct LegacyAnalyticsPreference: View {
-    @AppStorage(ProductAnalytics.preferenceKey) private var sharesAnalytics = false
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle("Share usage analytics", isOn: $sharesAnalytics)
-                .tint(Theme.forest)
-            Text("Optional. Shares new session saves and Play Again use with PostHog, including how each new session started and which scoring format it used. Scores and other journal details stay in your journal. You can turn this off anytime.")
-                .font(.footnote)
-                .foregroundStyle(profileSecondary)
-        }
-        .padding(16)
-        .profileCard()
-    }
-}
-#endif
 
 struct ProfileSessionsLink: View {
     let count: Int

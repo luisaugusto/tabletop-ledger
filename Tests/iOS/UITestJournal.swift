@@ -106,19 +106,15 @@ enum UITestJournal {
 
             var captured: [CapturedEvent] = []
             try JSONEncoder().encode(captured).write(to: url, options: .atomic)
-            return .postHog(projectToken: "phc_synthetic_test") { request in
-                guard let body = request.httpBody else { preconditionFailure("Missing test analytics request body") }
+            return ProductAnalytics { event in
+                let value = event.sdkCapture
+                captured.append(CapturedEvent(event: value.name, properties: .init(source: value.properties["source"] as? String)))
                 do {
-                    captured.append(try JSONDecoder().decode(CapturedEvent.self, from: body))
                     try JSONEncoder().encode(captured).write(to: url, options: .atomic)
                 } catch {
                     preconditionFailure("Could not record the synthetic analytics event")
                 }
             }
-        case "posthog":
-            guard let token = environment["TABLETOP_LEDGER_POSTHOG_TEST_PROJECT_TOKEN"],
-                  token.hasPrefix("phc_"), token.count > 4 else { return .disabled }
-            return .postHogProject(projectToken: token)
         default:
             return .disabled
         }

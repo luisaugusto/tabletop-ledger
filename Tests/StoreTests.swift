@@ -256,7 +256,7 @@ struct StoreTests {
         try store.save(replay, players: [], creationSource: .playAgain)
         try expectFailure { try unwritable.save(session, players: []) }
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
-        try check(sink.events == [.playAgainUsed, .sessionCreated(source: .playAgain)],
+        try check(sink.events == [.playAgainUsed, .sessionCreated(source: .playAgain, scoreMode: .single)],
                   "The sink gets one event per action and one creation per successful insert")
         try check(sink.writeFailures == [.saveSession, .renameProfile],
                   "Handled write failures contain only the allowlisted operation")

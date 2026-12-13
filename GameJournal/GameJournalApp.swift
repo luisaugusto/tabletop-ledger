@@ -1,12 +1,5 @@
-import OSLog
 import PostHog
 import SwiftUI
-
-// The project token is a public client-side key designed to ship in the app binary, so it is safe here.
-// Xcode scheme env vars (POSTHOG_PROJECT_TOKEN / POSTHOG_HOST) are only an optional local override:
-// they are absent in Archive/Release builds, so a value always ships in the binary.
-private let posthogProjectToken = "phc_wJXNaQwUcPyxjb3ij7k8oZ5YaDcE8JkuJr6wVsYroxbE"
-private let posthogHost = "https://us.i.posthog.com"
 
 private struct OpenSavedSessionKey: EnvironmentKey {
     static let defaultValue: (UUID) -> Void = { _ in }
@@ -26,10 +19,6 @@ private extension EnvironmentValues {
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [SessionRoute] = []
     @State private var profileNavigationID: UUID?
-
-    init() {
-        Self.configurePostHog()
-    }
 
     var body: some Scene {
         WindowGroup {
@@ -71,35 +60,6 @@ private extension EnvironmentValues {
             }
             #else
             journal
-            #endif
-        }
-    }
-
-    private static func configurePostHog() {
-        let environment = ProcessInfo.processInfo.environment
-        let envToken = environment["POSTHOG_PROJECT_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = (envToken?.isEmpty == false ? envToken : nil) ?? posthogProjectToken
-        let envHost = environment["POSTHOG_HOST"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let host = (envHost?.isEmpty == false ? envHost : nil) ?? posthogHost
-
-        if !token.isEmpty {
-            let config = PostHogConfig(projectToken: token, host: host)
-            config.captureApplicationLifecycleEvents = true
-            config.errorTrackingConfig.autoCapture = true
-            config.logs.serviceName = "game-journal-ios"
-            #if DEBUG
-            config.debug = true
-            config.logs.environment = "debug"
-            #else
-            config.logs.environment = "production"
-            #endif
-            PostHogSDK.shared.setup(config)
-            // Logs are manual-capture only: only lines emitted through PostHogSDK.shared.logger are exported.
-            PostHogSDK.shared.logger?.info("app launched")
-        } else {
-            #if DEBUG
-            Logger(subsystem: Bundle.main.bundleIdentifier ?? "GameJournal", category: "PostHog")
-                .error("POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured")
             #endif
         }
     }
@@ -664,7 +624,6 @@ struct SessionDetail: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button("Play Again", systemImage: "arrow.clockwise") {
-                                PostHogSDK.shared.capture("session_play_again_started", properties: ["player_count": session.entries.count])
                                 sheet = .replay(session.playAgainDraft())
                                 store.analytics.capture(.playAgainUsed)
                             }

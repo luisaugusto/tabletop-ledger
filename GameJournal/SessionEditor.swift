@@ -81,7 +81,7 @@ struct SessionEditor: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { discard = true } } }
         .interactiveDismissDisabled()
-        .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) { Button("Discard changes", role: .destructive) { PostHogSDK.shared.capture("session_editor_discarded"); dismiss() }; Button("Keep editing", role: .cancel) {} }
+        .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) { Button("Discard changes", role: .destructive) { PostHogSDK.shared.capture("session_editor_discarded", properties: ["source": creationSource.rawValue]); dismiss() }; Button("Keep editing", role: .cancel) {} }
         .alert("Couldn’t complete that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
         .sheet(isPresented: $showCamera) { CameraPicker { image in if let image { session.photo = resized(image); PostHogSDK.shared.capture("session_photo_added", properties: ["source": "camera"]) }; showCamera = false } }
         .task(id: photoItem) {
@@ -431,16 +431,15 @@ struct SessionEditor: View {
         do {
             let sessionPlayers = players.filter { player in session.entries.contains { $0.playerID == player.id } }
             try store.save(session, players: sessionPlayers, creationSource: creationSource)
-            PostHogSDK.shared.capture("session_saved", properties: [
+            if isEdit { PostHogSDK.shared.capture("session_saved", properties: [
                 "is_edit": isEdit,
                 "player_count": session.entries.count,
                 "winner_count": session.entries.filter(\.isWinner).count,
                 "score_format": session.scoreFormat.rawValue,
                 "score_category_count": session.scoreCategories.count,
-                "rating": session.rating,
                 "has_photo": session.photo != nil,
                 "has_notes": !session.notes.isEmpty
-            ])
+            ]) }
             PostHogSDK.shared.logger?.info("session saved", attributes: [
                 "is_edit": isEdit,
                 "player_count": session.entries.count
@@ -448,7 +447,6 @@ struct SessionEditor: View {
             onSave(session.id)
             dismiss()
         } catch {
-            PostHogSDK.shared.logger?.error("session save failed", attributes: ["is_edit": isEdit])
             self.error = "Your session was not saved. \(error.localizedDescription)"
         }
     }

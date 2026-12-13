@@ -28,7 +28,9 @@ import Observation
         if let index = existingIndex { next.sessions[index] = session }
         else { next.sessions.append(session) }
         try persist(next)
-        if existingIndex == nil { analytics.capture(.sessionCreated(source: creationSource)) }
+        if existingIndex == nil {
+            analytics.capture(.sessionCreated(source: creationSource, scoreMode: session.scoreFormat))
+        }
     }
     func renameMe(_ name: String) throws {
         var next = data

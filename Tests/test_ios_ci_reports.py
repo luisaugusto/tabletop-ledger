@@ -25,6 +25,7 @@ class IOSCIReportTests(unittest.TestCase):
             bin_dir = root / "bin"
             bin_dir.mkdir()
             stubs = {
+                "uname": '#!/bin/bash\ntest "$1" = -m && echo "${FIXTURE_ARCH:-arm64}"\n',
                 "uuidgen": "#!/bin/bash\necho fixture-uuid\n",
                 "xcrun": """#!/bin/bash
 set -eu
@@ -39,6 +40,8 @@ esac
 """,
                 "xcodebuild": """#!/bin/bash
 set -eu
+args=" $* "
+[[ "$args" == *" ARCHS=${FIXTURE_ARCH:-arm64} "* && "$args" == *" ONLY_ACTIVE_ARCH=YES "* ]]
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -resultBundlePath ]]; then
     mkdir "$2"
@@ -60,9 +63,9 @@ exit 2
             first = subprocess.run(command, env=env, capture_output=True, text=True)
             self.assertEqual(first.returncode, 1)
             self.assertIn("Remove or move", first.stderr)
-            for attempt in (1, 2):
+            for attempt, arch in enumerate(("arm64", "x86_64"), start=1):
                 report = root / f"attempt {attempt}"
-                result = subprocess.run(command, env={**env, "IOS_TEST_REPORT_DIR": str(report)},
+                result = subprocess.run(command, env={**env, "IOS_TEST_REPORT_DIR": str(report), "FIXTURE_ARCH": arch},
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue((report / "TestResults.xcresult").is_dir())

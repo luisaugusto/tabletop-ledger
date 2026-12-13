@@ -1,10 +1,12 @@
 # PR tests and application coverage
 
 `.github/workflows/pr-tests.yml` runs on pull request `opened`, `reopened`, and
-`synchronize` events. The check is **Tests and 70% app coverage**. It uses
-`macos-15`, Xcode 16.4, read-only `contents` permission, and checkout without
-persisted credentials. No developer account, provisioning profile, packages, or
-third-party test dependencies are required. Simulator signing is local ad-hoc.
+`synchronize` events. The check is **Tests and 70% app coverage**. Owner PRs
+from this repository triggered by the owner use the self-hosted Mac and its
+selected Xcode. Other PRs use `macos-15` and Xcode 16.4. The workflow uses
+read-only `contents` permission and checkout without persisted credentials.
+No developer account, provisioning profile, packages, or third-party test
+dependencies are required. Simulator signing is local ad-hoc.
 
 ## Run the same checks locally
 
@@ -64,6 +66,50 @@ artifact. A local repeat run still refuses to reuse the default
 `IOS_TEST_REPORT_DIR` to a new directory and point the coverage command at it.
 Any compiler or test failure exits nonzero. The workflow's coverage step also runs after test
 failure to report missing coverage; it cannot turn a failed test job green.
+
+## Self-hosted iOS CI baseline (GH-93)
+
+The **iOS CI timing** section of the Actions summary measures runner steps from
+the first timing step through the start of the summary. It includes Foundation
+Swift and LCOV, Simulator device creation, the Xcode build and test command,
+XCTest bundle and suite durations, the five slowest timed UI cases, coverage,
+and the upload window. A duration marked `(cases)` is the sum of recorded case
+durations for that group. Failed jobs can retain partial timings and failed case
+names. A cancellation can end the job before the summary is written.
+
+For the baseline, an authorized maintainer can use the initial owner PR run and
+re-run all jobs after each attempt finishes until there are three comparable
+successes. Use the same tested SHA, self-hosted runner ID, Xcode version and build,
+iOS runtime, and workflow settings for each attempt. The summary records the
+tested workflow SHA, Xcode version and runtime. Record the runner ID from Actions
+and the combined application line coverage from the coverage summary.
+
+Use the completed **Tests and 70% app coverage** job record for each specific
+attempt. Queue delay is job `started_at` minus job `created_at`. Full job
+elapsed is job `completed_at` minus job `started_at`. The completed record also
+has the upload step's start and finish timestamps. If a timestamp is absent,
+record that duration as unavailable. The runner's upload window also includes
+the transitions between steps.
+
+To format job timestamps, supply the Actions job object for that job ID to the
+offline timing script. For a maintainer with repository read access, the command
+below retrieves the object and prints the three durations.
+
+```sh
+gh api 'repos/OWNER/REPO/actions/jobs/JOB_ID' | python3 -B scripts/ci/ios_ci_timing.py --job-json
+```
+
+Record each successful job link and attempt below, then take the middle of the
+three **full job elapsed** values. Keep a separate log of failed, cancelled, and
+incomparable attempts, with their links, outcomes, and any retries they prompted.
+
+| Successful job link | Attempt | Queue delay | Full job elapsed | Swift executables | App-hosted cases | UI cases | Combined coverage |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pending | | | | | | | |
+| Pending | | | | | | | |
+| Pending | | | | | | | |
+
+**Tested SHA, runner ID, toolchain, runtime, and median** pending hosted runs.
 
 ## What is measured
 

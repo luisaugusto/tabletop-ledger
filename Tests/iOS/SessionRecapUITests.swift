@@ -93,7 +93,9 @@ final class SessionRecapUITests: XCTestCase {
         tapSessionAction("Play Again", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         editor.buttons["Cancel"].tap()
-        app.buttons["Keep editing"].tap()
+        let keepEditing = app.alerts["Discard unsaved changes?"].buttons["Keep editing"]
+        XCTAssertTrue(keepEditing.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        keepEditing.tap()
         XCTAssertTrue(editor.buttons["Cancel"].wait(for: \.isHittable, toEqual: true, timeout: 8))
         app.tapSaveSession()
 

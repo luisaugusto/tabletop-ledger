@@ -93,7 +93,7 @@ struct SessionEditor: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { discard = true } } }
         .interactiveDismissDisabled()
-        .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) {
+        .alert("Discard unsaved changes?", isPresented: $discard) {
             Button("Discard changes", role: .destructive) {
                 if isNewSession {
                     store.analytics.capture(.sessionEditorDiscarded(source: creationSource))

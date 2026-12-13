@@ -28,9 +28,22 @@ if [[ -e "$report_dir/TestResults.xcresult" ]]; then
   exit 1
 fi
 rm -f "$report_dir/coverage.json" "$report_dir/coverage.md"
+timings="$report_dir/ios-timings.tsv"
+: > "$timings" || true
+phase=simulator-setup
+phase_started=$SECONDS
+record_phase() {
+  printf '%s\t%s\t%s\n' "$phase" "$((SECONDS - phase_started))" "$1" >> "$timings" || true
+}
+next_phase() {
+  record_phase 0
+  phase=$1
+  phase_started=$SECONDS
+}
 # Inspect runtime metadata only; never select, erase, or boot an existing device.
 device=''
 cleanup() {
+  record_phase "$?"
   if [[ -n "$device" ]]; then
     xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
     xcrun simctl delete "$device"
@@ -53,7 +66,9 @@ if not runtimes:
 print(max(runtimes, key=lambda r: tuple(map(int, r['version'].split('.'))))['identifier'])
 PY
 )
+printf '%s\n' "$runtime" > "$report_dir/runtime.txt" || true
 device=$(xcrun simctl create "Ledger CI $(uuidgen)" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro "$runtime")
+next_phase xcodebuild
 xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
   -configuration Debug -destination "platform=iOS Simulator,id=$device" \
   -derivedDataPath build/ci/DerivedData \
@@ -61,4 +76,5 @@ xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
   -disableAutomaticPackageResolution -parallel-testing-enabled NO \
   -enableCodeCoverage YES -resultBundlePath "$report_dir/TestResults.xcresult" \
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test
+next_phase coverage-export
 xcrun xccov view --report --json "$report_dir/TestResults.xcresult" > "$report_dir/coverage.json"

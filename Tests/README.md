@@ -1,10 +1,12 @@
 # PR tests and application coverage
 
 `.github/workflows/pr-tests.yml` runs on pull request `opened`, `reopened`, and
-`synchronize` events. The check is **Tests and 70% app coverage**. It uses
-`macos-15`, Xcode 16.4, read-only `contents` permission, and checkout without
-persisted credentials. No developer account, provisioning profile, packages, or
-third-party test dependencies are required. Simulator signing is local ad-hoc.
+`synchronize` events. The check is **Tests and 70% app coverage**. Owner PRs
+from this repository triggered by the owner use the self-hosted Mac and its
+selected Xcode. Other PRs use `macos-15` and Xcode 16.4. The workflow uses
+read-only `contents` permission and checkout without persisted credentials.
+No developer account, provisioning profile, packages, or third-party test
+dependencies are required. Simulator signing is local ad-hoc.
 
 ## Run the same checks locally
 
@@ -65,6 +67,84 @@ artifact. A local repeat run still refuses to reuse the default
 Any compiler or test failure exits nonzero. The workflow's coverage step also runs after test
 failure to report missing coverage; it cannot turn a failed test job green.
 
+## Self-hosted iOS CI baseline (GH-93)
+
+The **iOS CI timing** section of the Actions summary measures runner steps from
+the first timing step through the start of the summary. It includes Foundation
+Swift and LCOV, Simulator device creation, the Xcode build and test command,
+XCTest bundle and suite durations, the five slowest timed UI cases, coverage,
+and the upload window. A duration marked `(cases)` is the sum of recorded case
+durations for that group. Failed jobs can retain partial timings and failed case
+names. A cancellation can end the job before the summary is written.
+
+For the baseline, an authorized maintainer can use the initial owner PR run and
+re-run all jobs after each attempt finishes until there are three comparable
+successes. Use the same tested SHA, self-hosted runner ID, Xcode version and build,
+iOS runtime, and workflow settings for each attempt. The summary records the
+tested workflow SHA, Xcode version and runtime. Record the runner ID from Actions
+and the combined application line coverage from the coverage summary.
+
+Use the completed **Tests and 70% app coverage** job record for each specific
+attempt. Queue delay is job `started_at` minus job `created_at`. Full job
+elapsed is job `completed_at` minus job `started_at`. The completed record also
+has the upload step's start and finish timestamps. If a timestamp is absent,
+record that duration as unavailable. The runner's upload window also includes
+the transitions between steps.
+
+To format job timestamps, supply the Actions job object for that job ID to the
+offline timing script. For a maintainer with repository read access, the command
+below retrieves the object and prints the three durations.
+
+```sh
+gh api 'repos/OWNER/REPO/actions/jobs/JOB_ID' | python3 -B scripts/ci/ios_ci_timing.py --job-json
+```
+
+Record each successful job link and attempt below, then take the middle of the
+three **full job elapsed** values. Keep a separate log of failed, cancelled, and
+incomparable attempts, with their links, outcomes, and any retries they prompted.
+
+| Successful job link | Attempt | Queue delay | Full job elapsed | Swift executables | App-hosted cases | UI cases | Combined coverage |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pending | | | | | | | |
+| Pending | | | | | | | |
+| Pending | | | | | | | |
+
+**Tested SHA, runner ID, toolchain, runtime, and median** pending hosted runs.
+
+## Scoring coverage and timing (GH-94)
+
+`ScoringUITests.testEditingAndReopeningScoringFormats` starts with an isolated,
+synthetic session that already has single scores, players, and an inactive
+breakdown. It uses the editor to add a category, enter a subtotal, save, and
+verify the same session after relaunch. It also saves a switch back to single
+scores and reopens the editor to verify both sets of scores.
+
+| Assertion | Where it runs |
+| --- | --- |
+| A new session defaults to Single score and keeps its entered score after relaunch | `SessionEditorUITests.testRecentTitlesAndManualEntry` checks the picker, the score in the reopened editor, and the saved summary after its existing relaunch. |
+| Journals without score format, category, or subtotal keys open as Single score, including existing scores, blanks, and the winner | `testScoringPersistence` in `Tests/StoreTests.swift` writes the legacy JSON to a temporary journal and checks the decoded session. |
+| Blank subtotals, explicit zero, signed sums, and invalid values | `Tests/main.swift` checks parsing and calculated totals. `testScoringPersistence` checks the exact positive, zero, negative, and missing subtotal data across saves in both formats. |
+| Editing and switching formats, totals for each player, and manual winners including co-winners | `ScoringUITests` checks the editor and saved summaries. `testScoringPersistence` reopens both formats from disk and checks the active format, scores, and winners. |
+| Invalid input blocks saving and switching, reveals the correct card, and clears when repaired | `ScoringUITests` drives the segmented control, Save, and the subtotal field. |
+| Category name trimming, empty-name validation, renaming, removal and cancellation | `ScoringUITests` exercises the category sheet and disclosure controls. `Tests/main.swift` and `testScoringPersistence` check the retained and removed subtotals and recomputed totals. |
+| Removing or re-adding a player affects both formats | `ScoringUITests` checks cancellation, removal, and the blank controls for the re-added player. `testScoringPersistence` reopens the journal to verify the removal and the retained roster and scores. |
+
+Compare successful full checks using the GH-93 runner, Xcode, and runtime
+criteria above. Collect suite durations from the **iOS CI timing** summary and
+job elapsed from the completed **Tests and 70% app coverage** job. Include
+`SessionEditorUITests` and UI total so the comparison accounts for the new
+location of the single-score check. The issue supplies two reference timings.
+Comparable job records and the GH-94 full check result are pending.
+
+| Metric | Issue reference | Comparable before | Comparable after |
+| --- | ---: | ---: | ---: |
+| `ScoringUITests` | 3m 33s | Pending | Pending |
+| Breakdown round trip (legacy before, seeded after) | 2m 39s | Pending | Pending |
+| `SessionEditorUITests` | | Pending | Pending |
+| UI total | | Pending | Pending |
+| Full job elapsed | | Pending | Pending |
+| Combined app line coverage | | Pending | Pending |
+
 ## What is measured
 
 The shared scheme instruments the **GameJournal application target**. The iOS
@@ -87,9 +167,6 @@ the Players tab with either the player list or its empty state.
 points, keyboard dismissal, and persistence across launches.
 `SessionRecapUITests` opens a saved session from History and verifies the recap
 preview, native share sheet, and saved journal bytes after dismissal.
-
-`ScoringUITests` drives taps and keyboard input in the session editor, then
-relaunches the app against the same isolated journal to verify saved scores.
 
 `Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
 regression executables. They check model and persistence behavior, including

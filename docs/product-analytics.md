@@ -2,21 +2,21 @@
 
 | Event | When it fires | Event fields |
 | --- | --- | --- |
-| `session_created` | After the app successfully writes a new session to the journal. Editing an existing session and failed saves do not emit this event. | `source` is `manual` for **Log game** or `play_again` for a saved replay. |
+| `session_created` | After the app successfully writes a new session to the journal. Editing an existing session and failed saves do not emit this event. | `source` is `manual` for **Log game** or `play_again` for a saved replay. `score_mode` is `single` or `breakdown` from the saved session's scoring format. |
 | `session_editor_discarded` | Once when the player confirms **Discard changes** for a new session draft. | `source` is `manual` for **Log game** or `play_again` for **Play Again**. |
 | `play_again_used` | When **Play Again** opens a new draft. Discarding the draft still counts as opening it. | None. |
 
-Count replay starts from `play_again_used`. Compare aggregate `session_created` and `session_editor_discarded` counts by `source` over the same reporting period. Each event has a new random `distinct_id` required by PostHog's capture API. The payload carries no identifier shared across events.
+Count replay starts from `play_again_used`. Compare aggregate `session_created` and `session_editor_discarded` counts by `source` over the same reporting period. For breakdown usage, divide the `breakdown` count by the sum of the `single` and `breakdown` counts. This measures new saves from opted-in users on app versions that report `score_mode`. Each event has a new random `distinct_id` required by PostHog's capture API. The payload carries no identifier shared across events.
 
 ## Collection controls and defaults
 
-The wrapper uses PostHog's capture API directly, with no SDK dependency. The request body has only the public ingestion token, one of the event names above, and a fixed property schema. `$process_person_profile` is `false` and `$geoip_disable` is `true` on every event. Lifecycle, screen and UI autocapture, session replay, identity linking, feature flags, experiments and error capture are disabled. Contact and player data, journal IDs, titles, scores, notes, photos and error messages stay out of the payload.
+The wrapper uses PostHog's capture API directly, with no SDK dependency. The request body has only the public ingestion token, one of the event names above, and a fixed property schema. `$process_person_profile` is `false` and `$geoip_disable` is `true` on every event. Lifecycle, screen and UI autocapture, session replay, identity linking, feature flags, experiments and error capture are disabled. Contact and player data, journal IDs, titles, scores, score category names, notes, photos and error messages stay out of the payload.
 
 Analytics is off by default. In the production app on a device, **Me → Share usage analytics** controls whether a new event can send a request. The preference stays local and is checked at capture time; turning it off stops new requests but cannot recall already-sent events. Debug, Simulator, and PR Preview builds do not contact the production project. A Debug Simulator can use a separately configured test token with a synthetic journal. The HTTPS client uses an ephemeral session with cookies, credential storage, caching and redirects disabled. It sends a fixed user agent and language preference. The app keeps no upload queue and schedules no retries. A failed capture cannot block a journal save. Network infrastructure can see the source IP even with GeoIP enrichment disabled.
 
 ## Verify with synthetic sessions
 
-The native UI test confirms a discard and saves a draft from each source. It also discards an edit to a saved session, cancels a discard confirmation, and backgrounds and exits the app with a new draft open. It verifies the exact event sequence from serialized PostHog requests on relaunch. App-hosted tests check consent toggling, the payload allowlist, and per-event IDs. These tests use offline sinks. [Local verification](../Tests/README.md#symphony-local-verification)
+The native UI test confirms a discard and saves a draft from each source. It also discards an edit to a saved session, cancels a discard confirmation, and backgrounds and exits the app with a new draft open. On relaunch it checks the ordered event names and sources recorded from serialized PostHog requests. App-hosted tests check consent toggling, both scoring formats, the payload allowlist, and per-event IDs. The store tests verify successful new saves in both scoring formats, including saves with analytics turned off. These checks run offline. [Local verification](../Tests/README.md#symphony-local-verification)
 
 For a supervised check of PostHog receipt, use a dedicated test simulator and a disposable US PostHog project with synthetic data only. Confirm that the project's IP handling, access and deletion settings support this test before uploading. Limit access to the maintainer and delete the project after verification, within seven days of the first upload. Keep ingestion tokens out of source, logs and shared schemes.
 
@@ -30,6 +30,8 @@ Start the app, log a synthetic game, edit that saved game, discard a manual draf
 
 ## Before shipping
 
-Verify observed delivery with synthetic sessions in a dedicated PostHog test project. Recheck access and retention for the production project and vendor logs. Review the revised wording under **Me → Share usage analytics** and publish the updated privacy policy covering explicit draft discards before releasing this event. Verify that App Store Connect disclosures reflect Product Interaction for Analytics. No persistent device identifiers or ad tracking are used by this capture path.
+Review the disclosure of explicit draft discards and scoring format in **Me → Share usage analytics** and the privacy policy. Update the published policy and confirm that App Store Connect disclosures reflect Product Interaction for Analytics before submitting an analytics-enabled build.
+
+Verify observed delivery with synthetic sessions in a dedicated PostHog test project. Recheck access and retention for the production project and vendor logs. No persistent device identifiers or ad tracking are used by this capture path.
 
 Release rollout, dashboards, feature flags, replay, crash capture and logs are separate decisions.

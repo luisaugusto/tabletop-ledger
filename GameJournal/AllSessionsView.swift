@@ -69,7 +69,7 @@ struct AllSessionsView: View {
         }
         .background(Theme.cream)
         .navigationTitle("All Sessions")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

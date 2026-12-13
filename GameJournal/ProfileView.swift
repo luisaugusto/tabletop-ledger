@@ -41,6 +41,7 @@ struct ProfileView: View {
             }
             .background(Theme.cream)
             .navigationTitle(me.name)
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: SessionRoute.self) { $0.destination }
             .toolbarBackground(Theme.cream, for: .navigationBar)
             .toolbar {
@@ -96,7 +97,7 @@ private struct AnalyticsPreference: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Share usage analytics", isOn: $sharesAnalytics)
                 .tint(Theme.forest)
-            Text("Optional. Uses PostHog to count when you save or discard a new session draft and when you open Play Again. No journal content is sent. You can turn this off anytime.")
+            Text("Optional. Uses PostHog to count when you save or confirm discarding a new session draft and when you open Play Again. Saves and discards include how the draft started. Saves also include the scoring format. Scores and other journal details stay in your journal. You can turn this off anytime.")
                 .font(.footnote)
                 .foregroundStyle(profileSecondary)
         }

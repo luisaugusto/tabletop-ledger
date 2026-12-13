@@ -153,26 +153,30 @@ final class ApplicationTests: XCTestCase {
         analytics.capture(.sessionEditorDiscarded(source: .manual))
         XCTAssertTrue(requests.isEmpty)
         allowed = true
-        analytics.capture(.sessionCreated(source: .manual))
+        analytics.capture(.sessionCreated(source: .manual, scoreMode: .single))
         XCTAssertEqual(requests.count, 1)
         allowed = false
         analytics.capture(.playAgainUsed)
         analytics.capture(.sessionEditorDiscarded(source: .playAgain))
+        analytics.capture(.sessionCreated(source: .playAgain, scoreMode: .breakdown))
         XCTAssertEqual(requests.count, 1)
     }
 
     func testPostHogRequestsContainOnlyAllowedEventsAndProperties() throws {
         var requests: [URLRequest] = []
         let analytics = ProductAnalytics.postHog(projectToken: "phc_synthetic_test") { requests.append($0) }
-        analytics.capture(.sessionCreated(source: .manual))
+        analytics.capture(.sessionCreated(source: .manual, scoreMode: .single))
         analytics.capture(.playAgainUsed)
-        analytics.capture(.sessionCreated(source: .playAgain))
+        analytics.capture(.sessionCreated(source: .playAgain, scoreMode: .breakdown))
         analytics.capture(.sessionEditorDiscarded(source: .manual))
         analytics.capture(.sessionEditorDiscarded(source: .playAgain))
 
-        let expected: [(event: String, source: String?)] = [
-            ("session_created", "manual"), ("play_again_used", nil), ("session_created", "play_again"),
-            ("session_editor_discarded", "manual"), ("session_editor_discarded", "play_again")
+        let expected: [(event: String, source: String?, scoreMode: String?)] = [
+            ("session_created", "manual", "single"),
+            ("play_again_used", nil, nil),
+            ("session_created", "play_again", "breakdown"),
+            ("session_editor_discarded", "manual", nil),
+            ("session_editor_discarded", "play_again", nil)
         ]
         XCTAssertEqual(requests.count, expected.count)
         var distinctIDs: Set<UUID> = []
@@ -191,8 +195,10 @@ final class ApplicationTests: XCTestCase {
             let properties = try XCTUnwrap(payload["properties"] as? [String: Any])
             var keys: Set<String> = ["distinct_id", "$process_person_profile", "$geoip_disable"]
             if event.source != nil { keys.insert("source") }
+            if event.scoreMode != nil { keys.insert("score_mode") }
             XCTAssertEqual(Set(properties.keys), keys)
             XCTAssertEqual(properties["source"] as? String, event.source)
+            XCTAssertEqual(properties["score_mode"] as? String, event.scoreMode)
             XCTAssertEqual(properties["$process_person_profile"] as? Bool, false)
             XCTAssertEqual(properties["$geoip_disable"] as? Bool, true)
             let id = try XCTUnwrap(properties["distinct_id"] as? String)

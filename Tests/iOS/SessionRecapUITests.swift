@@ -165,8 +165,12 @@ final class SessionRecapUITests: XCTestCase {
 
     private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,
                                    file: StaticString = #filePath, line: UInt = #line) {
-        let close = shareSheet.buttons["Close"].firstMatch
-        if close.exists && close.isHittable {
+        // The remote activity UI loads asynchronously. On newer iOS builds its
+        // native Close button has a distinct accessibility identifier.
+        let close = shareSheet.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "header.closeButton", "Close"
+        )).firstMatch
+        if close.wait(for: \.isHittable, toEqual: true, timeout: 5) {
             close.tap()
             if shareSheet.waitForNonExistence(timeout: 4) { return }
         }

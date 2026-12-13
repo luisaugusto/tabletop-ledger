@@ -108,7 +108,9 @@ struct SessionRecapSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("share-recap-image")
                 .sheet(isPresented: $showingShareSheet) {
-                    RecapShareSheet(item: output.item, image: output.image, title: recap.game, analytics: analytics)
+                    RecapShareSheet(item: output.item, image: output.image, title: recap.game, analytics: analytics) {
+                        showingShareSheet = false
+                    }
                 }
             }
         }
@@ -164,6 +166,7 @@ struct RecapShareSheet: UIViewControllerRepresentable {
     let image: UIImage
     let title: String
     let analytics: ProductAnalytics
+    var onFinish: () -> Void = {}
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         makeActivityViewController()
@@ -182,10 +185,12 @@ struct RecapShareSheet: UIViewControllerRepresentable {
 
         let controller = UIActivityViewController(activityItemsConfiguration: configuration)
         var didFinish = false
-        controller.completionWithItemsHandler = { [analytics] _, completed, _, error in
+        controller.completionWithItemsHandler = { _, completed, _, error in
             guard !didFinish else { return }
             didFinish = true
             if completed, error == nil { analytics.capture(.recapShareCompleted) }
+            // UIKit finishes the activity, but SwiftUI owns the sheet presentation.
+            onFinish()
         }
         return controller
     }

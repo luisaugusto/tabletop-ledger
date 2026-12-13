@@ -1,6 +1,7 @@
 {
   "model-tests": [
     "GameJournal/Models.swift",
+    "GameJournal/PlayerSearch.swift",
     "Tests/main.swift"
   ],
   "store-tests": [

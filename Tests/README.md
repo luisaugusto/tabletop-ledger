@@ -121,7 +121,8 @@ scores and reopens the editor to verify both sets of scores.
 
 | Assertion | Where it runs |
 | --- | --- |
-| A new session defaults to Single score and keeps its entered score after relaunch | `SessionEditorUITests.testRecentTitlesAndManualEntry` checks the picker, the score in the reopened editor, and the saved summary after its existing relaunch. |
+| A new session defaults to Single score | `ScoringUITests.testNewSessionDefaultsToSingleScore` taps Log game with an empty scratch journal and checks the picker, the blank score for Me, and the absence of the category button. |
+| A new single score survives relaunch | `SessionEditorUITests.testRecentTitlesAndManualEntry` saves an entered score and checks it in the summary and in the editor after relaunch. |
 | Journals without score format, category, or subtotal keys open as Single score, including existing scores, blanks, and the winner | `testScoringPersistence` in `Tests/StoreTests.swift` writes the legacy JSON to a temporary journal and checks the decoded session. |
 | Blank subtotals, explicit zero, signed sums, and invalid values | `Tests/main.swift` checks parsing and calculated totals. `testScoringPersistence` checks the exact positive, zero, negative, and missing subtotal data across saves in both formats. |
 | Editing and switching formats, totals for each player, and manual winners including co-winners | `ScoringUITests` checks the editor and saved summaries. `testScoringPersistence` reopens both formats from disk and checks the active format, scores, and winners. |
@@ -144,6 +145,21 @@ Comparable job records and the GH-94 full check result are pending.
 | UI total | | Pending | Pending |
 | Full job elapsed | | Pending | Pending |
 | Combined app line coverage | | Pending | Pending |
+
+## New-session default scoring (GH-134)
+
+The default-format check ends in the new-session editor. The manual-entry
+round trip also covers the journal and Contacts search labels, keyboard and
+clear behavior, the disabled in-game match, and blank scores for added
+players. Its existing save and relaunch verify that both players are present
+with the synthetic Contacts source empty and that the contact's score is
+still blank. The breakdown round trip creates a player with no Contacts
+fixture and verifies that the player appears in the saved breakdown.
+
+For a timing comparison, collect the case and suite durations for both
+`ScoringUITests` cases and `SessionEditorUITests.testRecentTitlesAndManualEntry`
+on the same Mac, Xcode build, and simulator model and runtime. Use the GH-93
+procedure for the full PR suite and Actions queue delay.
 
 ## Recap and session navigation (GH-95)
 

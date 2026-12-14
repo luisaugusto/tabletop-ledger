@@ -2,11 +2,17 @@ import XCTest
 
 @MainActor
 final class SessionEditorUITests: XCTestCase {
-    func testRecentTitlesAndManualEntry() {
+    func testRecentTitlesAndManualEntry() throws {
         continueAfterFailure = false
+        let me = Player(name: "Me", isMe: true)
+        let guest = Player(name: "Calla Moss")
+        let seed = try JSONEncoder().encode(JournalData(players: [me, guest]))
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"] = String(decoding: seed, as: UTF8.self)
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_CONTACTS"] = #"["Callum Alder"]"#
         app.launch()
         defer { app.terminate() }
 
@@ -34,6 +40,7 @@ final class SessionEditorUITests: XCTestCase {
                 XCTAssertTrue(app.buttons["Single score"].isSelected)
                 score.tap()
                 score.typeText("18\n")
+                addPlayersFromSearch(in: app)
             }
             app.tapSaveSession()
             let detail = app.navigationBars[name]
@@ -64,7 +71,20 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertFalse(recentGames.exists)
         discardChanges(in: app)
 
+        // Reopen the saved journal with the synthetic Contacts source empty.
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_JOURNAL_JSON")
+        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_CONTACTS")
+        app.launch()
+        XCTAssertTrue(app.buttons["See all 3 sessions"].waitForExistence(timeout: 10))
+        for name in titles {
+            XCTAssertTrue(recentSession(name, in: app).exists)
+        }
         recentSession("Atlas of Glass", in: app).tap()
+        XCTAssertTrue(app.staticTexts["18"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Callum Alder"].exists)
+        XCTAssertTrue(app.staticTexts["Calla Moss"].exists)
+
         app.openSessionActionsMenu()
         let edit = app.buttons["Edit"]
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
@@ -72,6 +92,7 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 8))
         XCTAssertEqual(title.value as? String, "Atlas of Glass")
         XCTAssertEqual(score.value as? String, "18")
+        assertBlank(app.textFields["Score for Callum Alder"])
         title.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["Atlas of Glass"].waitForExistence(timeout: 5))
         title.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Atlas of Glass".count) + "gLaSs")
@@ -81,21 +102,50 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertFalse(recentGames.exists)
         discardChanges(in: app)
 
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(app.buttons["See all 3 sessions"].waitForExistence(timeout: 10))
-        for name in titles {
-            XCTAssertTrue(recentSession(name, in: app).exists)
-        }
-        recentSession("Atlas of Glass", in: app).tap()
-        XCTAssertTrue(app.staticTexts["18"].waitForExistence(timeout: 8))
-
+        XCTAssertTrue(app.navigationBars["Atlas of Glass"].waitForExistence(timeout: 8))
         app.tabBars.buttons["Me"].tap()
         XCTAssertTrue(app.navigationBars["Me"].waitForExistence(timeout: 8))
         let allSessions = app.descendants(matching: .any).matching(identifier: "profile-all-sessions").firstMatch
         for _ in 0..<6 where !allSessions.isHittable { app.swipeUp() }
         XCTAssertTrue(allSessions.isHittable)
         XCTAssertEqual(allSessions.value as? String, "3 logged sessions")
+    }
+
+    private func addPlayersFromSearch(in app: XCUIApplication) {
+        let search = app.textFields["player-search"]
+        let keyboard = app.keyboards.firstMatch
+        enter("  cAl  ", into: search, in: app)
+        let journalMatch = app.buttons["Add Calla Moss"]
+        let contactMatch = app.buttons["Add Callum Alder"]
+        XCTAssertTrue(journalMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(contactMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(journalMatch.value as? String, "Played before")
+        XCTAssertEqual(contactMatch.value as? String, "Contacts")
+        attachEditor("GH85-Player-Search-Matches", in: app)
+
+        contactMatch.tap()
+        assertBlank(app.textFields["Score for Callum Alder"])
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+        assertBlank(search)
+
+        enter("callum", into: search, in: app)
+        let inGame = app.buttons["Callum Alder"]
+        XCTAssertTrue(inGame.waitForExistence(timeout: 5))
+        XCTAssertEqual(inGame.value as? String, "In this game")
+        XCTAssertFalse(inGame.isEnabled)
+        XCTAssertEqual(app.buttons.matching(identifier: "Callum Alder").count, 1)
+        app.buttons["Clear player search"].tap()
+        XCTAssertTrue(keyboard.exists)
+        assertBlank(search)
+        XCTAssertTrue(journalMatch.exists)
+        search.typeText("\n")
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(journalMatch.exists)
+
+        enter("moss", into: search, in: app)
+        XCTAssertTrue(journalMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        journalMatch.tap()
+        assertBlank(app.textFields["Score for Calla Moss"])
     }
 
     private func recentSession(_ title: String, in app: XCUIApplication) -> XCUIElement {

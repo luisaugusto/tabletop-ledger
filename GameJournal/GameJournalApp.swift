@@ -1,3 +1,4 @@
+import CloudKit
 import PostHog
 import SwiftUI
 
@@ -13,43 +14,58 @@ private extension EnvironmentValues {
 }
 
 @main struct GameJournalApp: App {
-    private enum Tab: Hashable { case history, players, profile }
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var store: JournalStore
+    @State private var sync: JournalSync
 
-    @State private var store = GameJournalApp.makeStore()
-    @State private var selectedTab: Tab = .history
-    @State private var historyPath: [SessionRoute] = []
-    @State private var profileNavigationID: UUID?
+    init() {
+        #if DEBUG
+        if let store = UITestJournal.open() {
+            _store = State(initialValue: store)
+            #if targetEnvironment(simulator)
+            let cloud = SimulatorJournalCloud()
+            #else
+            let cloud = CloudKitJournal(containerID: nil)
+            #endif
+            _sync = State(initialValue: JournalSync(store: store, cloud: cloud))
+            return
+        }
+        #endif
+        #if !DEBUG && !targetEnvironment(simulator)
+        let store = JournalStore(analytics: .forProductionApp(bundleID: Bundle.main.bundleIdentifier))
+        #else
+        let store = JournalStore()
+        #endif
+        #if targetEnvironment(simulator)
+        let containerID: String? = nil
+        #else
+        let containerID = Bundle.main.object(forInfoDictionaryKey: "JournalCloudContainer") as? String
+        #endif
+        _store = State(initialValue: store)
+        _sync = State(initialValue: JournalSync(store: store, cloud: CloudKitJournal(containerID: containerID)))
+    }
 
     var body: some Scene {
         WindowGroup {
             let journal = LaunchExperience {
-                TabView(selection: $selectedTab) {
-                    HistoryView(path: $historyPath, isSelected: selectedTab == .history) {
-                        profileNavigationID = UUID()
-                        selectedTab = .profile
-                    }
-                    .postHogScreenView("History")
-                    .tabItem { Label("History", systemImage: "calendar") }
-                    .tag(Tab.history)
-                    PlayersView()
-                        .postHogScreenView("Players")
-                        .tabItem { Label("Players", systemImage: "person.2") }
-                        .tag(Tab.players)
-                    ProfileView(navigationID: profileNavigationID) { selectedTab = .players }
-                        .postHogScreenView("Me")
-                        .tabItem { Label("Me", systemImage: "person.crop.circle") }
-                        .tag(Tab.profile)
-                }
-                .environment(\.openSavedSession) { sessionID in
-                    let savedPath: [SessionRoute] = [.session(sessionID)]
-                    if historyPath != savedPath {
-                        historyPath = savedPath
-                    }
-                    selectedTab = .history
-                }
+                JournalTabs(sync: sync)
             }
             .environment(store).tint(Theme.forest).preferredColorScheme(.light)
             .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    await sync.refresh()
+                    do { try await Task.sleep(for: .seconds(30)) }
+                    catch { return }
+                }
+            }
+            .task(id: store.localRevision) {
+                if store.syncEnabled { await sync.refresh() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                Task { await sync.accountChanged() }
+            }
 
             #if DEBUG && targetEnvironment(simulator)
             let journalWithTestContacts = journal.environment(\.playerContacts, UITestJournal.playerContacts)
@@ -63,32 +79,58 @@ private extension EnvironmentValues {
             #endif
         }
     }
+}
 
-    @MainActor private static func makeStore() -> JournalStore {
-        #if DEBUG
-        #if targetEnvironment(simulator)
-        let environment = ProcessInfo.processInfo.environment
-        if environment["TABLETOP_LEDGER_TEST_JOURNAL"] == "temporary",
-           let testID = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)) {
-            let url = URL.temporaryDirectory.appending(path: "ledger-ui-test-\(testID).json")
-            if let seed = environment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"], !FileManager.default.fileExists(atPath: url.path) {
-                try? Data(seed.utf8).write(to: url, options: .atomic)
+#if DEBUG && targetEnvironment(simulator)
+@MainActor private final class SimulatorJournalCloud: JournalCloud {
+    private var records: [JournalRecordKey: JournalChange] = [:]
+
+    func currentAccount() async throws -> String? { "synthetic-simulator-account" }
+    func versions(account: String) async throws -> [JournalRecordKey: JournalVersion] { records.mapValues(\.version) }
+    func read(_ key: JournalRecordKey, account: String) async throws -> JournalChange {
+        guard let record = records[key] else { throw JournalCloudError.conflict }
+        return record
+    }
+    func write(_ change: JournalChange, replacing: JournalVersion?, account: String) async throws {
+        guard records[change.key]?.version == replacing else { throw JournalCloudError.conflict }
+        records[change.key] = change
+    }
+}
+#endif
+
+struct JournalTabs: View {
+    private enum Tab: Hashable { case history, players, profile }
+
+    @State private var selectedTab: Tab = .history
+    @State private var historyPath: [SessionRoute] = []
+    @State private var profileNavigationID: UUID?
+    let sync: JournalSync
+
+    var body: some View {
+        TabView(selection: $selectedTab) {
+            HistoryView(path: $historyPath, isSelected: selectedTab == .history) {
+                profileNavigationID = UUID()
+                selectedTab = .profile
             }
-            return JournalStore(url: url)
+            .postHogScreenView("History")
+            .tabItem { Label("History", systemImage: "calendar") }
+            .tag(Tab.history)
+            PlayersView()
+                .postHogScreenView("Players")
+                .tabItem { Label("Players", systemImage: "person.2") }
+                .tag(Tab.players)
+            ProfileView(sync: sync, navigationID: profileNavigationID) { selectedTab = .players }
+                .postHogScreenView("Me")
+                .tabItem { Label("Me", systemImage: "person.crop.circle") }
+                .tag(Tab.profile)
         }
-        #endif
-        if let fixture = UITestJournal.open() { return fixture }
-        #if targetEnvironment(simulator)
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-            return JournalStore(url: .temporaryDirectory.appending(path: "ledger-hosted-\(UUID()).json"))
+        .environment(\.openSavedSession) { sessionID in
+            let savedPath: [SessionRoute] = [.session(sessionID)]
+            if historyPath != savedPath {
+                historyPath = savedPath
+            }
+            selectedTab = .history
         }
-        #endif
-        #endif
-        #if !DEBUG && !targetEnvironment(simulator)
-        return JournalStore(analytics: .forProductionApp(bundleID: Bundle.main.bundleIdentifier))
-        #else
-        return JournalStore()
-        #endif
     }
 }
 enum SessionRoute: Hashable {
@@ -565,9 +607,12 @@ struct SessionDetail: View {
     }
 
     @Environment(JournalStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.openSavedSession) private var openSavedSession
+    @State private var confirmingDeletion = false
+    @State private var deletionError: String?
     @State private var sheet: Sheet?
-    @State private var showingEditor = false
+    @State private var sessionToEdit: GameSession?
     @State private var savedSessionID: UUID?
     let sessionID: UUID
     var keepsNavigationAfterEdit = false
@@ -635,7 +680,12 @@ struct SessionDetail: View {
                             }
 
                             Button("Edit", systemImage: "pencil") {
-                                showingEditor = true
+                                sessionToEdit = session
+                            }
+
+                            Divider()
+                            Button("Delete session", systemImage: "trash", role: .destructive) {
+                                confirmingDeletion = true
                             }
                         } label: {
                             Image(systemName: "ellipsis")
@@ -652,13 +702,25 @@ struct SessionDetail: View {
             .navigationTitle(session?.game ?? String(localized: "Session"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
-            .navigationDestination(isPresented: $showingEditor) {
-                if let session {
+            .alert("Delete this session?", isPresented: $confirmingDeletion) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) {
+                    do { try store.deleteSession(sessionID); dismiss() }
+                    catch { deletionError = error.localizedDescription }
+                }
+            } message: {
+                Text("This removes the session and its attached photo from your journal.")
+            }
+            .alert("Couldn’t delete session", isPresented: Binding(get: { deletionError != nil }, set: { if !$0 { deletionError = nil } })) {
+                Button("OK") { deletionError = nil }
+            } message: { Text(deletionError ?? "") }
+            // Finish closing the editor before replacing the History path.
+            // Popping a nested destination and changing its parent stack in
+            // the same update can leave the old list behind the saved detail.
+            .fullScreenCover(item: $sessionToEdit, onDismiss: openSavedDetail) { session in
+                NavigationStack {
                     SessionEditor(session: session, players: store.data.players) { savedSessionID = $0 }
                 }
-            }
-            .onChange(of: showingEditor) { _, isPresented in
-                if !isPresented { openSavedDetail() }
             }
             .sheet(item: $sheet, onDismiss: openSavedDetail) { sheet in
                 switch sheet {
@@ -732,8 +794,11 @@ private struct PlayersList: View {
 
 struct PlayerDetail: View {
     @Environment(JournalStore.self) var store
+    @Environment(\.dismiss) private var dismiss
     var player: Player
     var window: Range<Date>? = nil
+    @State private var confirmingDeletion = false
+    @State private var deletionError: String?
 
     var body: some View {
         let sessions = store.data.sessions(in: window)
@@ -766,5 +831,24 @@ struct PlayerDetail: View {
         .navigationTitle(player.name)
         .navigationBarTitleDisplayMode(.inline)
         .historyStatsSubtitle(for: window)
+        .toolbar {
+            if !player.isMe {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Delete player", systemImage: "trash", role: .destructive) { confirmingDeletion = true }
+                }
+            }
+        }
+        .alert("Delete this player?", isPresented: $confirmingDeletion) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                do { try store.deletePlayer(player.id); dismiss() }
+                catch { deletionError = error.localizedDescription }
+            }
+        } message: {
+            Text("Their sessions and scores stay in your journal. They’ll appear as Unknown player in those sessions.")
+        }
+        .alert("Couldn’t delete player", isPresented: Binding(get: { deletionError != nil }, set: { if !$0 { deletionError = nil } })) {
+            Button("OK") { deletionError = nil }
+        } message: { Text(deletionError ?? "") }
     }
 }

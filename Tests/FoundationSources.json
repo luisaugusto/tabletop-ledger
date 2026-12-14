@@ -1,14 +1,20 @@
 {
   "model-tests": [
     "GameJournal/Models.swift",
+    "GameJournal/JournalSync.swift",
+    "GameJournal/Store.swift",
+    "GameJournal/ProductAnalytics.swift",
+    "GameJournal/AnalyticsConsent.swift",
     "GameJournal/PlayerSearch.swift",
     "Tests/main.swift"
   ],
   "store-tests": [
     "GameJournal/Models.swift",
     "GameJournal/Store.swift",
+    "GameJournal/JournalSync.swift",
     "GameJournal/ProductAnalytics.swift",
     "GameJournal/AnalyticsConsent.swift",
-    "Tests/StoreTests.swift"
+    "Tests/StoreTests.swift",
+    "Tests/SyncStorageScenarios.swift"
   ]
 }

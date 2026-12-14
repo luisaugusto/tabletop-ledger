@@ -8,6 +8,8 @@ The workflow compares a SHA-256 fingerprint with the latest Apple-processed prod
 
 Create the GitHub environment `testflight-production` with deployments restricted to `main`. The job uses read-only GitHub token permissions and temporary signing files on a GitHub-hosted Mac.
 
+Set up the production CloudKit container and its distribution profile before signing a build with iCloud Sync. [Private iCloud Sync checklist](icloud-sync.md#production-and-testflight-checklist)
+
 | Environment setting | Value |
 | --- | --- |
 | Variable `APPLE_TEAM_ID` | Apple Developer team for `app.luis.GameJournal` |

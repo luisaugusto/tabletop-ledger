@@ -14,6 +14,8 @@ external testing and App Store submission.
 
 ## One-time maintainer setup
 
+Set up the dedicated preview CloudKit container and distribution profile before signing a build with iCloud Sync. [Private iCloud Sync checklist](icloud-sync.md#production-and-testflight-checklist)
+
 1. On the Apple Developer team, register `app.luis.GameJournal.preview` as an
    explicit App ID and create a dedicated iOS app record for it in App Store
    Connect. Create an **App Store Connect** distribution profile for the preview

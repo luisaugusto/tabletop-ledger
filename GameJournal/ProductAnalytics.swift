@@ -120,6 +120,12 @@ private final class PostHogConsentSink: AnalyticsSink {
                 "$exception_list", "$exception_level", "$exception_source", "$debug_images"
             ]
             var properties = event.properties.filter { keys.contains($0.key) }
+            if event.event == "$exception",
+               let code = event.properties["sync_code"] as? String, JournalSyncDiagnostic(rawValue: code) != nil,
+               let step = event.properties["sync_step"] as? String, JournalSyncStep(rawValue: step) != nil {
+                properties["sync_code"] = code
+                properties["sync_step"] = step
+            }
             if let exceptions = properties["$exception_list"] as? [[String: Any]] {
                 properties["$exception_list"] = exceptions.map { exception in
                     var redacted = exception.filter { ["type", "mechanism", "stacktrace"].contains($0.key) }
@@ -180,6 +186,15 @@ private final class PostHogConsentSink: AnalyticsSink {
                                 userInfo: [NSLocalizedDescriptionKey: "Local journal write failed"])
         PostHogSDK.shared.captureException(sanitized, properties: ["operation": label])
         PostHogSDK.shared.logger?.error("local journal write failed", attributes: ["operation": label])
+    }
+
+    func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {
+        guard started else { return }
+        let sanitized = NSError(domain: "TabletopLedger.JournalSyncFailure", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "Journal sync failed"])
+        PostHogSDK.shared.captureException(sanitized, properties: [
+            "sync_code": code.rawValue, "sync_step": step.rawValue
+        ])
     }
 
     func stopAndDiscard() {

@@ -5,8 +5,8 @@
 from this repository triggered by the owner use the self-hosted Mac and its
 selected Xcode. Other PRs use `xcode-27` and Xcode 27.2. The workflow uses
 read-only `contents` permission and checkout without persisted credentials.
-No developer account, provisioning profile, packages, or third-party test
-dependencies are required. Simulator signing is local ad-hoc.
+No developer account or provisioning profile is required. Xcode resolves the
+pinned PostHog Swift package when building the app. Simulator signing is local ad-hoc.
 
 ## Run the same checks locally
 
@@ -44,8 +44,8 @@ can reconcile manifest conflicts without changing the protected test script.
 
 ### Symphony local verification
 
-For a normal Symphony ticket, run the relevant Python and Foundation checks above
-and compile the app and XCTest bundles without booting a device:
+For a normal Symphony ticket, run the relevant Python and Foundation checks above.
+Compile the app and XCTest bundles for a generic Simulator destination.
 
 ```sh
 xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
@@ -170,31 +170,37 @@ The shared scheme instruments the **GameJournal application target**. The iOS
 XCTest suite exercises platform integration and renders the actual
 SwiftUI history, player list, session details, editor, profiles, launch, and
 artwork with synthetic fixtures. Image comparisons check that changing records
-changes the rendered screens, and the suite checks the PNG exported from the
-recap preview.
+changes the rendered screens. Tests also cover the iCloud Sync page at the
+largest Dynamic Type size, CloudKit asset encoding and storage reconciliation,
+and the PNG exported from the recap preview.
 
-The UI test target uses isolated synthetic journals supplied at launch in Debug
-simulator builds. It taps through Me, Games Played, session history, and Session,
-edits a title, verifies both empty states, and attaches screenshots to the result
-bundle. It checks the accessibility label and count on Profile’s Played with
-stat and taps it to open the Players tab with either the player list or its empty
-state. It types and saves titles, taps suggestions in both editor entry points,
-checks keyboard dismissal, and relaunches to verify the saved sessions. It also
-opens a saved session from History, exercises the recap preview and native share
-sheet, and verifies saved journal bytes after dismissal.
+The UI suites use synthetic journals in Debug simulator builds.
+`GamesPlayedUITests` opens Games Played, per-title history, and session details
+from Me. It edits a title, checks both empty states and the largest Dynamic Type
+size, and attaches screenshots to the result bundle.
+`SyncInteractionTests` exercises the Me sync settings and confirmation alerts
+using an in-memory cloud transport. `ProfileNavigationTests` checks the
+accessibility label and count on Profile’s Played with stat and taps it to open
+the Players tab with either the player list or its empty state.
+`SessionEditorUITests` checks title entry, suggestions in both editor entry
+points, keyboard dismissal, and persistence across launches.
+`SessionRecapUITests` opens a saved session from History and verifies the recap
+preview, native share sheet, and saved journal bytes after dismissal.
 
 `Tests/main.swift` and `Tests/StoreTests.swift` run as separate Foundation
 regression executables. They check model and persistence behavior, including
 replay, recap text, profile counts, and invalid or unwritable journals.
 Use `--coverage` to collect per-source-line LCOV reports via Apple’s Swift
 compiler and LLVM tools. For a fast Symphony check, omit the flag.
+The [two-device checklist](../docs/icloud-sync.md#two-device-checks)
+covers live CloudKit and provisioning verification.
 
 `xccov view --report --json` exports the result bundle. The gate inventories
 **every `GameJournal/**/*.swift` file**, including newly added files. Every one
 must have a unique valid coverage entry with positive executable line counts.
 An unbuilt or missing production file, empty report, malformed counts, duplicate
-entry, or inconsistent fraction fails the job. There is no file allowlist or
-per-file threshold exception.
+entry, or inconsistent fraction fails the job. The threshold applies to the
+aggregate across all production Swift files.
 
 The gate combines the Xcode archive’s physical source-line counts with both
 fast Swift reports by source path and line number, from the same checkout.

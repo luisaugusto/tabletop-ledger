@@ -2,6 +2,7 @@ import Contacts
 import ImageIO
 import XCTest
 import SwiftUI
+import CloudKit
 import UniformTypeIdentifiers
 @testable import GameJournal
 
@@ -73,6 +74,95 @@ final class ApplicationTests: XCTestCase {
         try withHostedWindow(view) { window in
             try snapshot(window, settle: settle)
         }
+    }
+
+    func testSyncMigratesAndRetriesWithoutDuplicates() async throws {
+        try await SyncStorageScenarios.migrationAndRetry(in: scratch())
+    }
+
+    func testSyncConvergesOnEditsAndDeletions() async throws {
+        try await SyncStorageScenarios.conflictsAndDeletions(in: scratch())
+    }
+
+    func testSyncKeepsAccountsIsolated() async throws {
+        try await SyncStorageScenarios.accountIsolation(in: scratch())
+    }
+
+    func testCloudRecordAssetAndTombstoneEncoding() throws {
+        let photo = Data(repeating: 0xF2, count: 1_100_000)
+        let session = GameSession(game: "Synthetic CloudKit asset", notes: "Synthetic notes", photo: photo)
+        let key = JournalRecordKey.session(session.id)
+        let record = CKRecord(recordType: "LedgerRecord", recordID: CKRecord.ID(recordName: key.name))
+        let change = JournalChange(key: key, version: .next(after: nil), value: .session(session))
+        XCTAssertThrowsError(try CloudKitJournal.version(of: record))
+        let staging = try scratch().appendingPathComponent("asset.json")
+        try CloudKitJournal.encode(change, in: record, staging: staging)
+        XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), change)
+        let deleted = JournalChange(key: key, version: .next(after: change.version, deleted: true), value: nil)
+        try CloudKitJournal.encode(deleted, in: record, staging: staging)
+        XCTAssertNil(record["contents"])
+        XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), deleted)
+        XCTAssertEqual(CloudKitJournal.translate(CKError(.networkUnavailable)), .offline)
+        XCTAssertEqual(CloudKitJournal.translate(CKError(.notAuthenticated)), .signedOut)
+        XCTAssertEqual(CloudKitJournal.translate(CKError(.serverRecordChanged)), .conflict)
+        XCTAssertEqual(CloudKitJournal.translate(CKError(.quotaExceeded)), .unavailable)
+    }
+
+    func testPrivateCloudKitCreatorAliasStillRequiresTheBoundZone() throws {
+        let account = "synthetic-account"
+        let alias = CKCurrentUserDefaultName
+        let zone = CKRecordZone.ID(zoneName: "TabletopLedger-test", ownerName: alias)
+        func validate(zone actual: CKRecordZone.ID, creator: String?) throws {
+            try CloudKitJournal.validatePrivateRecordScope(recordZone: actual, expectedZone: zone,
+                                                           creatorName: creator, ownerName: account)
+        }
+        for owner in [alias, account] {
+            let actual = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: owner)
+            XCTAssertNoThrow(try validate(zone: actual, creator: alias))
+            XCTAssertNoThrow(try validate(zone: actual, creator: account))
+        }
+        XCTAssertThrowsError(try validate(zone: zone, creator: "another-account")) {
+            XCTAssertEqual($0 as? JournalCloudError, .diagnostic(.creatorMismatch))
+        }
+        XCTAssertThrowsError(try validate(zone: zone, creator: nil)) {
+            XCTAssertEqual($0 as? JournalCloudError, .diagnostic(.creatorMissing))
+        }
+        let wrongZone = CKRecordZone.ID(zoneName: "different-zone", ownerName: alias)
+        let wrongOwner = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: "another-account")
+        for actual in [wrongZone, wrongOwner] {
+            XCTAssertThrowsError(try validate(zone: actual, creator: alias)) {
+                XCTAssertEqual($0 as? JournalCloudError, .diagnostic(.recordScope))
+            }
+        }
+    }
+
+    func testSyncSettingsRendersPausedStatesAtAccessibilitySize() async throws {
+        let (store, _, _) = try fixture()
+        let cloud = SyntheticJournalCloud()
+        let sync = JournalSync(store: store, cloud: cloud)
+        func page() throws -> Data {
+            try render(NavigationStack { SyncSettingsView(sync: sync) }.dynamicTypeSize(.accessibility5))
+        }
+        let off = try page()
+        cloud.account = nil
+        await sync.refresh(checkAccount: true)
+        XCTAssertEqual(sync.status, .signedOut)
+        let signedOut = try page()
+        XCTAssertNotEqual(off, signedOut)
+        cloud.account = "synthetic-account-a"
+        await sync.accountChanged()
+        try await sync.turnOn(expectedAccount: cloud.account)
+        let syncing = try page()
+        XCTAssertNotEqual(off, syncing)
+        cloud.accountError = .offline
+        await sync.refresh()
+        XCTAssertEqual(sync.status, .offline)
+        XCTAssertNotEqual(syncing, try page())
+        cloud.accountError = nil
+        cloud.account = "synthetic-account-b"
+        await sync.accountChanged()
+        XCTAssertEqual(sync.status, .accountChanged)
+        XCTAssertNotEqual(signedOut, try page())
     }
 
     func testHistoryAndPlayersReflectSavedRecords() throws {

@@ -4,6 +4,7 @@ import SwiftUI
 struct ProfileView: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
+    var sync: JournalSync? = nil
     var navigationID: UUID? = nil
     let onShowPlayers: () -> Void
     @State private var name = ""
@@ -30,6 +31,7 @@ struct ProfileView: View {
                     WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
                     highlights(stats)
                     ProfileSessionsLink(count: journal.sessions.count)
+                    if let sync { SyncSettingsLink(sync: sync) }
                     if let consent = store.analytics.consent {
                         AnalyticsPreference(consent: consent)
                     }
@@ -69,6 +71,7 @@ struct ProfileView: View {
                 Text(error ?? "")
             }
         }
+        .task { await sync?.refresh(checkAccount: true) }
         .id(navigationID)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             today = Date()

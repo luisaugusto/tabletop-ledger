@@ -22,6 +22,13 @@ Supported signals:
   successful session save, and local journal write failure logs. No OSLog
   forwarding, network tracing, replay, surveys, or ad tracking.
 
+The private GH-125 prototype uses the handled-exception consent gate. Its
+diagnostic properties are limited to `provider` (`bgdb`), `endpoint`
+(`suggest_games`), `error_category` (`rate_limited`, `transport`, `http`, or
+`decoding`), and `http_status` when available. The Debug Simulator harness
+keeps analytics disabled. Foundation tests exercise the gate and the property
+allowlist with a mock sink. [Evaluation notes and reproduction steps](bgdb-autocomplete-evaluation.md)
+
 ## Wizard dashboard mapping
 
 Keep existing production events so current graphs continue to work. Use

@@ -31,6 +31,10 @@ struct ProductAnalytics {
         consent?.captureWriteFailure(operation)
     }
 
+    @MainActor func captureBGDBAutocompleteFailure(_ failure: BGDBAutocompleteFailure) -> Bool {
+        consent?.captureBGDBAutocompleteFailure(failure) ?? false
+    }
+
     func gated(by isEnabled: @escaping () -> Bool) -> Self {
         ProductAnalytics { event in
             if isEnabled() { capture(event) }
@@ -126,6 +130,9 @@ private final class PostHogConsentSink: AnalyticsSink {
                 properties["sync_code"] = code
                 properties["sync_step"] = step
             }
+            if event.event == "$exception" {
+                properties.merge(BGDBAutocompleteFailure.approvedProperties(from: event.properties)) { _, approved in approved }
+            }
             if let exceptions = properties["$exception_list"] as? [[String: Any]] {
                 properties["$exception_list"] = exceptions.map { exception in
                     var redacted = exception.filter { ["type", "mechanism", "stacktrace"].contains($0.key) }
@@ -197,6 +204,13 @@ private final class PostHogConsentSink: AnalyticsSink {
         ])
     }
 
+    func captureBGDBAutocompleteFailure(_ failure: BGDBAutocompleteFailure) {
+        guard started else { return }
+        let sanitized = NSError(domain: "TabletopLedger.AutocompleteFailure", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "Game autocomplete failed"])
+        PostHogSDK.shared.captureException(sanitized, properties: failure.properties)
+    }
+
     func stopAndDiscard() {
         guard started else { return }
         started = false
@@ -244,7 +258,7 @@ final class PostHogConsentProtocol: URLProtocol, @unchecked Sendable {
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        install(generation, session: URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil))
+        install(generation, session: URLSession(configuration: config, delegate: RejectHTTPRedirects(), delegateQueue: nil))
     }
 
     private static func install(_ generation: String, session: URLSession) {
@@ -326,12 +340,12 @@ final class PostHogConsentProtocol: URLProtocol, @unchecked Sendable {
         Self.lock.unlock()
         task?.cancel()
     }
+}
 
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
+final class RejectHTTPRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 #endif

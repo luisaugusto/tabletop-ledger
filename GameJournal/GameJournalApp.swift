@@ -17,10 +17,24 @@ private extension EnvironmentValues {
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: JournalStore
     @State private var sync: JournalSync
+    #if DEBUG && targetEnvironment(simulator)
+    private let bgdbMode: BGDBPrototypeView.Mode?
+    #endif
 
     init() {
         #if DEBUG
-        if let store = UITestJournal.open() {
+        #if targetEnvironment(simulator)
+        bgdbMode = BGDBPrototypeView.Mode(arguments: ProcessInfo.processInfo.arguments)
+        let testStore: JournalStore?
+        if bgdbMode != nil {
+            testStore = JournalStore(url: URL.temporaryDirectory.appending(path: "bgdb-\(UUID()).json"))
+        } else {
+            testStore = UITestJournal.open()
+        }
+        #else
+        let testStore = UITestJournal.open()
+        #endif
+        if let store = testStore {
             _store = State(initialValue: store)
             #if targetEnvironment(simulator)
             let cloud = SimulatorJournalCloud()
@@ -68,11 +82,15 @@ private extension EnvironmentValues {
             }
 
             #if DEBUG && targetEnvironment(simulator)
-            let journalWithTestContacts = journal.environment(\.playerContacts, UITestJournal.playerContacts)
-            if ProcessInfo.processInfo.arguments.contains("--test-accessibility-text-size") {
-                journalWithTestContacts.dynamicTypeSize(.accessibility5)
+            if let bgdbMode {
+                BGDBPrototypeView(mode: bgdbMode).tint(Theme.forest)
             } else {
-                journalWithTestContacts
+                let journalWithTestContacts = journal.environment(\.playerContacts, UITestJournal.playerContacts)
+                if ProcessInfo.processInfo.arguments.contains("--test-accessibility-text-size") {
+                    journalWithTestContacts.dynamicTypeSize(.accessibility5)
+                } else {
+                    journalWithTestContacts
+                }
             }
             #else
             journal

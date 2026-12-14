@@ -94,6 +94,7 @@ enum UITestJournal {
         func capture(_ event: ProductEvent) {}
         func captureWriteFailure(_ operation: JournalWriteOperation) {}
         func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {}
+        func captureBGDBAutocompleteFailure(_ failure: BGDBAutocompleteFailure) {}
         func stopAndDiscard() {}
     }
 

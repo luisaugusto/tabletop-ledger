@@ -217,6 +217,7 @@ struct StoreTests {
         func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {
             syncFailures.append(code.rawValue + ":" + step.rawValue)
         }
+        func captureBGDBAutocompleteFailure(_ failure: BGDBAutocompleteFailure) {}
         func stopAndDiscard() {
             stops += 1
             events.removeAll()

@@ -493,3 +493,164 @@ assert(recapContent(recapSession).accessibilitySummary(includesPhoto: false) ==
 assert(recapContent(recapSession).accessibilitySummary(includesPhoto: true) ==
        "\(coWinnerSummary) Session photo included")
 print("PASS: recap reports blank and long scores, zero, one or multiple winners, and photo opt-in")
+
+private func bgdbReply(to request: URLRequest, status: Int = 200, headers: [String: String] = [:],
+                       body: String = #"{"suggestions":[]}"#) -> (Data, URLResponse) {
+    (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!)
+}
+
+@MainActor private func testBGDBRequestsAndCache() async {
+    var requests: [URLRequest] = []
+    var waits: [Duration] = []
+    var time = Date(timeIntervalSince1970: 100)
+    let fixture = """
+    {"suggestions":[{"name":"Wingspan"},{"name":"Wingspan: European Expansion"},
+    {"name":"Wingspan"},{"name":"Wingspan Asia"},{"name":"Finspan"},{"name":"Wyrmspan"}]}
+    """
+    let search = BGDBAutocomplete(load: { request in
+        requests.append(request)
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+        if query == "No match" { return bgdbReply(to: request, headers: ["Cache-Control": "max-age=30, no-store"]) }
+        return bgdbReply(to: request, headers: ["Cache-Control": "max-age=10", "Age": "2"], body: fixture)
+    }, now: { time }, wait: { waits.append($0) })
+
+    assert(search.updateTitle(" W ") == nil)
+    let obsolete = search.updateTitle("Win")
+    await search.updateTitle("  Mü + & More # \n")?.value
+    await obsolete?.value
+    assert(waits == [.milliseconds(350)] && requests.count == 1, "Only the final title reaches the transport")
+    let request = requests[0]
+    let url = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+    assert(url.scheme == "https" && url.host == "api.theboardgamedb.com" && url.path == "/v1/suggest")
+    assert(url.queryItems == [URLQueryItem(name: "q", value: "Mü + & More #")])
+    assert(url.percentEncodedQuery?.contains("%2B") == true, "A literal plus survives form decoding")
+    assert(request.httpMethod == "GET" && request.timeoutInterval == 5)
+    assert(request.value(forHTTPHeaderField: "Authorization") == nil && request.value(forHTTPHeaderField: "Cookie") == nil)
+    let expected = ["Wingspan", "Wingspan: European Expansion", "Wingspan", "Wingspan Asia", "Finspan"]
+    if case let .results(names, elapsed?) = search.state {
+        assert(names == expected && elapsed >= .zero, "Retain provider rank, including ambiguous editions")
+    } else {
+        assertionFailure("Expected a timed response")
+    }
+    assert(search.useTitle(expected[1]) == expected[1] && search.state == .idle)
+    assert(search.updateTitle("Mü + & More #") == nil)
+    assert(search.state == .results(expected, elapsed: nil) && requests.count == 1)
+    time = time.addingTimeInterval(8)
+    await search.updateTitle("Mü + & More #")?.value
+    assert(requests.count == 2, "HTTP Age counts against cache freshness")
+
+    await search.updateTitle("No match")?.value
+    if case .results([], elapsed: .some) = search.state {} else { assertionFailure("Expected an empty result") }
+    assert(search.useTitle() == "No match")
+    await search.updateTitle("No match")?.value
+    assert(requests.count == 4, "No-store responses are fetched again")
+}
+
+@MainActor private func testBGDBStaleResponse() async {
+    var delayed: CheckedContinuation<(Data, URLResponse), Never>?
+    var delayedRequest: URLRequest?
+    let search = BGDBAutocomplete(load: { request in
+        if request.url?.query == "q=Old" {
+            delayedRequest = request
+            return await withCheckedContinuation { delayed = $0 }
+        }
+        return bgdbReply(to: request, body: #"{"suggestions":["New title"]}"#)
+    }, wait: { _ in })
+
+    let old = search.updateTitle("Old")
+    for _ in 0..<100 where delayed == nil { await Task.yield() }
+    guard let delayed, let delayedRequest else { preconditionFailure("The first request did not start") }
+    await search.updateTitle("New")?.value
+    delayed.resume(returning: bgdbReply(to: delayedRequest, body: #"{"suggestions":["Old title"]}"#))
+    await old?.value
+    if case .results(["New title"], elapsed: .some) = search.state {} else {
+        assertionFailure("A transport that ignores cancellation must not overwrite the latest suggestions")
+    }
+}
+
+private final class BGDBConsentDefaults: UserDefaults {
+    override func string(forKey defaultName: String) -> String? { nil }
+    override func set(_ value: Any?, forKey defaultName: String) {}
+}
+
+@MainActor private final class BGDBDiagnosticRecorder: AnalyticsSink {
+    var failures: [BGDBAutocompleteFailure] = []
+    func capture(_ event: ProductEvent) {}
+    func captureWriteFailure(_ operation: JournalWriteOperation) {}
+    func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {}
+    func captureBGDBAutocompleteFailure(_ failure: BGDBAutocompleteFailure) { failures.append(failure) }
+    func stopAndDiscard() {}
+}
+
+@MainActor private func testBGDBFailureReporting() async {
+    let recorder = BGDBDiagnosticRecorder()
+    let consent = AnalyticsConsent(defaults: BGDBConsentDefaults()) { recorder }
+    var time = Date(timeIntervalSince1970: 100)
+    var requests = 0
+    let search = BGDBAutocomplete(load: { request in
+        requests += 1
+        switch request.url?.query {
+        case "q=offline": throw URLError(.notConnectedToInternet)
+        case "q=timeout": throw URLError(.timedOut)
+        case "q=cancelled": throw URLError(.cancelled)
+        case "q=server": return bgdbReply(to: request, status: 503, body: "Synthetic server text")
+        case "q=bad": return bgdbReply(to: request, body: #"{"other":"Synthetic private response"}"#)
+        case "q=limited": return bgdbReply(to: request, status: 429, headers: ["Retry-After": "7"])
+        case "q=date": return bgdbReply(to: request, status: 429, headers: ["Retry-After": "Thu, 01 Jan 1970 00:05:00 GMT"])
+        case "q=missing": return bgdbReply(to: request, status: 429)
+        default: return bgdbReply(to: request, status: 204, body: "")
+        }
+    }, analytics: ProductAnalytics(consent: consent), now: { time }, wait: { _ in })
+
+    await search.updateTitle("offline")?.value
+    assert(recorder.failures.isEmpty, "The transport error cannot bypass consent")
+    consent.setSharing(true)
+    await search.updateTitle("timeout")?.value
+    assert(search.useTitle() == "timeout", "A timeout leaves the typed name usable")
+    await search.updateTitle("offline")?.value
+    assert(recorder.failures == [.init(category: .transport)], "Offline and timeout share a diagnostic cooldown")
+    time = time.addingTimeInterval(60)
+    await search.updateTitle("offline")?.value
+    await search.updateTitle("server")?.value
+    await search.updateTitle("bad")?.value
+    await search.updateTitle("cancelled")?.value
+    assert(search.state == .idle)
+    await search.updateTitle("empty")?.value
+    assert(recorder.failures == [.init(category: .transport), .init(category: .transport),
+                                 .init(category: .http, httpStatus: 503), .init(category: .decoding, httpStatus: 200)])
+
+    await search.updateTitle("limited")?.value
+    let until = time.addingTimeInterval(7)
+    if case .failed(.rateLimited, _, until) = search.state {} else { assertionFailure("429 should expose a retry date") }
+    let requestCount = requests
+    time = time.addingTimeInterval(6)
+    assert(search.updateTitle("Other game name") == nil && search.state == .coolingDown(until: until))
+    assert(search.useTitle() == "Other game name" && requests == requestCount && recorder.failures.count == 5)
+
+    let properties = recorder.failures[4].properties
+    assert(properties as NSDictionary == ["provider": "bgdb", "endpoint": "suggest_games",
+                                          "error_category": "rate_limited", "http_status": 429] as NSDictionary)
+    assert(Set(recorder.failures[0].properties.keys) == ["provider", "endpoint", "error_category"])
+    var extraProperties = properties
+    extraProperties["query"] = "Synthetic search phrase"
+    extraProperties["response"] = "Synthetic server text"
+    extraProperties["url"] = "Synthetic full URL"
+    extraProperties["distinct_id"] = "Synthetic identifier"
+    assert(BGDBAutocompleteFailure.approvedProperties(from: extraProperties) as NSDictionary == properties as NSDictionary)
+
+    time = until
+    await search.updateTitle("date")?.value
+    let httpDate = Date(timeIntervalSince1970: 300)
+    assert(search.updateTitle("limited") == nil && search.state == .coolingDown(until: httpDate))
+    assert(recorder.failures.last == .init(category: .rateLimited, httpStatus: 429) && recorder.failures.count == 6)
+    time = httpDate
+    consent.setSharing(false)
+    await search.updateTitle("missing")?.value
+    assert(search.updateTitle("server") == nil && search.state == .coolingDown(until: time.addingTimeInterval(60)))
+    assert(recorder.failures.count == 6, "Withdrawal prevents further diagnostics")
+}
+
+await testBGDBRequestsAndCache()
+await testBGDBStaleResponse()
+await testBGDBFailureReporting()
+print("PASS: keyless BGDB request, debounce, stale and cancelled lookups, top-five order, cache freshness, free text, Retry-After, and consent-gated sanitized diagnostics")

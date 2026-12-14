@@ -11,6 +11,7 @@ protocol AnalyticsSink: AnyObject {
     func capture(_ event: ProductEvent)
     func captureWriteFailure(_ operation: JournalWriteOperation)
     func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep)
+    func captureBGDBAutocompleteFailure(_ failure: BGDBAutocompleteFailure)
     func stopAndDiscard()
 }
 
@@ -73,6 +74,12 @@ final class AnalyticsConsent {
     func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) -> Bool {
         guard isSharing, let sink else { return false }
         sink.captureSyncFailure(code, step: step)
+        return true
+    }
+
+    func captureBGDBAutocompleteFailure(_ failure: BGDBAutocompleteFailure) -> Bool {
+        guard isSharing, let sink else { return false }
+        sink.captureBGDBAutocompleteFailure(failure)
         return true
     }
 

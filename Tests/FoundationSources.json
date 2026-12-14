@@ -5,6 +5,7 @@
     "GameJournal/Store.swift",
     "GameJournal/ProductAnalytics.swift",
     "GameJournal/AnalyticsConsent.swift",
+    "GameJournal/BGDBAutocomplete.swift",
     "GameJournal/PlayerSearch.swift",
     "Tests/main.swift"
   ],
@@ -14,6 +15,7 @@
     "GameJournal/JournalSync.swift",
     "GameJournal/ProductAnalytics.swift",
     "GameJournal/AnalyticsConsent.swift",
+    "GameJournal/BGDBAutocomplete.swift",
     "Tests/StoreTests.swift",
     "Tests/SyncStorageScenarios.swift"
   ]

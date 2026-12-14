@@ -145,6 +145,30 @@ Comparable job records and the GH-94 full check result are pending.
 | Full job elapsed | | Pending | Pending |
 | Combined app line coverage | | Pending | Pending |
 
+## Scoring edit and reopen (GH-131)
+
+`ScoringUITests.testEditingAndReopeningScoringFormats` starts with a fixed-date
+single-score session in a fresh synthetic journal. It switches to Score
+breakdown and adds a category, renames a category, and cancels category removal
+in one sheet visit. It exercises invalid input and manual winners and verifies
+totals and raw subtotals after saving and relaunching. It also saves a switch
+back to Single score and checks that the editor still has the breakdown values.
+Player removal and cancellation still use the real editor controls.
+
+The test confirms both category deletions in one sheet visit. It checks that
+the first category disappears before removing the last and verifies that the
+editor then removes the disclosure controls. `Tests/main.swift` and
+`testScoringPersistence` in `Tests/StoreTests.swift` check the intermediate total
+of `36` after removing the penalty category. The store check also covers legacy
+decoding and both sets of scores across saves and reopens.
+
+The issue reports a **2m 29s** case duration for PR #37. Local baseline and
+revised builds used Xcode 27.2 (27B52) and arm64. The dedicated and temporary
+simulator launches stalled before XCTest could run the case, so a comparable
+before/after case duration is pending. The full Simulator suite duration, PR
+job elapsed time, and Actions queue delay are also pending as separate
+measurements.
+
 ## Recap and session navigation (GH-95)
 
 `SessionRecapUITests` uses four seeded journals and six app launches, including

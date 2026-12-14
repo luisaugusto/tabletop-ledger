@@ -164,6 +164,31 @@ protocol above to measure the recap suite, UI bundle, and completed job elapsed
 for the baseline and candidate, together with combined application line
 coverage. A filtered local XCTest run has its own suite and command elapsed.
 
+## Recent game title coverage and timing (GH-133)
+
+`SessionEditorUITests.testRecentTitlesAndManualEntry` seeds two previously logged
+games and saves a third through the editor. It checks that suggestions appear on
+focus, that typing a mixed-case substring and selecting a title works from both
+Log game and Edit, and that selecting a title dismisses the keyboard. It types an
+unmatched title, checks that the suggestions disappear, dismisses the keyboard
+with Done, and saves the entered title with a Single score. Both suggestion
+selections are discarded. A relaunch with seeding disabled verifies the three
+History rows, the saved title and score, and the count on Me.
+
+`Tests/main.swift` verifies `GameSession.recentTitles` against empty history,
+blank and unmatched queries, case-insensitive substring matching, trimming of
+surrounding whitespace, original display spelling, newest-first and equal-date
+ordering, duplicate titles, and the suggestion limit. The UI test checks how
+the editor treats an empty result while the title field has focus.
+
+The local benchmark attempts used Xcode 27.2 (27B52) on Apple silicon with the
+iOS 27.2 Simulator runtime (24B8117). The temporary iPhone baseline ended when
+XCTest lost keyboard focus. The dedicated iPhone 17 baseline stopped during app
+launch. Both revised attempts stalled at XCTest runner launch, so the revised
+case remains unrun locally and the matched timing comparison is pending. Full
+iOS suite time, job elapsed time, and queue delay require comparable Actions
+runs under the GH-93 protocol above.
+
 ## What is measured
 
 The shared scheme instruments the **GameJournal application target**. The iOS

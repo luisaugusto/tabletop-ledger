@@ -2,11 +2,24 @@ import XCTest
 
 @MainActor
 final class SessionEditorUITests: XCTestCase {
-    func testRecentTitlesAndManualEntry() {
+    func testRecentTitlesAndManualEntry() throws {
         continueAfterFailure = false
+        let manualTitle = "Atlas of Glass"
+        let riverglass = "Riverglass Relay"
+        let glasswind = "Glasswind Orchard"
+        let me = Player(name: "Me", isMe: true)
+        let previousPlay = Date(timeIntervalSince1970: 1_700_000_000)
+        let journal = JournalData(players: [me], sessions: [
+            GameSession(game: riverglass, date: previousPlay, entries: [Entry(playerID: me.id)]),
+            GameSession(game: glasswind, date: previousPlay.addingTimeInterval(60), entries: [Entry(playerID: me.id)])
+        ])
+        let seed = try JSONEncoder().encode(journal)
+
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"] = String(decoding: seed, as: UTF8.self)
         app.launch()
         defer { app.terminate() }
 
@@ -15,79 +28,69 @@ final class SessionEditorUITests: XCTestCase {
         let score = app.textFields["Score for Me"]
         let recentGames = app.staticTexts["Recent games"]
         let keyboard = app.keyboards.firstMatch
-        let titles = ["Atlas of Glass", "Riverglass Relay", "Glasswind Orchard"]
         XCTAssertTrue(logGame.waitForExistence(timeout: 10))
 
-        for (index, name) in titles.enumerated() {
-            logGame.tap()
-            XCTAssertFalse(recentGames.exists)
-            title.tap()
-            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-            XCTAssertEqual(recentGames.exists, index > 0)
-            title.typeText(name)
-            XCTAssertFalse(recentGames.exists)
-            XCTAssertTrue(keyboard.buttons["Done"].exists)
-            title.typeText("\n")
-            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Done should dismiss the keyboard")
-            XCTAssertEqual(title.value as? String, name)
-            if index == 0 {
-                XCTAssertTrue(app.buttons["Single score"].isSelected)
-                score.tap()
-                score.typeText("18\n")
-            }
-            app.tapSaveSession()
-            let detail = app.navigationBars[name]
-            XCTAssertTrue(detail.waitForExistence(timeout: 8))
-            XCTAssertTrue(detail.staticTexts[name].waitForExistence(timeout: 8))
-            if index == 0 {
-                XCTAssertTrue(app.staticTexts["18"].exists)
-            }
-            app.returnToHistoryFromSession()
-        }
-
         logGame.tap()
+        XCTAssertFalse(recentGames.exists)
         title.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         XCTAssertTrue(recentGames.waitForExistence(timeout: 5))
         title.typeText("gLaSs")
-        for name in titles {
-            XCTAssertTrue(app.buttons[name].exists)
-        }
-        let editor = app.scrollViews.containing(.textField, identifier: "Game name").firstMatch
-        let capture = XCTAttachment(screenshot: editor.screenshot())
-        capture.name = "GH25-Recent-Games"
-        capture.lifetime = .keepAlways
-        add(capture)
-
-        app.buttons["Riverglass Relay"].tap()
-        XCTAssertEqual(title.value as? String, "Riverglass Relay")
+        XCTAssertTrue(app.buttons[riverglass].exists)
+        XCTAssertTrue(app.buttons[glasswind].exists)
+        app.buttons[riverglass].tap()
+        XCTAssertEqual(title.value as? String, riverglass)
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Selecting a title should dismiss the keyboard")
         XCTAssertFalse(recentGames.exists)
         discardChanges(in: app)
 
-        recentSession("Atlas of Glass", in: app).tap()
+        logGame.tap()
+        XCTAssertFalse(recentGames.exists)
+        title.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertTrue(recentGames.waitForExistence(timeout: 5))
+        title.typeText(manualTitle)
+        XCTAssertFalse(recentGames.exists, "An unmatched title should hide suggestions")
+        let done = keyboard.buttons["Done"]
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        done.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Done should dismiss the keyboard")
+        XCTAssertEqual(title.value as? String, manualTitle)
+        XCTAssertTrue(app.buttons["Single score"].isSelected)
+        score.tap()
+        score.typeText("18\n")
+
+        app.tapSaveSession()
+        let detail = app.navigationBars[manualTitle]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertTrue(detail.staticTexts[manualTitle].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["18"].exists)
+
         app.openSessionActionsMenu()
         let edit = app.buttons["Edit"]
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
         edit.tap()
         XCTAssertTrue(title.waitForExistence(timeout: 8))
-        XCTAssertEqual(title.value as? String, "Atlas of Glass")
+        XCTAssertEqual(title.value as? String, manualTitle)
         XCTAssertEqual(score.value as? String, "18")
         title.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["Atlas of Glass"].waitForExistence(timeout: 5))
-        title.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Atlas of Glass".count) + "gLaSs")
-        app.buttons["Glasswind Orchard"].tap()
-        XCTAssertEqual(title.value as? String, "Glasswind Orchard")
+        XCTAssertTrue(app.buttons[manualTitle].waitForExistence(timeout: 5))
+        title.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: manualTitle.count) + "gLaSs")
+        app.buttons[glasswind].tap()
+        XCTAssertEqual(title.value as? String, glasswind)
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Selecting a title should dismiss the keyboard")
         XCTAssertFalse(recentGames.exists)
         discardChanges(in: app)
+        app.returnToHistoryFromSession()
 
         app.terminate()
+        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_JOURNAL_JSON")
         app.launch()
         XCTAssertTrue(app.buttons["See all 3 sessions"].waitForExistence(timeout: 10))
-        for name in titles {
+        for name in [manualTitle, riverglass, glasswind] {
             XCTAssertTrue(recentSession(name, in: app).exists)
         }
-        recentSession("Atlas of Glass", in: app).tap()
+        recentSession(manualTitle, in: app).tap()
         XCTAssertTrue(app.staticTexts["18"].waitForExistence(timeout: 8))
 
         app.tabBars.buttons["Me"].tap()

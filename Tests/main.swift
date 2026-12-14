@@ -96,6 +96,39 @@ assert(breakdown.finalScore(for: breakdown.entries[0]) == "36", "Removal recompu
 assert(breakdown.entries[0].isWinner, "Score changes keep the selected winner")
 print("PASS: score parsing, blank and zero totals, signed sums, overflow, format switching, category rename and removal")
 
+func testSharedSessionRecap() throws {
+    let category = ScoreCategory(name: "Synthetic private category")
+    let blankPlayer = Player(name: "Synthetic third player")
+    let date = Date(timeIntervalSince1970: 1_704_078_000) // 2024-01-01 03:00 UTC
+    let session = GameSession(
+        game: "Synthetic shared game", date: date,
+        entries: [Entry(playerID: friend.id, score: "Synthetic old score", isWinner: true, subtotals: [category.id: "27"]),
+                  Entry(playerID: me.id, isWinner: true, subtotals: [category.id: "0"]),
+                  Entry(playerID: blankPlayer.id)],
+        rating: 4, notes: "Synthetic private note", photo: Data([12, 13]),
+        scoreFormat: .breakdown, scoreCategories: [category]
+    )
+    let names = [me.id: me.name, friend.id: friend.name, blankPlayer.id: blankPlayer.name]
+    let recap = SharedSessionRecap(session: session, playerName: { names[$0] ?? "Unknown player" },
+                                  timeZone: TimeZone(secondsFromGMT: -8 * 3600)!)
+    assert(recap.day == Date(timeIntervalSince1970: 1_703_980_800), "The owner selected December 31")
+    assert(recap.players.map(\.displayName) == [friend.name, me.name, blankPlayer.name])
+    assert(recap.players.map(\.score) == ["27", "0", nil] && recap.winnerCount == 2)
+
+    let payload = try JSONEncoder().encode(recap)
+    let decoded = try JSONDecoder().decode(SharedSessionRecap.self, from: payload)
+    assert(decoded == recap)
+    let object = try JSONSerialization.jsonObject(with: payload) as! [String: Any]
+    assert(Set(object.keys) == ["game", "day", "players"])
+    let rows = object["players"] as! [[String: Any]]
+    assert(Set(rows[0].keys) == ["displayName", "score", "isWinner"])
+    assert(Set(rows[2].keys) == ["displayName", "isWinner"])
+    assert(!String(decoding: payload, as: UTF8.self).contains("Synthetic private"))
+}
+
+try testSharedSessionRecap()
+print("PASS: shared recap date, saved order, displayed breakdown totals, blank scores, winner flags and payload allowlist")
+
 let scoringReplay = breakdown.playAgainDraft()
 assert(scoringReplay.scoreFormat == .single && scoringReplay.scoreCategories.isEmpty, "Replay starts with the default scoring format")
 assert(scoringReplay.entries.map(\.playerID) == breakdown.entries.map(\.playerID), "Replay keeps the players")

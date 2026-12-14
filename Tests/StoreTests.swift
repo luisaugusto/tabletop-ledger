@@ -27,6 +27,17 @@ struct StoreTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
+        let removalsURL = root.appendingPathComponent("shared-session-removals.json")
+        var removals = SharedSessionRemovals(url: removalsURL)
+        try removals.removeFromView("synthetic-viewer-a-share-1")
+        var reopenedRemovals = SharedSessionRemovals(url: removalsURL)
+        try check(reopenedRemovals.contains("synthetic-viewer-a-share-1"), "A viewer's removal survives reopening")
+        try check(!reopenedRemovals.contains("synthetic-viewer-b-share-1"), "Another viewer's share remains visible")
+        try check(!reopenedRemovals.contains("synthetic-viewer-a-share-2"), "A different share remains visible")
+        try reopenedRemovals.restoreToView("synthetic-viewer-a-share-1")
+        try check(!SharedSessionRemovals(url: removalsURL).contains("synthetic-viewer-a-share-1"),
+                  "Explicitly accepting the invitation again restores the share")
+
         var events: [ProductEvent] = []
         var analyticsEnabled = true
         let analytics = ProductAnalytics { events.append($0) }.gated { analyticsEnabled }

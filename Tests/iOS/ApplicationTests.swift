@@ -136,6 +136,45 @@ final class ApplicationTests: XCTestCase {
         }
     }
 
+    func testCloudKitSessionShareUsesAnIsolatedRecapAndPrivateReadOnlyOptions() throws {
+        let (store, _, session) = try fixture()
+        let draft = SessionShareDraft(session: session, journal: store)
+        let zone = CKRecordZone.ID(zoneName: CloudKitSessionSharing.zonePrefix + "synthetic", ownerName: CKCurrentUserDefaultName)
+        let root = CKRecord(recordType: CloudKitSessionSharing.recapType,
+                            recordID: CKRecord.ID(recordName: "recap-synthetic", zoneID: zone))
+        try CloudKitSessionSharing.encode(draft.recap, into: root)
+        XCTAssertEqual(root.allKeys(), ["recap"])
+        XCTAssertNil(root.parent)
+        XCTAssertEqual(try CloudKitSessionSharing.recap(from: root), draft.recap)
+
+        let share = CloudKitSessionSharing.makeShare(root: root)
+        XCTAssertEqual(share.publicPermission, .none)
+        XCTAssertEqual(share[CKShare.SystemFieldKey.title] as? String, "Tabletop Ledger session")
+        XCTAssertNil(share[CKShare.SystemFieldKey.thumbnailImageData])
+        let options = SessionSharing.invitationOptions
+        XCTAssertEqual(options.allowedParticipantPermissionOptions, [.readOnly])
+        XCTAssertEqual(options.allowedParticipantAccessOptions, [.specifiedRecipientsOnly])
+
+        share.publicPermission = .readOnly
+        XCTAssertThrowsError(try CloudKitSessionSharing.privateShare(share))
+        root["notes"] = session.notes
+        XCTAssertThrowsError(try CloudKitSessionSharing.encode(draft.recap, into: root))
+        XCTAssertThrowsError(try CloudKitSessionSharing.recap(from: root))
+        let wrongZone = CKRecordZone.ID(zoneName: "TabletopLedger-private", ownerName: CKCurrentUserDefaultName)
+        let privateRecord = CKRecord(recordType: CloudKitSessionSharing.recapType,
+                                     recordID: CKRecord.ID(recordName: "recap-synthetic", zoneID: wrongZone))
+        XCTAssertThrowsError(try CloudKitSessionSharing.encode(draft.recap, into: privateRecord))
+
+        var edited = session
+        edited.entries[0].score = "96"
+        try store.save(edited, players: [])
+        let newer = SessionShareDraft(session: edited, journal: store, keepingDay: draft.recap.day)
+        XCTAssertTrue(newer.source.isNewer(than: draft.source))
+        XCTAssertFalse(draft.source.isNewer(than: newer.source))
+        XCTAssertEqual(newer.recap.players[0].score, "96")
+        XCTAssertEqual(newer.recap.day, draft.recap.day)
+    }
+
     func testSyncSettingsRendersPausedStatesAtAccessibilitySize() async throws {
         let (store, _, _) = try fixture()
         let cloud = SyntheticJournalCloud()

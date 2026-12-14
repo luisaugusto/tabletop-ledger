@@ -1,6 +1,7 @@
 {
   "model-tests": [
     "GameJournal/Models.swift",
+    "GameJournal/SharedSessionRecap.swift",
     "GameJournal/JournalSync.swift",
     "GameJournal/Store.swift",
     "GameJournal/ProductAnalytics.swift",
@@ -10,6 +11,7 @@
   ],
   "store-tests": [
     "GameJournal/Models.swift",
+    "GameJournal/SharedSessionRecap.swift",
     "GameJournal/Store.swift",
     "GameJournal/JournalSync.swift",
     "GameJournal/ProductAnalytics.swift",

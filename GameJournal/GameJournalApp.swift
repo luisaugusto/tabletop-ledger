@@ -14,9 +14,11 @@ private extension EnvironmentValues {
 }
 
 @main struct GameJournalApp: App {
+    @UIApplicationDelegateAdaptor(SessionSharingAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: JournalStore
     @State private var sync: JournalSync
+    @State private var sharing: SessionSharing
 
     init() {
         #if DEBUG
@@ -28,6 +30,7 @@ private extension EnvironmentValues {
             let cloud = CloudKitJournal(containerID: nil)
             #endif
             _sync = State(initialValue: JournalSync(store: store, cloud: cloud))
+            _sharing = State(initialValue: SessionSharing(journal: store, containerID: nil))
             return
         }
         #endif
@@ -43,15 +46,20 @@ private extension EnvironmentValues {
         #endif
         _store = State(initialValue: store)
         _sync = State(initialValue: JournalSync(store: store, cloud: CloudKitJournal(containerID: containerID)))
+        let removalsURL = containerID.map { _ in URL.documentsDirectory.appending(path: "shared-session-removals-v1.json") }
+        _sharing = State(initialValue: SessionSharing(journal: store, containerID: containerID, removalsURL: removalsURL))
     }
 
     var body: some Scene {
         WindowGroup {
             let journal = LaunchExperience {
-                JournalTabs(sync: sync)
+                JournalTabs(sync: sync, sharing: sharing)
             }
-            .environment(store).tint(Theme.forest).preferredColorScheme(.light)
+            .environment(store).environment(sharing).tint(Theme.forest).preferredColorScheme(.light)
             .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
+            .alert("iCloud sharing unavailable", isPresented: Binding(get: { sharing.ownerError != nil }, set: { if !$0 { sharing.ownerError = nil } })) {
+                Button("OK") { sharing.ownerError = nil }
+            } message: { Text(sharing.ownerError ?? "") }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
                 while !Task.isCancelled {
@@ -63,7 +71,25 @@ private extension EnvironmentValues {
             .task(id: store.localRevision) {
                 if store.syncEnabled { await sync.refresh() }
             }
+            .task(id: scenePhase) {
+                guard scenePhase == .active, sharing.isAvailable else { return }
+                while !Task.isCancelled {
+                    await sharing.refresh()
+                    do { try await Task.sleep(for: .seconds(30)) }
+                    catch { return }
+                }
+            }
+            .task(id: scenePhase) {
+                guard scenePhase == .active, sharing.isAvailable else { return }
+                for await connected in sessionSharingConnectivity() where connected { await sharing.refresh() }
+            }
+            .task(id: store.localRevision) {
+                guard store.localRevision > 0, scenePhase == .active else { return }
+                await sharing.refresh()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                sharing.accountChanged()
+                Task { await sharing.refresh() }
                 Task { await sync.accountChanged() }
             }
 
@@ -105,8 +131,10 @@ struct JournalTabs: View {
     @State private var historyPath: [SessionRoute] = []
     @State private var profileNavigationID: UUID?
     let sync: JournalSync
+    let sharing: SessionSharing
 
     var body: some View {
+        @Bindable var inbox = SessionSharingAppDelegate.inbox
         TabView(selection: $selectedTab) {
             HistoryView(path: $historyPath, isSelected: selectedTab == .history) {
                 profileNavigationID = UUID()
@@ -131,10 +159,24 @@ struct JournalTabs: View {
             }
             selectedTab = .history
         }
+        .sheet(item: $inbox.invitation) { invitation in
+            SessionInvitationView(invitation: invitation, sharing: sharing) {
+                historyPath = [.sharedWithMe]
+                selectedTab = .history
+            }
+        }
+        .onChange(of: sharing.receivedIDs) { _, visible in
+            if case .sharedSession(let id) = historyPath.last, !visible.contains(id) {
+                historyPath.removeLast()
+            }
+        }
     }
 }
 enum SessionRoute: Hashable {
     case session(UUID, keepsNavigationAfterEdit: Bool = false)
+    case inviteToSession(UUID)
+    case sharedWithMe
+    case sharedSession(String)
     case allSessions
     case gamesPlayed(window: Range<Date>? = nil)
     case gameHistory(String, window: Range<Date>? = nil)
@@ -145,6 +187,12 @@ enum SessionRoute: Hashable {
         switch self {
         case .session(let id, let keepsNavigationAfterEdit):
             SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit).postHogScreenView("Session Detail")
+        case .inviteToSession(let id):
+            InviteToSessionView(sessionID: id)
+        case .sharedWithMe:
+            SharedWithMeView()
+        case .sharedSession(let id):
+            ReceivedSessionView(id: id)
         case .allSessions:
             AllSessionsView(sessionRoute: { .session($0) }).postHogScreenView("All Sessions")
         case .gamesPlayed(let window):
@@ -199,6 +247,11 @@ struct HistoryView: View {
                             HistorySummaryCard(summary: summary, openMe: openMe)
                         }
                         recentSessions
+                        NavigationLink(value: SessionRoute.sharedWithMe) {
+                            SessionSharingRow(title: Text("Shared with Me"), icon: "eye")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("open-shared-with-me")
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 20)
@@ -629,6 +682,7 @@ struct SessionDetail: View {
                             Label(session.date.formatted(date: .long, time: .omitted), systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
                             Label("\(session.entries.count) players", systemImage: "person.2").font(.subheadline).foregroundStyle(.secondary)
                         }
+                        OwnerSessionSharingRow(sessionID: sessionID)
                         VStack(alignment: .leading, spacing: 14) {
                             Text("Players & scores").font(.headline)
                             ForEach(session.entries) { entry in

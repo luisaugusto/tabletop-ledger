@@ -151,6 +151,24 @@ final class SessionRecapUITests: XCTestCase {
         decline.tap()
         XCTAssertTrue(decline.waitForNonExistence(timeout: 8))
         openSavedSession(session, in: app)
+
+        let invite = app.descendants(matching: .any).matching(identifier: "invite-to-session").firstMatch
+        for _ in 0..<3 where !invite.isHittable { app.swipeUp() }
+        XCTAssertTrue(invite.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        invite.tap()
+        let invitationPreview = app.navigationBars["Invite to session"]
+        XCTAssertTrue(invitationPreview.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["What they’ll see"].exists)
+        XCTAssertEqual(app.staticTexts["shared-game"].label, session.game)
+        let firstScore = app.descendants(matching: .any).matching(identifier: "shared-score-row-0").firstMatch
+        XCTAssertTrue(firstScore.label.contains(players[0].name))
+        XCTAssertTrue(firstScore.label.contains("72"))
+        XCTAssertTrue(firstScore.label.contains("Co-winner"))
+        XCTAssertFalse(app.staticTexts[session.notes].exists)
+        XCTAssertTrue(app.buttons["choose-how-to-invite"].isHittable)
+        invitationPreview.buttons.firstMatch.tap()
+        assertSessionDetail(session.game, in: app)
+
         openPreview(in: app)
         let image = app.images["recap-preview-image"]
         let includePhoto = app.switches["include-session-photo"]
@@ -190,6 +208,14 @@ final class SessionRecapUITests: XCTestCase {
         app.buttons["close-recap-preview"].tap()
         assertSessionDetail(session.game, in: app)
         XCTAssertTrue(app.staticTexts[session.notes].exists)
+
+        assertBackReturnsToHistory(sessionCount: 1, in: app)
+        let sharedLink = app.descendants(matching: .any).matching(identifier: "open-shared-with-me").firstMatch
+        for _ in 0..<3 where !sharedLink.isHittable { app.swipeUp() }
+        XCTAssertTrue(sharedLink.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        sharedLink.tap()
+        XCTAssertTrue(app.navigationBars["Shared with Me"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["No shared sessions"].exists)
 
         // Relaunch using the same fixture and require the saved bytes to match.
         app.terminate()

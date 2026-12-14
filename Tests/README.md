@@ -164,6 +164,24 @@ protocol above to measure the recap suite, UI bundle, and completed job elapsed
 for the baseline and candidate, together with combined application line
 coverage. A filtered local XCTest run has its own suite and command elapsed.
 
+### Share-sheet cancellation (GH-132)
+
+`testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal` seeds a saved
+session and a synthetic board photo. It opens the real recap preview, verifies
+that the photo starts excluded, opts in, and presents and cancels the native
+iOS share sheet. The test checks that the photo stays selected after
+cancellation, resets when the preview is reopened, and that the original
+session details and notes are visible after closing it. Relaunching verifies
+the entire saved journal byte for byte before checking that History loads the
+seeded session and the declined analytics prompt stays dismissed.
+
+`ApplicationTests.testRecapExportsThePreviewAsPNG` compares rendered output
+with and without the photo and verifies the PNG export. The cancellation test
+checks the rendered preview's accessibility label in both photo states.
+`ApplicationTests.testRecapShareRecordsOnlySuccessfulCompletionsWithConsent`
+checks that the native activity controller's cancellation callback emits no
+completion event, using an in-memory recorder.
+
 ## What is measured
 
 The shared scheme instruments the **GameJournal application target**. The iOS

@@ -65,7 +65,14 @@ enum UITestJournal {
         let id = journalID ?? UUID()
         let url = URL.temporaryDirectory.appending(path: "test-journal-\(id.uuidString).json")
         #if targetEnvironment(simulator)
-        if journalID == nil, journal != "empty", journal != "temporary" {
+        if let journalID {
+            do {
+                return JournalStore(url: url, analytics: try analytics(for: journalID, environment: environment))
+            } catch {
+                preconditionFailure("Could not prepare analytics for the UI test journal")
+            }
+        }
+        if journal != "empty", journal != "temporary" {
             return openFixture(Data(journal.utf8), at: url, verifyOnly: false)
         }
         #endif

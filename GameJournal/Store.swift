@@ -27,25 +27,31 @@ import Observation
     var syncEnabled: Bool { data.sync?.enabled == true }
     var syncAccount: String? { data.sync?.account }
     var syncKeys: [JournalRecordKey] {
-        data.sync?.versions.keys.compactMap(JournalRecordKey.init(name:)) ?? []
+        let keys = data.sync?.versions.keys.compactMap(JournalRecordKey.init(name:)) ?? []
+        // A session can be read between writes. Publish its parent record first.
+        return keys.sorted { !$0.isPhoto && $1.isPhoto }
     }
 
     func name(_ id: UUID) -> String { data.players.first { $0.id == id }?.name ?? "Unknown player" }
 
-    func save(_ session: GameSession, players: [Player], creationSource: SessionCreationSource = .manual) throws {
+    func save(_ draft: GameSession, players: [Player], creationSource: SessionCreationSource = .manual,
+              photoBaseline: Set<UUID>? = nil) throws {
         var next = data
-        let key = JournalRecordKey.session(session.id)
+        let key = JournalRecordKey.session(draft.id)
         guard version(for: key)?.deleted != true else { throw CocoaError(.fileNoSuchFile) }
+        let existingSession = next.sessions.first(where: { $0.id == draft.id })
+        var session = draft
+        session.photos = try editedPhotos(draft, previous: existingSession?.photos ?? [], baseline: photoBaseline,
+                                          in: &next)
         for player in players where !next.players.contains(where: { $0.id == player.id }) {
             let playerKey = JournalRecordKey.player(player.id)
             guard !player.isMe, version(for: playerKey)?.deleted != true else { continue }
             next.players.append(player)
             mark(playerKey, in: &next)
         }
-        let existingSession = next.sessions.first(where: { $0.id == session.id })
         if existingSession != session {
             put(session, in: &next.sessions)
-            mark(key, in: &next)
+            if existingSession?.withoutPhotos != session.withoutPhotos { mark(key, in: &next) }
         }
         try persist(next, operation: .saveSession)
         localRevision += 1
@@ -65,9 +71,9 @@ import Observation
     }
 
     func deleteSession(_ id: UUID) throws {
-        guard data.sessions.contains(where: { $0.id == id }) else { return }
+        guard let session = data.sessions.first(where: { $0.id == id }) else { return }
         var next = data
-        next.sessions.removeAll { $0.id == id }
+        removeSession(session, in: &next)
         mark(.session(id), deleted: true, in: &next)
         try persist(next)
         localRevision += 1
@@ -100,6 +106,7 @@ import Observation
             if sync.versions[name] == nil { sync.versions[name] = .next(after: nil) }
         }
         next.sync = sync
+        _ = registerLegacyPhotos(in: &next)
         try persist(next)
     }
 
@@ -124,7 +131,11 @@ import Observation
         case .session(let id):
             guard var session = data.sessions.first(where: { $0.id == id }) else { throw JournalCloudError.invalidRecord }
             remapEntries(in: &session, from: me.id, to: JournalRecordValue.profileID)
-            value = .session(session)
+            value = .session(session.withoutPhotos)
+        case .photo(let sessionID, let photoID):
+            guard let photo = data.sessions.first(where: { $0.id == sessionID })?.photos.first(where: { $0.id == photoID })
+            else { throw JournalCloudError.invalidRecord }
+            value = .photo(photo)
         }
         return JournalChange(key: key, version: version, value: value)
     }
@@ -133,7 +144,8 @@ import Observation
         guard syncEnabled else { return }
         var next = data
         var updated = false
-        for change in changes {
+        // Resolve the parent session, including deletion, before applying attachment records.
+        for change in changes.sorted(by: { !$0.key.isPhoto && $1.key.isPhoto }) {
             let key = change.key
             if let version = next.sync?.versions[key.name], version >= change.version { continue }
             guard change.version.deleted == (change.value == nil) else { throw JournalCloudError.invalidRecord }
@@ -147,19 +159,94 @@ import Observation
                 put(player, in: &next.players)
             case (.session(let id), .session(var session)) where session.id == id:
                 remapEntries(in: &session, from: JournalRecordValue.profileID, to: me.id)
+                let legacy = session.photos.first
+                guard session.photos.count <= 1, legacy.map({ $0.id == id }) ?? true else {
+                    throw JournalCloudError.invalidRecord
+                }
+                session.photos = next.sessions.first(where: { $0.id == id })?.photos ?? []
+                if let legacy, next.sync?.versions[JournalRecordKey.photo(sessionID: id, photoID: id).name] == nil {
+                    put(legacy, in: &session.photos)
+                }
                 put(session, in: &next.sessions)
             case (.player(let id), nil):
                 guard id != me.id else { throw JournalCloudError.invalidRecord }
                 next.players.removeAll { $0.id == id }
             case (.session(let id), nil):
-                next.sessions.removeAll { $0.id == id }
+                if let session = next.sessions.first(where: { $0.id == id }) { removeSession(session, in: &next) }
+            case (.photo(let sessionID, let photoID), .photo(let photo)) where photo.id == photoID:
+                guard photo.isValid(for: sessionID) else { throw JournalCloudError.invalidRecord }
+                if next.sync?.versions[JournalRecordKey.session(sessionID).name]?.deleted == true {
+                    next.sync?.versions[key.name] = .next(after: change.version, deleted: true)
+                    updated = true
+                    continue
+                }
+                guard let index = next.sessions.firstIndex(where: { $0.id == sessionID }) else { continue }
+                put(photo, in: &next.sessions[index].photos)
+            case (.photo(let sessionID, let photoID), nil):
+                if let index = next.sessions.firstIndex(where: { $0.id == sessionID }) {
+                    next.sessions[index].photos.removeAll { $0.id == photoID }
+                }
             default:
                 throw JournalCloudError.invalidRecord
             }
             next.sync?.versions[key.name] = change.version
             updated = true
         }
-        if updated { try persist(next) }
+        let migrated = registerLegacyPhotos(in: &next)
+        if updated || migrated {
+            for index in next.sessions.indices {
+                try SessionPhoto.validate(next.sessions[index].photos, for: next.sessions[index].id)
+                next.sessions[index].photos.sort(by: SessionPhoto.precedes)
+            }
+            try persist(next)
+        }
+    }
+
+    private func editedPhotos(_ draft: GameSession, previous: [SessionPhoto], baseline: Set<UUID>?,
+                              in journal: inout JournalData) throws -> [SessionPhoto] {
+        try SessionPhoto.validate(draft.photos, for: draft.id)
+        let savedIDs = Set(previous.map(\.id))
+        let initialIDs = baseline ?? savedIDs
+        let draftIDs = Set(draft.photos.map(\.id))
+        let removed = initialIDs.subtracting(draftIDs)
+        var photos = previous.filter { !removed.contains($0.id) }
+        var lastPosition = photos.last?.position ?? 0
+        for id in removed.intersection(savedIDs) {
+            mark(.photo(sessionID: draft.id, photoID: id), deleted: true, in: &journal)
+        }
+        for var photo in draft.photos where !initialIDs.contains(photo.id) && !savedIDs.contains(photo.id) {
+            let key = JournalRecordKey.photo(sessionID: draft.id, photoID: photo.id)
+            guard journal.sync?.versions[key.name]?.deleted != true else { continue }
+            if photo.id != draft.id {
+                lastPosition += 1
+                guard lastPosition < Int.max else { throw SessionPhotoError.invalid }
+                photo.position = lastPosition
+            }
+            photos.append(photo)
+            mark(key, in: &journal)
+        }
+        try SessionPhoto.validate(photos, for: draft.id)
+        return photos.sorted(by: SessionPhoto.precedes)
+    }
+
+    private func removeSession(_ session: GameSession, in journal: inout JournalData) {
+        for photo in session.photos {
+            mark(.photo(sessionID: session.id, photoID: photo.id), deleted: true, in: &journal)
+        }
+        journal.sessions.removeAll { $0.id == session.id }
+    }
+
+    /// Older journals may already have a session version but no version for the migrated photo.
+    private func registerLegacyPhotos(in journal: inout JournalData) -> Bool {
+        var migrated = false
+        for session in journal.sessions where session.photos.contains(where: { $0.id == session.id }) {
+            let key = JournalRecordKey.photo(sessionID: session.id, photoID: session.id)
+            guard journal.sync?.versions[key.name] == nil else { continue }
+            let sessionVersion = journal.sync?.versions[JournalRecordKey.session(session.id).name]
+            journal.sync?.versions[key.name] = sessionVersion ?? .next(after: nil)
+            migrated = true
+        }
+        return migrated
     }
 
     private func mark(_ key: JournalRecordKey, deleted: Bool = false, in journal: inout JournalData) {

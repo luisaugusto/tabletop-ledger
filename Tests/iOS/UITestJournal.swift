@@ -1,10 +1,39 @@
 #if DEBUG
 import Foundation
+#if targetEnvironment(simulator)
+import UIKit
+#endif
 
 /// Selects a scratch journal when the UI test runner supplies a fixture.
 @MainActor
 enum UITestJournal {
     #if targetEnvironment(simulator)
+    static var usesSyntheticPhotoSources: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil &&
+            environment["TABLETOP_LEDGER_TEST_PHOTOS"] == "1"
+    }
+
+    static func libraryPhotos() -> [UIImage] {
+        [photo(number: 1, color: .systemTeal), photo(number: 2, color: .systemIndigo)]
+    }
+
+    static func cameraPhoto(number: Int) -> UIImage {
+        photo(number: number, color: .systemOrange)
+    }
+
+    private static func photo(number: Int, color: UIColor) -> UIImage {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 240)
+        return UIGraphicsImageRenderer(size: bounds.size).image { context in
+            color.setFill()
+            context.fill(bounds)
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: 100, weight: .bold), .foregroundColor: UIColor.white
+            ]
+            (String(number) as NSString).draw(at: CGPoint(x: 128, y: 56), withAttributes: attributes)
+        }
+    }
+
     static var playerContacts: PlayerContacts {
         let environment = ProcessInfo.processInfo.environment
         guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil ||

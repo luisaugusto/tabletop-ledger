@@ -17,7 +17,8 @@ struct SessionRecap: Identifiable {
     @MainActor
     init(session: GameSession, store: JournalStore) {
         content = SessionRecapContent(session: session, playerName: store.name)
-        photo = session.photo.flatMap { UIImage(data: $0) }
+        // A recap has one candidate image and still requires a fresh opt-in to include it.
+        photo = session.primaryPhoto.flatMap { UIImage(data: $0) }
     }
 
     func accessibilitySummary(includesPhoto: Bool) -> String {

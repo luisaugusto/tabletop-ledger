@@ -25,12 +25,12 @@ final class ApplicationTests: XCTestCase {
         let photo = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { context in
             UIColor.systemOrange.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
-        }.pngData()
+        }.pngData().map { SessionPhoto(data: $0) }
         let session = GameSession(game: "Synthetic tie", date: Date(timeIntervalSince1970: 1_700_000_000),
                                   entries: [Entry(playerID: store.me.id, score: "42", isWinner: true),
                                             Entry(playerID: alex.id, score: "42", isWinner: true),
                                             Entry(playerID: bea.id)],
-                                  rating: 4, notes: "Synthetic rematch notes", photo: photo)
+                                  rating: 4, notes: "Synthetic rematch notes", photos: photo.map { [$0] } ?? [])
         try store.save(session, players: [alex, bea])
         try store.save(GameSession(game: "Synthetic loss", entries: [Entry(playerID: store.me.id),
                        Entry(playerID: alex.id, isWinner: true)]), players: [])
@@ -90,14 +90,39 @@ final class ApplicationTests: XCTestCase {
 
     func testCloudRecordAssetAndTombstoneEncoding() throws {
         let photo = Data(repeating: 0xF2, count: 1_100_000)
-        let session = GameSession(game: "Synthetic CloudKit asset", notes: "Synthetic notes", photo: photo)
+        var session = GameSession(game: "Synthetic CloudKit asset", notes: "Synthetic notes")
+        session.photos = [.legacy(photo, sessionID: session.id)]
         let key = JournalRecordKey.session(session.id)
         let record = CKRecord(recordType: "LedgerRecord", recordID: CKRecord.ID(recordName: key.name))
-        let change = JournalChange(key: key, version: .next(after: nil), value: .session(session))
+        let version = JournalVersion.next(after: nil)
         XCTAssertThrowsError(try CloudKitJournal.version(of: record))
-        let staging = try scratch().appendingPathComponent("asset.json")
+        let root = try scratch()
+        let staging = root.appendingPathComponent("asset.json")
+        let change = JournalChange(key: key, version: version, value: .session(session.withoutPhotos))
         try CloudKitJournal.encode(change, in: record, staging: staging)
         XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), change)
+        let legacy = try SyncStorageScenarios.legacySessionValue(session)
+        try legacy.write(to: staging, options: .atomic)
+        let legacyRecord = CKRecord(recordType: "LedgerRecord", recordID: record.recordID)
+        legacyRecord["revision"] = NSNumber(value: version.revision)
+        legacyRecord["edit"] = version.edit.uuidString
+        legacyRecord["deleted"] = NSNumber(value: false)
+        legacyRecord["contents"] = CKAsset(fileURL: staging)
+        XCTAssertEqual(try CloudKitJournal.change(from: legacyRecord, key: key).value, .session(session))
+
+        try session.appendPhoto(Data(repeating: 0x10, count: SessionPhoto.maxBytes))
+        try session.appendPhoto(Data([0x12, 0x45]))
+        for attachment in session.photos {
+            let key = JournalRecordKey.photo(sessionID: session.id, photoID: attachment.id)
+            let record = CKRecord(recordType: "LedgerRecord", recordID: CKRecord.ID(recordName: key.name))
+            let change = JournalChange(key: key, version: version, value: .photo(attachment))
+            let file = root.appendingPathComponent(attachment.id.uuidString)
+            try CloudKitJournal.encode(change, in: record, staging: file)
+            XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), change)
+        }
+        XCTAssertThrowsError(try CloudKitJournal.encode(
+            JournalChange(key: key, version: version, value: .session(session)), in: record, staging: staging
+        ))
         let deleted = JournalChange(key: key, version: .next(after: change.version, deleted: true), value: nil)
         try CloudKitJournal.encode(deleted, in: record, staging: staging)
         XCTAssertNil(record["contents"])
@@ -106,6 +131,32 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(CloudKitJournal.translate(CKError(.notAuthenticated)), .signedOut)
         XCTAssertEqual(CloudKitJournal.translate(CKError(.serverRecordChanged)), .conflict)
         XCTAssertEqual(CloudKitJournal.translate(CKError(.quotaExceeded)), .unavailable)
+    }
+
+    func testPhotoPreparationStripsMetadataAndDownsamples() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let source = UIGraphicsImageRenderer(size: CGSize(width: 2_400, height: 1_600), format: format).image { context in
+            UIColor.systemIndigo.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2_400, height: 1_600))
+        }
+        let url = try scratch().appendingPathComponent("synthetic-photo.jpg")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        let metadata = [kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 1, kCGImagePropertyGPSLatitudeRef: "N"]]
+        CGImageDestinationAddImage(destination, try XCTUnwrap(source.cgImage), metadata as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let unprepared = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let sourceProperties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(unprepared, 0, nil) as? [CFString: Any])
+        XCTAssertNotNil(sourceProperties[kCGImagePropertyGPSDictionary])
+        let prepared = try PreparedSessionPhoto(file: url)
+        XCTAssertLessThanOrEqual(prepared.data.count, SessionPhoto.maxBytes)
+        let original = try XCTUnwrap(UIImage(data: prepared.data)?.cgImage)
+        XCTAssertEqual(original.width, PreparedSessionPhoto.maximumDimension)
+        let thumbnail = try XCTUnwrap(PreparedSessionPhoto.thumbnail(prepared.data, maximumDimension: 312)?.cgImage)
+        XCTAssertEqual(thumbnail.width, 312)
+        let jpeg = try XCTUnwrap(CGImageSourceCreateWithData(prepared.data as CFData, nil))
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(jpeg, 0, nil) as? [CFString: Any])
+        XCTAssertNil(properties[kCGImagePropertyGPSDictionary])
     }
 
     func testPrivateCloudKitCreatorAliasStillRequiresTheBoundZone() throws {
@@ -232,7 +283,7 @@ final class ApplicationTests: XCTestCase {
         }.environment(store))
         XCTAssertNotEqual(recorded, newEditor)
         var unrecorded = session
-        unrecorded.photo = nil
+        unrecorded.photos = []
         unrecorded.notes = ""
         unrecorded.rating = 0
         unrecorded.entries = unrecorded.entries.map { var entry = $0; entry.isWinner = false; return entry }
@@ -366,17 +417,27 @@ final class ApplicationTests: XCTestCase {
         XCTAssertFalse(withoutPhoto.includesPhoto)
         XCTAssertTrue(withPhoto.includesPhoto)
 
+        var gallery = session
+        let otherPhoto = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).jpegData(withCompressionQuality: 0.8) {
+            UIColor.systemBlue.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        }
+        try gallery.appendPhoto(otherPhoto)
+        let galleryRecap = SessionRecap(session: gallery, store: store)
+        XCTAssertEqual(try XCTUnwrap(RecapRendering(recap: galleryRecap, includePhoto: false).output).item.data, plain.item.data)
+        XCTAssertEqual(try XCTUnwrap(RecapRendering(recap: galleryRecap, includePhoto: true).output).item.data, png)
+
         var edited = session
         edited.id = UUID()
         edited.date = .distantFuture
         edited.notes = "Different synthetic notes"
         edited.rating = 1
-        edited.photo = nil
+        edited.photos = []
         let editedRecap = SessionRecap(session: edited, store: store)
         XCTAssertNil(editedRecap.photo)
         let editedPreview = RecapRendering(recap: editedRecap, includePhoto: false)
         XCTAssertEqual(try XCTUnwrap(editedPreview.output).item.data, plain.item.data)
-        edited.photo = Data([0x00])
+        edited.photos = [SessionPhoto(data: Data([0x00]))]
         let unreadable = SessionRecap(session: edited, store: store)
         XCTAssertNil(unreadable.photo)
         let unreadablePreview = RecapRendering(recap: unreadable, includePhoto: true)
@@ -412,7 +473,7 @@ final class ApplicationTests: XCTestCase {
     func testArtworkRatingsPhotosAndLaunch() throws {
         let (_, _, session) = try fixture()
         XCTAssertNotEqual(try render(Stars(rating: 0)), try render(Stars(rating: 5)))
-        XCTAssertNotEqual(try render(PhotoTile(data: nil)), try render(PhotoTile(data: session.photo)))
+        XCTAssertNotEqual(try render(PhotoTile(data: nil)), try render(PhotoTile(data: session.primaryPhoto)))
         XCTAssertEqual(try render(PhotoTile(data: nil)), try render(PhotoTile(data: Data([0x00]))))
         XCTAssertNotEqual(try render(ForestHeader(stretch: 0)), try render(ForestHeader(stretch: 160)))
         let initial = try render(LaunchExperience { Text("Synthetic launch complete") }, settle: 0.01)

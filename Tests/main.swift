@@ -9,19 +9,34 @@ assert(stats.played == 3 && stats.wins == 1 && stats.decided == 2 && stats.rate 
 assert(PlayerStats.calculate(friend.id, sessions: [both, loss]).rate == "100%")
 assert(PlayerStats.calculate(me.id, sessions: [undecided]).rate == "—")
 var withPhoto = both
-withPhoto.photo = Data([0xFF, 0xD8, 0xFF, 0xE0])
+try withPhoto.appendPhoto(Data([0xFF, 0xD8, 0xFF, 0xE0]))
+try withPhoto.appendPhoto(Data([0xFF, 0xD8, 0xFF, 0xE1]))
 let journal = JournalData(players: [me, friend], sessions: [withPhoto, loss, undecided])
 let data = try JSONEncoder().encode(journal)
 let roundtrip = try JSONDecoder().decode(JournalData.self, from: data)
 assert(roundtrip.sessions == journal.sessions && roundtrip.players == journal.players)
-assert(roundtrip.sessions[0].photo == withPhoto.photo)
+assert(roundtrip.sessions[0].photos == withPhoto.photos)
 let scratchPath = CommandLine.arguments.dropFirst().first ?? NSTemporaryDirectory()
 let url = URL(fileURLWithPath: scratchPath, isDirectory: true).appendingPathComponent(UUID().uuidString)
 try data.write(to: url, options: .atomic)
 let disk = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url))
-assert(disk.sessions[0].photo == withPhoto.photo)
+assert(disk.sessions[0].photos == withPhoto.photos)
 try FileManager.default.removeItem(at: url)
-print("PASS: photo byte persistence, atomic disk read/write, multiple winners, loss, no-result exclusion, empty denominator, JSON round-trip")
+var fullGallery = withPhoto
+for index in fullGallery.photos.count..<SessionPhoto.limit { try fullGallery.appendPhoto(Data([UInt8(index)])) }
+assert(fullGallery.photos.map(\.position) == Array(1...SessionPhoto.limit))
+assert(Set(fullGallery.photos.map(\.id)).count == SessionPhoto.limit)
+do {
+    try fullGallery.appendPhoto(Data([0xFF]))
+    assertionFailure("An over-capacity append should fail")
+} catch SessionPhotoError.limit {}
+assert(fullGallery.photos.count == SessionPhoto.limit)
+do {
+    var empty = GameSession()
+    try empty.appendPhoto(Data(repeating: 0, count: SessionPhoto.maxBytes + 1))
+    assertionFailure("An oversized image should fail")
+} catch SessionPhotoError.invalid {}
+print("PASS: photo bytes, order, IDs and limits, atomic disk read/write, player statistics, JSON round-trip")
 
 func testGameTitleGroups() {
     let recent = Date(timeIntervalSince1970: 1_700_000_000)
@@ -463,7 +478,7 @@ assert(replay.game == original.game && replay.entries.map(\.playerID) == origina
 assert(Calendar.current.isDate(replay.date, inSameDayAs: beforeReplay) ||
        Calendar.current.isDate(replay.date, inSameDayAs: afterReplay))
 assert(replay.entries.allSatisfy { $0.score.isEmpty && !$0.isWinner })
-assert(replay.rating == 0 && replay.notes.isEmpty && replay.photo == nil)
+assert(replay.rating == 0 && replay.notes.isEmpty && replay.photos.isEmpty)
 let anotherReplay = original.playAgainDraft()
 assert(Set([original.id, replay.id, anotherReplay.id]).count == 3)
 let allReplayEntries = original.entries + replay.entries + anotherReplay.entries

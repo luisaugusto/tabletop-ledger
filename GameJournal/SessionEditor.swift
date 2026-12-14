@@ -4,6 +4,8 @@ import AVFoundation
 import PostHog
 
 struct SessionEditor: View {
+    private enum PhotoSource: String { case library, camera }
+
     private struct SubtotalField: Hashable {
         let entryID: UUID
         let categoryID: UUID
@@ -21,10 +23,10 @@ struct SessionEditor: View {
     @State private var playerToRemove: Entry?
     @State private var subtotalToReveal: SubtotalField?
     @FocusState private var focusedSubtotal: SubtotalField?
-    @State private var photoItem: PhotosPickerItem?
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var photoWork: Task<Void, Never>?
     @State private var showCamera = false
     @State private var error: String?
-    @State private var importing = false
     @State private var discard = false
     private var isNewSession: Bool {
         !store.data.sessions.contains { $0.id == session.id }
@@ -32,6 +34,7 @@ struct SessionEditor: View {
 
     private let creationSource: SessionCreationSource
     private let onSave: (UUID) -> Void
+    private let photoBaseline: Set<UUID>
 
     init(
         session: GameSession,
@@ -42,6 +45,7 @@ struct SessionEditor: View {
         _session = State(initialValue: session)
         _players = State(initialValue: players)
         _selectedScoreFormat = State(initialValue: session.scoreFormat)
+        photoBaseline = Set(session.photos.map(\.id))
         self.creationSource = creationSource
         self.onSave = onSave
     }
@@ -52,23 +56,15 @@ struct SessionEditor: View {
                 VStack(alignment: .leading, spacing: 22) {
                     section("Game name") { gameNameField }
                     section("Date") { DatePicker("Played on", selection: $session.date, displayedComponents: .date).datePickerStyle(.compact) }
-                    section("Session photo · optional") {
-                        if session.photo != nil { PhotoTile(data: session.photo).frame(height: 170).clipShape(RoundedRectangle(cornerRadius: 16)); Button("Remove photo", role: .destructive) { session.photo = nil; photoItem = nil }.font(.caption) }
-                        HStack {
-                            PhotosPicker(selection: $photoItem, matching: .images, photoLibrary: .shared()) { Label("Choose photo", systemImage: "photo") }
-                            Spacer()
-                            if UIImagePickerController.isSourceTypeAvailable(.camera) { Button { requestCamera() } label: { Label("Take photo", systemImage: "camera") } }
-                        }.font(.subheadline.bold())
-                        if importing { ProgressView("Preparing photo…") }
-                        Text("Attached photos are saved with your journal and included in iCloud Sync when it’s on.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    photoSection
                     playersAndScores(scroll: scroll)
                     section("Session enjoyment") {
                         ratingPicker
                     }
                     section("Notes · optional") { TextField("The highlights, the rivalries, the rematch…", text: $session.notes, axis: .vertical).lineLimit(4...8).padding(13).background(fieldBackground) }
-                    Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }.disabled(session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.entries.isEmpty || importing)
+                    Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }
+                        .disabled(session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  session.entries.isEmpty || preparingPhotos)
                 }.padding(22)
             }
             .accessibilityIdentifier("session-editor-scroll")
@@ -88,6 +84,7 @@ struct SessionEditor: View {
         .interactiveDismissDisabled()
         .alert("Discard unsaved changes?", isPresented: $discard) {
             Button("Discard changes", role: .destructive) {
+                photoWork?.cancel()
                 if isNewSession {
                     store.analytics.capture(.sessionEditorDiscarded(source: creationSource))
                 }
@@ -96,17 +93,114 @@ struct SessionEditor: View {
             Button("Keep editing", role: .cancel) {}
         }
         .alert("Couldn’t complete that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") { error = nil } } message: { Text(error ?? "") }
-        .sheet(isPresented: $showCamera) { CameraPicker { image in if let image { session.photo = resized(image); PostHogSDK.shared.capture("session_photo_added", properties: ["source": "camera"]) }; showCamera = false } }
-        .task(id: photoItem) {
-            guard let photoItem else { return }
-            importing = true
-            defer { importing = false }
-            do {
-                guard let data = try await photoItem.loadTransferable(type: Data.self), let image = UIImage(data: data) else { throw CocoaError(.fileReadCorruptFile) }
+        .sheet(isPresented: $showCamera) { CameraPicker(completion: cameraFinished) }
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            importPhotos(items, source: .library) { item in
+                guard let photo = try await item.loadTransferable(type: PreparedSessionPhoto.self) else {
+                    throw SessionPhotoError.invalid
+                }
+                return photo
+            }
+        }
+    }
+
+    private var preparingPhotos: Bool { photoWork != nil || !photoItems.isEmpty || showCamera }
+    private var remainingPhotoCount: Int { SessionPhoto.limit - session.photos.count }
+
+    private var photoSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SessionGallery(photos: session.photos) { id in session.photos.removeAll { $0.id == id } }
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                choosePhotosButton
+                Button(action: requestCamera) {
+                    photoSourceLabel("Take photo", symbol: "camera", filled: false)
+                }
+                .disabled(!cameraAvailable)
+            }
+            .buttonStyle(.plain)
+            .disabled(remainingPhotoCount == 0 || preparingPhotos)
+
+            if photoWork != nil { ProgressView("Preparing photos…") }
+            if remainingPhotoCount == 0 {
+                Text("Photo limit reached (\(SessionPhoto.limit))")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Label("Stored in your journal and included in iCloud Sync when it’s on.", systemImage: "lock")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var choosePhotosButton: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if UITestJournal.usesSyntheticPhotoSources {
+            Button {
+                importPhotos(UITestJournal.libraryPhotos(), source: .library, prepare: PreparedSessionPhoto.init(image:))
+            } label: {
+                photoSourceLabel("Choose photos", symbol: "photo.on.rectangle", filled: true)
+            }
+        } else {
+            nativePhotoPicker
+        }
+        #else
+        nativePhotoPicker
+        #endif
+    }
+
+    private var nativePhotoPicker: some View {
+        PhotosPicker(selection: $photoItems, maxSelectionCount: max(1, remainingPhotoCount),
+                     selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current,
+                     photoLibrary: .shared()) {
+            photoSourceLabel("Choose photos", symbol: "photo.on.rectangle", filled: true)
+        }
+    }
+
+    private func photoSourceLabel(_ title: LocalizedStringKey, symbol: String, filled: Bool) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.subheadline.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .padding(8)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(Theme.forest)
+            .background(filled ? Theme.sage : .white.opacity(0.35), in: .rect(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Theme.forest.opacity(filled ? 0.08 : 0.2))
+                    .allowsHitTesting(false)
+            }
+            .opacity(preparingPhotos || remainingPhotoCount == 0 || (!filled && !cameraAvailable) ? 0.55 : 1)
+    }
+
+    private func importPhotos<Item>(_ items: [Item], source: PhotoSource,
+                                    prepare: @escaping (Item) async throws -> PreparedSessionPhoto) {
+        let selection = items.prefix(remainingPhotoCount)
+        guard !selection.isEmpty, photoWork == nil else { return }
+        photoWork = Task {
+            defer { photoWork = nil }
+            var added = 0
+            var failed = 0
+            for item in selection {
                 guard !Task.isCancelled else { return }
-                session.photo = resized(image)
-                PostHogSDK.shared.capture("session_photo_added", properties: ["source": "library"])
-            } catch { if !Task.isCancelled { self.error = "That photo couldn’t be loaded. Try another photo." } }
+                do {
+                    let photo = try await prepare(item)
+                    try Task.checkCancellation()
+                    try session.appendPhoto(photo.data)
+                    added += 1
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    failed += 1
+                }
+            }
+            if added > 0 {
+                PostHogSDK.shared.capture("session_photo_added", properties: ["source": source.rawValue])
+            }
+            if failed > 0 {
+                error = failed == 1 ? "A photo couldn’t be loaded. Try choosing it again."
+                    : "Some photos couldn’t be loaded. Try choosing them again."
+            }
         }
     }
 
@@ -455,20 +549,22 @@ struct SessionEditor: View {
     }
 
     private func save() {
+        guard !preparingPhotos else { return }
         session.game = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
         guard session.scoreFormat == .single || validateSubtotals() else { return }
         let isEdit = store.data.sessions.contains { $0.id == session.id }
         do {
             let sessionPlayers = players.filter { player in session.entries.contains { $0.playerID == player.id } }
-            try store.save(session, players: sessionPlayers, creationSource: creationSource)
+            try store.save(session, players: sessionPlayers, creationSource: creationSource,
+                           photoBaseline: isEdit ? photoBaseline : nil)
             if isEdit { PostHogSDK.shared.capture("session_saved", properties: [
                 "is_edit": isEdit,
                 "player_count": session.entries.count,
                 "winner_count": session.entries.filter(\.isWinner).count,
                 "score_format": session.scoreFormat.rawValue,
                 "score_category_count": session.scoreCategories.count,
-                "has_photo": session.photo != nil,
+                "has_photo": !session.photos.isEmpty,
                 "has_notes": !session.notes.isEmpty
             ]) }
             PostHogSDK.shared.logger?.info("session saved", attributes: [
@@ -481,14 +577,35 @@ struct SessionEditor: View {
             self.error = "Your session was not saved. \(error.localizedDescription)"
         }
     }
-    private func requestCamera() {
-        Task { let granted = await AVCaptureDevice.requestAccess(for: .video); if granted { showCamera = true } else { error = "Camera access is disabled. You can enable it in Settings or choose a photo instead." } }
+    private var cameraAvailable: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        if UITestJournal.usesSyntheticPhotoSources { return true }
+        #endif
+        return UIImagePickerController.isSourceTypeAvailable(.camera)
     }
-    private func resized(_ image: UIImage) -> Data? {
-        let scale = min(1, 1600 / max(image.size.width, image.size.height))
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let format = UIGraphicsImageRendererFormat(); format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }.jpegData(compressionQuality: 0.8)
+
+    private func requestCamera() {
+        guard cameraAvailable, remainingPhotoCount > 0, !preparingPhotos else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if UITestJournal.usesSyntheticPhotoSources {
+            cameraFinished(UITestJournal.cameraPhoto(number: session.photos.count + 1))
+            return
+        }
+        #endif
+        photoWork = Task {
+            defer { photoWork = nil }
+            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            guard !Task.isCancelled else { return }
+            if granted { showCamera = true }
+            else { error = "Camera access is disabled. You can enable it in Settings or choose a photo instead." }
+        }
+    }
+
+    private func cameraFinished(_ image: UIImage?) {
+        showCamera = false
+        if let image {
+            importPhotos([image], source: .camera, prepare: PreparedSessionPhoto.init(image:))
+        }
     }
 }
 

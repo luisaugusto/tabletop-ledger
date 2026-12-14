@@ -241,7 +241,8 @@ final class SessionRecapUITests: XCTestCase {
             Entry(playerID: pair.0.id, score: pair.1, isWinner: winners.contains(index))
         }
         return GameSession(game: game, date: Date(timeIntervalSince1970: 1_700_000_000), entries: entries,
-                           rating: 4, notes: "Synthetic private rematch notes", photo: photo)
+                           rating: 4, notes: "Synthetic private rematch notes",
+                           photos: photo.map { [SessionPhoto(data: $0)] } ?? [])
     }
 
     private func launch(journalWith session: GameSession, analytics: String? = nil) throws -> XCUIApplication {

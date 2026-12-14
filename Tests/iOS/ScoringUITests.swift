@@ -279,10 +279,35 @@ final class ScoringUITests: XCTestCase {
 
     @discardableResult
     private func openCategories(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        tap(app.buttons["Manage categories"], in: app, file: file, line: line)
+        let editor = app.scrollViews["session-editor-scroll"]
+        let manage = editor.buttons["Manage categories"]
+        let bar = editorNavigationBar(in: app)
+        XCTAssertTrue(manage.waitForExistence(timeout: 8), file: file, line: line)
+        // XCTest can mark the edge of a row hittable even when its center is
+        // under the translucent navigation bar. Scroll it clear before tapping.
+        let safeTop = max(editor.frame.minY, bar.frame.maxY) + 18
+        let safeBottom = editor.frame.maxY - 18
+        let target = (safeTop + safeBottom) / 2
+        for _ in 0..<6 {
+            let frame = manage.frame
+            if manage.isHittable && frame.minY >= safeTop && frame.maxY <= safeBottom { break }
+            let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+            let delta = min(max(target - frame.midY, -250), 250)
+            let end = start.withOffset(CGVector(dx: 0, dy: delta))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(manage.isHittable && manage.frame.minY >= safeTop && manage.frame.maxY <= safeBottom,
+                      "Manage categories must be completely visible in the editor", file: file, line: line)
+        manage.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let categories = app.navigationBars["Score categories"]
         XCTAssertTrue(categories.waitForExistence(timeout: 5), file: file, line: line)
         return categories
+    }
+
+    private func editorNavigationBar(in app: XCUIApplication) -> XCUIElement {
+        app.navigationBars.matching(NSPredicate(
+            format: "identifier IN %@", ["Edit session", "Log a game"]
+        )).firstMatch
     }
 
     private func selectScoreFormat(_ title: String, in app: XCUIApplication, expectSelection: Bool = true,
@@ -292,9 +317,7 @@ final class ScoringUITests: XCTestCase {
         // accessibility snapshot. Both screens have a Players & scores heading.
         let segment = viewport.buttons[title]
         let heading = viewport.staticTexts["Players & scores"]
-        let editorBar = app.navigationBars.matching(NSPredicate(
-            format: "identifier IN %@", ["Edit session", "Log a game"]
-        )).firstMatch
+        let editorBar = editorNavigationBar(in: app)
         XCTAssertTrue(editorBar.waitForExistence(timeout: 8), file: file, line: line)
         let top = editorBar.frame.maxY + 18
         // Keep the segmented control below the translucent navigation bar.

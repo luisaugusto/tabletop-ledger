@@ -14,9 +14,9 @@ concurrency:
 jobs:
   simulator-build:
     name: Unsigned iOS Simulator build
-    # Only PRs opened and triggered by the owner from this repository use the Mac.
-    # Keep bot and fork workloads on GitHub-hosted runners.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && '["self-hosted","macOS","ARM64"]' || '["xcode-27"]') }}
+    # Spend NoMac credit only on owner-authored, owner-triggered in-repo PRs.
+    # Bot and fork workloads stay on the standard GitHub-hosted runner.
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && 'nomac' || 'xcode-27' }}
     timeout-minutes: 20
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -56,9 +56,9 @@ jobs:
 
   tests:
     name: Tests and 70% app coverage
-    # Only PRs opened and triggered by the owner from this repository use the Mac.
-    # Keep bot and fork workloads on GitHub-hosted runners.
-    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && '["self-hosted","macOS","ARM64"]' || '["xcode-27"]') }}
+    # Spend NoMac credit only on owner-authored, owner-triggered in-repo PRs.
+    # Bot and fork workloads stay on the standard GitHub-hosted runner.
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && 'nomac' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - name: Start timing runner steps
@@ -91,16 +91,18 @@ jobs:
           trap 'printf "seconds=%s\n" "$SECONDS" >> "$GITHUB_OUTPUT"' EXIT
           bash scripts/ci/foundation-tests.sh --coverage
           cp build/ci/foundation/{model-tests,store-tests}.lcov "$IOS_TEST_REPORT_DIR/"
+      - name: Use stock iOS Simulator services on NoMac
+        # NoMac registers with GitHub as a self-hosted runner, but each job gets a fresh VM.
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$HOME/.nomac"
+          touch "$HOME/.nomac/simulator-stock"
       - name: iOS tests with application coverage
         id: ios-tests
         run: |
           SECONDS=0
           trap 'printf "seconds=%s\n" "$SECONDS" >> "$GITHUB_OUTPUT"' EXIT
-          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
-            bash scripts/ci/ios-tests.sh --self-hosted-ci
-          else
-            bash scripts/ci/ios-tests.sh --disposable-host
-          fi
+          bash scripts/ci/ios-tests.sh --disposable-host
       - name: Enforce coverage
         id: coverage
         if: ${{ !cancelled() }}

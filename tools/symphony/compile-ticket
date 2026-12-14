@@ -80,7 +80,7 @@ def prepare(trusted, store):
     return mirror
 
 
-def compile_ticket(workspace, store, *, already_sandboxed=False, xcode_macro_workaround=False):
+def ticket_build_command(workspace, store, build, *, already_sandboxed=False, xcode_macro_workaround=False):
     revision, version = pin((workspace / LOCK).read_bytes())
     mirror = mirror_path(store, revision, version)
     if not matches(mirror, revision, version):
@@ -99,7 +99,6 @@ def compile_ticket(workspace, store, *, already_sandboxed=False, xcode_macro_wor
     config = workspace / LOCK.parent / "configuration"
     if config.is_symlink() or (config.exists() and (not config.is_dir() or any(config.iterdir()))):
         raise ValueError("ticket-supplied SwiftPM configuration is not allowed in offline verification")
-    build = workspace / "build" / "symphony-package-check"
     build.mkdir(parents=True, exist_ok=True)
     env = git_env("file")
     env.update({
@@ -116,14 +115,22 @@ def compile_ticket(workspace, store, *, already_sandboxed=False, xcode_macro_wor
     # Xcode's nested SwiftPM manifest sandbox cannot start inside these
     # sandboxes. The checked, pinned manifest still runs under the outer one.
     flags = ["OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox"] if xcode_macro_workaround else []
-    return subprocess.call([*prefix, "/usr/bin/xcodebuild", "-project", PROJECT, "-scheme", "GameJournal",
+    return [*prefix, "/usr/bin/xcodebuild", "-project", PROJECT, "-scheme", "GameJournal",
         "-destination", "generic/platform=iOS Simulator", "-configuration", "Debug",
         "-derivedDataPath", str(build / "DerivedData"),
         "-clonedSourcePackagesDirPath", str(build / "SourcePackages"),
         "-disableAutomaticPackageResolution", "-skipPackageUpdates", "-disablePackageRepositoryCache",
         "-scmProvider", "system", "-IDEPackageSupportDisableManifestSandbox=1",
         "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", *flags, "build-for-testing",
-    ], cwd=workspace, env=env)
+    ], env
+
+
+def compile_ticket(workspace, store, *, already_sandboxed=False, xcode_macro_workaround=False):
+    command, env = ticket_build_command(
+        workspace, store, workspace / "build" / "symphony-package-check",
+        already_sandboxed=already_sandboxed, xcode_macro_workaround=xcode_macro_workaround,
+    )
+    return subprocess.call(command, cwd=workspace, env=env)
 
 
 def main(args):

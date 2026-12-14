@@ -43,6 +43,7 @@ if [ ! -f "$runtime/.tabletop-ready" ]; then
 fi
 cd "$runtime/elixir"
 export TABLETOP_TICKET_TEST_RUNTIME="$runtime/elixir"
+export TABLETOP_REPAIR_COMPILER="$root/tools/symphony/compile-ticket"
 if [ "$mode" = --build ]; then exit 0; fi
 if [ "$mode" = --repair-smoke ]; then
   exec ./bin/symphony --repair-smoke "$root/WORKFLOW.md"

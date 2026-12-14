@@ -1,11 +1,13 @@
 import runpy
+import tempfile
+from unittest import mock
 import unittest
 from pathlib import Path
 
 
-allowed = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/symphony/local-simulator-test"))[
-    "repair_project_allowed"
-]
+helpers = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/symphony/local-simulator-test"))
+allowed = helpers["repair_project_allowed"]
+validate_packages = helpers["validate_repair_packages"]
 
 
 class RepairProjectTests(unittest.TestCase):
@@ -14,6 +16,46 @@ class RepairProjectTests(unittest.TestCase):
             "project": {"isa": "PBXProject", "projectDirPath": "", "projectRoot": ""},
             "file": {"isa": "PBXBuildFile", "fileRef": "swift-source"},
         }))
+
+    def test_pinned_packages_must_match_trusted_source_target_and_lock(self):
+        baseline = {
+            "project": {"isa": "PBXProject", "packageReferences": ["posthog"]},
+            "app": {"isa": "PBXNativeTarget", "packageProductDependencies": ["product"]},
+            "posthog": {"isa": "XCRemoteSwiftPackageReference", "repositoryURL": "https://github.com/PostHog/posthog-ios.git"},
+            "product": {"isa": "XCSwiftPackageProductDependency", "package": "posthog", "productName": "PostHog"},
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            validate_packages.__globals__, project_objects=lambda _path: baseline
+        ):
+            trusted, candidate = (Path(tmp) / name for name in ("trusted", "candidate"))
+            lock = helpers["PACKAGE_LOCK"]
+            for root in (trusted, candidate):
+                (root / lock).parent.mkdir(parents=True)
+                (root / lock).write_bytes(b"exact pinned lock")
+            self.assertTrue(validate_packages(candidate, baseline, trusted))
+            self.assertFalse(allowed(baseline))
+            self.assertTrue(allowed(baseline, allow_trusted_packages=True))
+            settings = dict(baseline, script={"isa": "PBXShellScriptBuildPhase"})
+            self.assertFalse(allowed(settings, allow_trusted_packages=True))
+            for changed in (
+                dict(baseline, other={"isa": "XCLocalSwiftPackageReference", "relativePath": "."}),
+                dict(baseline, app={"isa": "PBXNativeTarget", "packageProductDependencies": ["product", "other"]}),
+                dict(baseline, posthog=dict(baseline["posthog"], repositoryURL="https://example.invalid/package.git")),
+                dict(baseline, product=dict(baseline["product"], productName="PostHogAI")),
+            ):
+                with self.subTest(changed=changed):
+                    if "other" in changed and changed["other"]["isa"] == "XCLocalSwiftPackageReference":
+                        self.assertFalse(allowed(changed, allow_trusted_packages=True))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "changed"):
+                            validate_packages(candidate, changed, trusted)
+            (candidate / lock).write_bytes(b"changed resolved revision")
+            with self.assertRaisesRegex(ValueError, "lock changed"):
+                validate_packages(candidate, baseline, trusted)
+            (candidate / lock).write_bytes(b"exact pinned lock")
+            (candidate / lock).parent.joinpath("mirrors.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "additional"):
+                validate_packages(candidate, baseline, trusted)
 
     def cloudkit_config(self, **overrides):
         settings = {

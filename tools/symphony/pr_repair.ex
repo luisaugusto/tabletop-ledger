@@ -9,6 +9,10 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   @reviewers [@owner, @codex_reviewer, {"claude", 209825114, "Bot"}]
   @reply_marker "<!-- tabletop-symphony-pr-repair:v1 -->"
   @output "SYMPHONY_PR_REPAIR.json"
+  @package_inputs [
+    "GameJournal.xcodeproj/project.pbxproj",
+    "GameJournal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+  ]
   @scheme "GameJournal.xcodeproj/xcshareddata/xcschemes/GameJournal.xcscheme"
   @stop_version 4
   @foundation_runner "scripts/ci/foundation-tests.sh"
@@ -632,7 +636,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
 
   defp verify_before_publish(_, _, %{host_verify: false}, _, _), do: :ok
   defp verify_before_publish(tmp, plan, %{host_verify: true}, on_board, progress) do
-    with :ok <- verify_local_candidate(tmp, progress),
+    with :ok <- verify_local_candidate(tmp, plan.base, progress),
          true <- on_board.(),
          :ok <- fresh?(tmp, plan),
          true <- current_pr?(plan) do
@@ -644,19 +648,21 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   end
 
   @doc false
-  def verify_local_candidate(tmp, progress) do
+  def verify_local_candidate(tmp, base, progress) do
     # The only inputs to the fixed host test command are regular app/project/test
     # files from the staged candidate. Never run in the agent's working directory.
     scratch = scratch_path(Config.local_workspace_root())
     case File.mkdir(scratch) do
       :ok ->
         try do
-          with {raw, 0} <- git(tmp, ["ls-files", "--stage", "-z", "--", "GameJournal", "GameJournal.xcodeproj", "Tests"]),
+          trusted = Path.join(scratch, ".trusted-package-inputs")
+          with :ok <- export_trusted_package_inputs(tmp, base, trusted),
+               {raw, 0} <- git(tmp, ["ls-files", "--stage", "-z", "--", "GameJournal", "GameJournal.xcodeproj", "Tests"]),
                {:ok, files} <- verification_files(raw),
                true <- @scheme in files,
                {_, 0} <- git(tmp, ["checkout-index", "--prefix=" <> scratch <> "/", "--" | files]),
                true <- safe_scheme?(Path.join(scratch, @scheme)),
-               :ok <- await_host_test(Task.async(fn -> run_host_simulator(scratch) end), progress, 15_000) do
+               :ok <- await_host_test(Task.async(fn -> run_host_simulator(scratch, trusted) end), progress, 15_000) do
             :ok
           else
             {:error, _} = error -> error
@@ -667,6 +673,20 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
         end
       _ -> {:error, :scratch_failed}
     end
+  end
+
+  defp export_trusted_package_inputs(tmp, base, trusted) do
+    Enum.reduce_while(@package_inputs, :ok, fn path, :ok ->
+      # The base was fetched from GitHub's main and checked against the repair plan.
+      target = Path.join(trusted, path)
+      with {raw, 0} <- git(tmp, ["show", "#{base}:#{path}"]),
+           :ok <- File.mkdir_p(Path.dirname(target)),
+           :ok <- File.write(target, raw, [:exclusive]) do
+        {:cont, :ok}
+      else
+        _ -> {:halt, {:error, :repair_package_inputs}}
+      end
+    end)
   end
 
   @doc false
@@ -693,12 +713,15 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     end
   end
 
-  defp run_host_simulator(scratch) do
+  defp run_host_simulator(scratch, trusted) do
+    compiler = System.get_env("TABLETOP_REPAIR_COMPILER")
+    compiler_args = if compiler, do: ["--repair-compiler", compiler], else: []
     # A fresh environment strips GitHub/API tokens and shell startup overrides.
     {output, status} =
       System.cmd("/usr/bin/env",
         ["-i", "HOME=" <> System.user_home!(), "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-         "TMPDIR=" <> System.tmp_dir!(), "/usr/bin/python3", "-c", @simulator, "--repair"],
+         "TMPDIR=" <> System.tmp_dir!(), "/usr/bin/python3", "-c", @simulator, "--repair",
+         "--trusted-package-inputs", trusted] ++ compiler_args,
         cd: scratch, stderr_to_stdout: true)
 
     case status do
@@ -708,6 +731,8 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       4 -> {:error, :unsafe_local_verification}
       6 -> {:error, :xcode_timeout}
       7 -> {:error, {:xcode_failed, compile_diagnostic(output)}}
+      8 -> {:error, :repair_package_cache}
+      9 -> {:error, :repair_package_inputs}
       _ -> {:error, :local_verification_failed}
     end
   end
@@ -932,6 +957,8 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
         :merge_failed ->
           {"Blocked", "Git could not start the merge and reported no conflicted paths.", "Check the branch and retry the merge before returning the card to In Review."}
         :tests -> {"Blocked", "Local verification did not pass. Review the conflict and required tests before retrying."}
+        :repair_package_inputs -> {"Human Input Required", "The Swift package source, lockfile, or target configuration does not match main. The Mac repair build cannot run with changed package inputs."}
+        :repair_package_cache -> {"Blocked", "The trusted offline Swift package is unavailable. Refresh the pinned package cache with the Symphony launcher and retry."}
         :unsafe_local_verification -> {"Human Input Required", "The candidate could not be safely exported for host Xcode verification, or uses protected project settings."}
         :xcode_timeout -> {"Blocked", "Host Xcode exceeded its 15-minute compile limit. Check private repair diagnostics on the Mac."}
         {:xcode_failed, diagnostic} ->

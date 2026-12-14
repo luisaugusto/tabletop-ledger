@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import signal
 import stat
@@ -21,7 +22,7 @@ MAX_RESULT_BYTES = 32 * 1024 * 1024
 HOME = Path.home() / "Library/Application Support/TabletopSymphony"
 DEVICE_NAME = "Tabletop Ledger Test iPhone"
 REPAIR_NAME = r"\.pr-repair-[A-Za-z0-9_-]{16}"
-# This project doesn't need compiler overrides, packages, build scripts, or
+# This project does not need arbitrary compiler overrides, build scripts, or
 # external configuration for an unsigned Simulator verification.
 REPAIR_BUILD_SETTINGS = frozenset("""
 ASSETCATALOG_COMPILER_APPICON_NAME BUNDLE_LOADER CLANG_ENABLE_MODULES
@@ -37,17 +38,61 @@ REPAIR_APP_CLOUDKIT_SETTINGS = {
     "ICLOUD_CONTAINER_IDENTIFIER": "iCloud.$(PRODUCT_BUNDLE_IDENTIFIER)",
     "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": "",
 }
-REPAIR_FORBIDDEN = frozenset("""
-PBXShellScriptBuildPhase PBXBuildRule PBXLegacyTarget XCRemoteSwiftPackageReference
-XCLocalSwiftPackageReference XCSwiftPackageProductDependency
-""".split())
+REPAIR_FORBIDDEN = frozenset({"PBXShellScriptBuildPhase", "PBXBuildRule", "PBXLegacyTarget", "XCLocalSwiftPackageReference"})
+PACKAGE_OBJECTS = frozenset({"XCRemoteSwiftPackageReference", "XCSwiftPackageProductDependency"})
+PACKAGE_KEYS = frozenset({"packageReferences", "packageProductDependencies", "productRef"})
+PACKAGE_LOCK = Path("GameJournal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+PROJECT_FILE = Path("GameJournal.xcodeproj/project.pbxproj")
 
 
-def repair_project_allowed(objects):
+def package_graph(objects):
+    # Compare identity, source, requirements, product selection and attachment to targets.
+    graph = {}
+    for key, obj in objects.items():
+        if obj.get("isa") in PACKAGE_OBJECTS:
+            graph[key] = obj
+        else:
+            fields = {name: obj[name] for name in PACKAGE_KEYS if obj.get(name)}
+            if fields:
+                graph[key] = {"isa": obj.get("isa"), **fields}
+    return graph
+
+
+def project_objects(path):
+    return json.loads(subprocess.check_output(
+        ["/usr/bin/plutil", "-convert", "json", "-o", "-", str(path)], timeout=30,
+    ))["objects"]
+
+
+def validate_repair_packages(workspace, objects, trusted):
+    graph = package_graph(objects)
+    if trusted is None:
+        if graph or (workspace / PACKAGE_LOCK).exists():
+            raise ValueError("package baseline unavailable")
+        return False
+    trusted_graph = package_graph(project_objects(trusted / PROJECT_FILE))
+    if graph != trusted_graph:
+        raise ValueError("package source, product or target changed")
+    if not graph:
+        if (workspace / PACKAGE_LOCK).exists() or (trusted / PACKAGE_LOCK).exists():
+            raise ValueError("unexpected package lock")
+        return False
+    if (workspace / PACKAGE_LOCK).read_bytes() != (trusted / PACKAGE_LOCK).read_bytes():
+        raise ValueError("package lock changed")
+    # Only the locked inputs from the trusted baseline may influence resolution.
+    for path in (workspace / "GameJournal.xcodeproj/project.xcworkspace").rglob("*"):
+        if path.is_symlink() or (path.is_file() and path != workspace / PACKAGE_LOCK):
+            raise ValueError("additional Xcode workspace input")
+    return True
+
+
+def repair_project_allowed(objects, *, allow_trusted_packages=False):
     for obj in objects.values():
         if not isinstance(obj, dict):
             return False
-        if obj.get("isa") in REPAIR_FORBIDDEN or obj.get("baseConfigurationReference") or obj.get("packageReferences"):
+        if (obj.get("isa") in REPAIR_FORBIDDEN or obj.get("baseConfigurationReference")
+                or (not allow_trusted_packages and (obj.get("isa") in PACKAGE_OBJECTS
+                    or any(obj.get(key) for key in PACKAGE_KEYS)))):
             return False
         if obj.get("isa") == "PBXProject":
             if obj.get("projectDirPath", "") != "" or obj.get("projectRoot", "") != "" or obj.get("projectReferences"):
@@ -160,10 +205,10 @@ def retain_failure(home, log, result, stage):
         shutil.rmtree(old)
 
 
-def run_repair_xcode(command, log):
+def run_repair_xcode(command, log, env=None):
     # Timeout applies only to the Xcode child, not time spent waiting for the lock.
     with log.open("wb") as output, subprocess.Popen(
-        command, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+        command, stdout=output, stderr=subprocess.STDOUT, start_new_session=True, env=env,
     ) as process:
         try:
             return process.wait(timeout=REPAIR_TIMEOUT)
@@ -198,7 +243,21 @@ def repair_error_location(workspace, log):
     return None
 
 
-def compile_repair(workspace):
+def repair_xcode_macro_sandbox_failure(log):
+    # Use the existing compiler-only workaround only for Xcode's own macros.
+    diagnostic = re.compile(r"external macro implementation type '(?:SwiftUIMacros|PreviewsMacros|ObservationMacros)\.")
+    found_sandbox = found_xcode_macro = False
+    with log.open(errors="replace") as stream:
+        for line in stream:
+            found_sandbox |= "sandbox_apply: Operation not permitted" in line
+            found_xcode_macro |= bool(diagnostic.search(line) and "/Applications/Xcode" in line
+                                     and "/swift-plugin-server" in line)
+            if found_sandbox and found_xcode_macro:
+                return True
+    return False
+
+
+def compile_repair(workspace, package_compiler=None):
     # The host preflights the project and shared scheme before this fixed build.
     # A generic destination compiles the app and test bundles without a device.
     with (HOME / "local-simulator.lock").open("a") as lock:
@@ -223,9 +282,21 @@ def compile_repair(workspace):
                 "-disableAutomaticPackageResolution", "CODE_SIGNING_ALLOWED=NO", "build-for-testing",
             ]
             try:
-                code = run_repair_xcode(command, log)
+                if package_compiler:
+                    compiler = runpy.run_path(str(package_compiler))
+                    command, env = compiler["ticket_build_command"](workspace, HOME / "swiftpm", out)
+                    code = run_repair_xcode(command, log, env)
+                    if code and repair_xcode_macro_sandbox_failure(log):
+                        command, env = compiler["ticket_build_command"](
+                            workspace, HOME / "swiftpm", out, xcode_macro_workaround=True,
+                        )
+                        code = run_repair_xcode(command, log, env)
+                else:
+                    code = run_repair_xcode(command, log)
             except subprocess.TimeoutExpired:
                 return fail(6, "Xcode exceeded the 15-minute compile limit.")
+            except (ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+                return fail(8, "The trusted Swift package cache or build inputs are unavailable.")
             except OSError:
                 return fail(7, "Xcode could not start.")
             if code != 0:
@@ -239,6 +310,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="verify destination without running tests")
     parser.add_argument("--repair", action="store_true", help="compile an isolated, host-exported PR repair")
+    parser.add_argument("--trusted-package-inputs", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--repair-compiler", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--only-testing", action="append", metavar="TEST",
                         help="optionally limit an explicit Simulator run to a test target, class, or method")
     opts = parser.parse_args()
@@ -253,17 +326,23 @@ def main():
         parser.exit(2, "Run from a Tabletop Symphony ticket checkout.\n")
     if opts.repair:
         try:
-            raw = subprocess.check_output(["/usr/bin/plutil", "-convert", "json", "-o", "-",
-                                           "GameJournal.xcodeproj/project.pbxproj"])
-            allowed = repair_project_allowed(json.loads(raw)["objects"])
+            objects = project_objects(workspace / PROJECT_FILE)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-            allowed = False
-        if not allowed:
+            parser.exit(4, "Repair project could not be decoded. No device was used.\n")
+        try:
+            if not isinstance(objects, dict) or not all(isinstance(obj, dict) for obj in objects.values()):
+                raise ValueError("invalid project objects")
+            use_package = validate_repair_packages(workspace, objects, opts.trusted_package_inputs)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+            parser.exit(9, "Repair changed Swift package inputs or has no trusted package baseline. No device was used.\n")
+        if not repair_project_allowed(objects, allow_trusted_packages=use_package):
             parser.exit(4, "Repair project contains unsupported host-build settings. No device was used.\n")
         if opts.check:
             print("Repair project passed the static guard. No device was used.")
             return
-        code, message = compile_repair(workspace)
+        if use_package and not opts.repair_compiler:
+            parser.exit(8, "Trusted Swift package compiler is not configured. No device was used.\n")
+        code, message = compile_repair(workspace, opts.repair_compiler if use_package else None)
         if code:
             parser.exit(code, message + "\n")
         print(message, flush=True)

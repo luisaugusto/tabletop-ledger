@@ -281,3 +281,10 @@ local mirror using Git's file transport, with network access still off, and
 keeps Xcode output in the ticket checkout. A cold cache or an unapproved
 dependency change is reported without allowing the ticket to fetch arbitrary
 packages. The normal CI test and coverage gate still run after publication.
+
+The guarded repair build also compares SwiftPM sources, product/target links,
+and the lockfile against the repair plan's verified GitHub `main` commit before
+using the same local mirror. Changed package inputs stay out of Mac host
+verification, as do build scripts, local packages, and arbitrary compiler
+settings. The repair handoff distinguishes a changed package configuration
+from an unavailable offline cache.

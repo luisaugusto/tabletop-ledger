@@ -287,10 +287,16 @@ final class ScoringUITests: XCTestCase {
 
     private func selectScoreFormat(_ title: String, in app: XCUIApplication, expectSelection: Bool = true,
                                    file: StaticString = #filePath, line: UInt = #line) {
-        let segment = app.buttons[title]
-        let heading = app.staticTexts["Players & scores"]
         let viewport = app.scrollViews["session-editor-scroll"]
-        let top = app.navigationBars.firstMatch.frame.maxY + 18
+        // The full-screen editor can leave the saved detail in XCTest's
+        // accessibility snapshot. Both screens have a Players & scores heading.
+        let segment = viewport.buttons[title]
+        let heading = viewport.staticTexts["Players & scores"]
+        let editorBar = app.navigationBars.matching(NSPredicate(
+            format: "identifier IN %@", ["Edit session", "Log a game"]
+        )).firstMatch
+        XCTAssertTrue(editorBar.waitForExistence(timeout: 8), file: file, line: line)
+        let top = editorBar.frame.maxY + 18
         // Keep the segmented control below the translucent navigation bar.
         for _ in 0..<3 {
             let distance = top - heading.frame.minY

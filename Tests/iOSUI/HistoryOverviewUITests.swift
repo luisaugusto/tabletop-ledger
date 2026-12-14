@@ -8,38 +8,54 @@ final class HistoryOverviewUITests: XCTestCase {
     }
 
     func testOverviewAndNavigation() throws {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: .now)
-        let me = Player(name: "Avery Sage", isMe: true)
-        let guests = (1...5).map { Player(name: "Synthetic guest \($0)") }
-        let olderGuest = Player(name: "Synthetic older guest")
-        let titles = ["Copper Canopy", "Saffron Express", "Larkspur Post", "Mirror Tides",
-                      "Treetop Tales", "Foxglove Pond", "Ribbon Reefs", "Copper Canopy",
-                      " copper   canopy ", "Static Skies", "Pine Hollow", "Harbor Atlas"]
-        let daysAgo = [1, 2, 3, 5, 8, 12, 16, 29, 29, 37, 44, 55]
-        let boundaryNote = "First day of the window."
-        let sessions = try titles.enumerated().map { index, title in
-            let day = try XCTUnwrap(calendar.date(byAdding: .day, value: -daysAgo[index], to: today))
-            let start = calendar.startOfDay(for: day)
-            let date = index == 8 ? start.addingTimeInterval(-1) : start
-            let guest = index == 9 ? olderGuest : guests[(index == 8 ? 7 : index) % guests.count]
-            var entries = [Entry(playerID: me.id, isWinner: index < 4)]
-            if index != 0 {
-                entries.append(Entry(playerID: guest.id, isWinner: [4, 5, 8].contains(index)))
-            }
-            return GameSession(game: title, date: date, entries: entries, notes: index == 7 ? boundaryNote : "")
+        let referenceDate = Date(timeIntervalSince1970: 1_768_478_400) // January 15, 2026 at noon UTC.
+        func fixtureID(_ number: Int) -> UUID {
+            UUID(uuid: (0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, UInt8(number)))
         }
+        let me = Player(id: fixtureID(1), name: "Avery Sage", isMe: true)
+        let guests = (1...5).map { Player(id: fixtureID(1 + $0), name: "Synthetic guest \($0)") }
+        let companion = guests[2]
+        let olderGuest = Player(id: fixtureID(7), name: "Synthetic older guest")
+
+        func session(_ number: Int, _ title: String, daysAgo: Int, guest: Player? = nil,
+                     winner: Player? = nil, notes: String = "") -> GameSession {
+            let players = [me] + (guest.map { [$0] } ?? [])
+            let entries = players.enumerated().map { index, player in
+                Entry(id: fixtureID(32 + 2 * number + index), playerID: player.id, isWinner: player.id == winner?.id)
+            }
+            return GameSession(id: fixtureID(8 + number), game: title,
+                               date: referenceDate.addingTimeInterval(-86_400 * Double(daysAgo)),
+                               entries: entries, notes: notes)
+        }
+
+        let newest = session(0, "Copper Canopy", daysAgo: 1, winner: me)
+        let scopedRepeat = session(7, "Copper Canopy", daysAgo: 28, guest: companion, notes: "A late-window repeat.")
+        let oldest = session(11, "Harbor Atlas", daysAgo: 55, guest: guests[1])
+        let sessions = [
+            newest,
+            session(1, "Saffron Express", daysAgo: 2, guest: guests[1], winner: me),
+            session(2, "Larkspur Post", daysAgo: 3, guest: companion, winner: me),
+            session(3, "Mirror Tides", daysAgo: 5, guest: guests[3], winner: me),
+            session(4, "Treetop Tales", daysAgo: 8, guest: guests[4], winner: guests[4]),
+            session(5, "Foxglove Pond", daysAgo: 12, guest: guests[0], winner: guests[0]),
+            session(6, "Ribbon Reefs", daysAgo: 16, guest: guests[1]),
+            scopedRepeat,
+            session(8, " copper   canopy ", daysAgo: 31, guest: companion, winner: companion),
+            session(9, "Static Skies", daysAgo: 37, guest: olderGuest),
+            session(10, "Pine Hollow", daysAgo: 44, guest: guests[0]),
+            oldest
+        ]
         let journal = JournalData(players: [me, olderGuest] + guests, sessions: sessions.reversed())
-        let app = try launch(journal)
+        let app = try launch(journal, historyReferenceDate: referenceDate)
         defer { app.terminate() }
 
         let fullStats = app.buttons["Full stats"]
         XCTAssertTrue(fullStats.wait(for: \.isHittable, toEqual: true, timeout: 15))
         XCTAssertGreaterThanOrEqual(fullStats.frame.height, 44)
 
-        let played = app.buttons["Games played"]
-        let companions = app.buttons["Played with"]
-        let rate = metric("Win rate", in: app)
+        let played = try app.buttons["Games played"].snapshot()
+        let companions = try app.buttons["Played with"].snapshot()
+        let rate = try metric("Win rate", in: app).snapshot()
         XCTAssertEqual(played.value as? String, "8")
         XCTAssertEqual(companions.value as? String, "5")
         XCTAssertEqual(rate.value as? String, "67%")
@@ -53,9 +69,8 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertLessThan(companions.frame.minX, rate.frame.minX)
         XCTAssertFalse(app.buttons["Win rate"].exists)
 
-        let boundarySession = sessions[7]
-        verifyScopedGames(in: app, boundarySession: boundarySession)
-        verifyScopedPlayers(in: app, companion: guests[2], olderGuest: olderGuest, boundarySession: boundarySession)
+        verifyScopedGames(in: app, scopedSession: scopedRepeat)
+        verifyScopedPlayers(in: app, companion: companion, olderGuest: olderGuest, scopedSession: scopedRepeat)
 
         let playersTab = app.tabBars.buttons["Players"]
         playersTab.tap()
@@ -65,18 +80,19 @@ final class HistoryOverviewUITests: XCTestCase {
         app.tabBars.buttons["History"].tap()
         XCTAssertTrue(fullStats.wait(for: \.isHittable, toEqual: true, timeout: 8))
 
-        let recent = app.descendants(matching: .any)
+        let recentRows = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "history-session-"))
+            .allElementsBoundByIndex
         let expectedIdentifiers = sessions.prefix(3).map { "history-session-\($0.id.uuidString)" }
-        XCTAssertEqual(recent.allElementsBoundByIndex.map(\.identifier), expectedIdentifiers)
-        XCTAssertTrue(recent.element(boundBy: 0).label.hasSuffix("1 player"))
-        XCTAssertTrue(recent.element(boundBy: 1).label.hasSuffix("2 players"))
-        recent.element(boundBy: 0).tap()
+        XCTAssertEqual(recentRows.map(\.identifier), expectedIdentifiers)
+        XCTAssertTrue(recentRows[0].label.hasSuffix("1 player"))
+        XCTAssertTrue(recentRows[1].label.hasSuffix("2 players"))
+        recentRows[0].tap()
 
-        let detail = app.navigationBars[titles[0]]
+        let detail = app.navigationBars[newest.game]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
-        XCTAssertTrue(detail.staticTexts[titles[0]].exists)
-        XCTAssertFalse(app.scrollViews.staticTexts[titles[0]].exists)
+        XCTAssertTrue(detail.staticTexts[newest.game].exists)
+        XCTAssertFalse(app.scrollViews.staticTexts[newest.game].exists)
         detail.buttons["Back"].tap()
 
         let seeAll = app.buttons["See all 12 sessions"]
@@ -85,16 +101,13 @@ final class HistoryOverviewUITests: XCTestCase {
         let allSessions = app.navigationBars["All Sessions"]
         XCTAssertTrue(allSessions.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["12 logged sessions"].exists)
-        let oldest = app.staticTexts[titles[titles.count - 1]]
-        for _ in 0..<4 where !oldest.isHittable { app.swipeUp() }
-        XCTAssertTrue(oldest.isHittable)
+        let oldestRow = app.staticTexts[oldest.game]
+        for _ in 0..<4 {
+            if oldestRow.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        XCTAssertTrue(oldestRow.isHittable)
         allSessions.buttons["Back"].tap()
-
-        XCTAssertTrue(fullStats.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        fullStats.tap()
-        XCTAssertTrue(app.staticTexts["All time"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.tabBars.buttons["Me"].isSelected)
-        app.tabBars.buttons["History"].tap()
 
         let logGame = app.buttons["Log game"]
         XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 8))
@@ -177,7 +190,7 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Your gaming circle"].exists)
     }
 
-    private func verifyScopedGames(in app: XCUIApplication, boundarySession: GameSession) {
+    private func verifyScopedGames(in app: XCUIApplication, scopedSession: GameSession) {
         let tile = app.buttons["Games played"]
         tile.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.2)).tap()
         let games = app.navigationBars["Games Played"]
@@ -193,12 +206,13 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertTrue(history.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["2 sessions, 100% win rate"].exists)
         let rows = app.buttons.matching(identifier: "game-session")
-        XCTAssertEqual(rows.allElementsBoundByIndex.compactMap { $0.value as? String },
+        let sessionRows = rows.allElementsBoundByIndex
+        XCTAssertEqual(sessionRows.map { $0.value as? String },
                        ["1 player, Win", "2 players, No winner recorded"])
-        rows.element(boundBy: 1).tap()
-        let detail = app.navigationBars[boundarySession.game]
+        sessionRows[1].tap()
+        let detail = app.navigationBars[scopedSession.game]
         XCTAssertTrue(detail.buttons["session-actions"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts[boundarySession.notes].exists)
+        XCTAssertTrue(app.staticTexts[scopedSession.notes].exists)
         detail.buttons.firstMatch.tap()
         XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 8))
         history.buttons.firstMatch.tap()
@@ -208,7 +222,7 @@ final class HistoryOverviewUITests: XCTestCase {
     }
 
     private func verifyScopedPlayers(in app: XCUIApplication, companion: Player, olderGuest: Player,
-                                     boundarySession: GameSession) {
+                                     scopedSession: GameSession) {
         let tile = app.buttons["Played with"]
         XCTAssertTrue(tile.isHittable)
         tile.tap()
@@ -230,14 +244,17 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Played with"].exists)
 
         let sessions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player-session-"))
-        let boundary = sessions["player-session-\(boundarySession.id.uuidString)"]
-        for _ in 0..<4 where !boundary.isHittable { app.swipeUp() }
-        XCTAssertTrue(boundary.isHittable)
+        let session = sessions["player-session-\(scopedSession.id.uuidString)"]
+        for _ in 0..<4 {
+            if session.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        XCTAssertTrue(session.isHittable)
         XCTAssertEqual(sessions.count, 2)
-        boundary.tap()
-        let detail = app.navigationBars[boundarySession.game]
+        session.tap()
+        let detail = app.navigationBars[scopedSession.game]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts[boundarySession.notes].exists)
+        XCTAssertTrue(app.staticTexts[scopedSession.notes].exists)
         detail.buttons.firstMatch.tap()
         player.buttons.firstMatch.tap()
         players.buttons.firstMatch.tap()
@@ -249,7 +266,8 @@ final class HistoryOverviewUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
-    private func launch(_ journal: JournalData, contentSize: UIContentSizeCategory = .large) throws -> XCUIApplication {
+    private func launch(_ journal: JournalData, contentSize: UIContentSizeCategory = .large,
+                        historyReferenceDate: Date? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
                                "-UIPreferredContentSizeCategoryName", contentSize.rawValue]
@@ -257,6 +275,9 @@ final class HistoryOverviewUITests: XCTestCase {
             "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(journal).base64EncodedString(),
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString
         ]
+        if let historyReferenceDate {
+            app.launchEnvironment["TABLETOP_LEDGER_TEST_HISTORY_DATE"] = String(historyReferenceDate.timeIntervalSince1970)
+        }
         app.launch()
         return app
     }

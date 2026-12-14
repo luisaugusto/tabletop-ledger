@@ -167,6 +167,39 @@ protocol above to measure the recap suite, UI bundle, and completed job elapsed
 for the baseline and candidate, together with combined application line
 coverage. A filtered local XCTest run has its own suite and command elapsed.
 
+## History overview navigation (GH-129)
+
+`HistoryOverviewUITests.testOverviewAndNavigation` seeds 12 synthetic sessions
+oldest first, with eight inside the 30-day window and four older. A fixed
+reference date keeps the app's History window aligned with the fixture.
+
+| Behavior | Verification |
+| --- | --- |
+| Overview metric values, layout, and touch targets | The same UI case checks rendered values, frames, and the noninteractive Win rate tile. |
+| Games played and Played with open scoped destinations | The case taps both tiles, checks titles, counts and the older-record exclusions, opens each nested session detail, and returns to History. It also checks that the Players tab shows the older companion. |
+| Recent sessions, All Sessions, and Log game | The case checks the newest three rows and their player-count labels, opens a recent detail, scrolls to the oldest record in All Sessions, and opens the editor with the current player preselected. |
+| Full stats opens the all-time profile | `testFullStatsReturnsToProfileRoot` taps Full stats from History and verifies the Me tab and all-time profile after previously leaving Me in a nested destination. The overview case still checks the button's touch target. |
+| Exact date cutoffs and model calculations | `Tests/main.swift` checks `HistorySummary` at the first included day, one second before it, the final included second, and the next day across daylight saving. The same fixture checks scoped game grouping, counts and win rates. The `sessionsNewestFirst` assertions cover date ordering and same-date ties. |
+
+Both runs passed on the same Mac and dedicated iPhone 17 Simulator with
+iOS 27.2 (24B8117), using Xcode 27.2 (27B52) and arm64. The helper selected
+only `GameJournalUITests/HistoryOverviewUITests/testOverviewAndNavigation`
+with coverage enabled. Both fixtures had the same 12-session distribution.
+
+| Timing | Before (`d8a4a13`) | After |
+| --- | ---: | ---: |
+| XCTest case | 280.104 s | 231.417 s |
+| Selected XCTest suite elapsed | 280.203 s | 231.471 s |
+| Helper elapsed, including build and Simulator setup | 760.86 s | 696.22 s |
+| Full PR Simulator suite | Pending in Actions | Pending in Actions |
+| Actions job queue | Pending in Actions | Pending in Actions |
+
+The case time fell by 48.687 s (17.4%) in this single paired sample under
+variable Mac load. From the first Full stats frame lookup to the Games played tap,
+the overview assertions took 11.37 s before and 1.50 s after. The issue's
+58 s self-hosted result is the historical reference. Use the GH-93 timing
+report for full-suite and queue measurements.
+
 ## What is measured
 
 The shared scheme instruments the **GameJournal application target**. The iOS

@@ -154,7 +154,7 @@ launches.
 | Previous checks | Current coverage |
 | --- | --- |
 | Manual entry appeared in both the log-game and Play Again tests. | `testPlayAgainAndManualSaveOpenNewDetailsAndReturnToHistory` taps through manual creation once. It checks the new detail and Back to History for both save flows, discards a replay and checks the original score, and verifies both creation sources and Play Again events on relaunch. |
-| Each edit route entered the same score and checked it in the saved detail. | `testEditingFromRecentAndAllSessionsReturnsToHistoryRoot` still enters a score in Recent sessions and verifies it in the detail. History All Sessions, Players history, and Me → All Sessions use a real winner edit and check the changed result, the History tab, and Back to the History root. `StoreTests.swift` reopens the journal immediately after an edit and checks the updated score and the rest of the original record. |
+| Each edit route entered the same score and checked it in the saved detail. | Recent sessions, History → All Sessions, Players history, and Me → All Sessions each use a real winner edit and check the changed result, the History tab, and Back to the History root. The score coverage for the Recent edit moved to the checks below in GH-130. |
 | All recap photo states repeated the full accessibility summary. | `Tests/main.swift` checks the complete co-winner and blank-score summary with and without photo inclusion. The share UI test still checks the complete initial label, the photo label and switch as they change, and the two rendered preview states. `ApplicationTests.testRecapExportsThePreviewAsPNG` covers the actual photo rendering and export. |
 | The Play Again test reopened a seeded no-photo session after analytics verification. | The Play Again flow now opens the saved replay's preview directly and checks that the photo switch is absent. |
 | The share test reentered the session after verifying journal bytes. | The share test still presents and dismisses the native share sheet, checks that selection survives dismissal and resets on reopening, and checks the original detail and notes when the preview closes. It then relaunches for the same byte-for-byte journal comparison and checks that the seed row loads. |
@@ -163,6 +163,20 @@ The issue reports **4m 07s** for the reference recap suite. Use the GH-93
 protocol above to measure the recap suite, UI bundle, and completed job elapsed
 for the baseline and candidate, together with combined application line
 coverage. A filtered local XCTest run has its own suite and command elapsed.
+
+### Recent and All Sessions editing (GH-130)
+
+`testEditingFromRecentAndAllSessionsReturnsToHistoryRoot` launches once with four
+synthetic sessions on distinct fixed dates. It opens the newest session from
+Recent and the oldest from All Sessions after checking that the oldest is absent
+from Recent. Both routes open Edit, toggle a winner, tap Save, verify the correct
+session detail and updated result, then tap Back once. The History tab, Log game
+button, and four-session footer verify the return to the History root.
+
+| Score assertion | Where it runs |
+| --- | --- |
+| Filling the blank score persists the entered value on the original session. | The existing edit check in `Tests/StoreTests.swift` now starts with a blank score, saves `81`, and reopens the synthetic journal to check the entire updated record. |
+| The changed single score appears in the saved detail. | `ScoringUITests.testEditingAndReopeningScoringFormats` enters `71` in the editor, saves, checks it in the detail, and reopens the editor to verify that value. |
 
 ## What is measured
 

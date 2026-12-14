@@ -2,8 +2,11 @@
 
 `.github/workflows/pr-tests.yml` runs on pull request `opened`, `reopened`, and
 `synchronize` events. The check is **Tests and 70% app coverage**. Owner PRs
-from this repository triggered by the owner use the self-hosted Mac and its
-selected Xcode. Other PRs use `xcode-27` and Xcode 27.2. The workflow uses
+from this repository triggered by the owner use a fresh [NoMac CI](https://nomac.app/docs/ci)
+Mac for each job. NoMac must be connected to this repository and have enough
+credit. Other PRs, including bot and fork PRs, use GitHub-hosted `xcode-27` and
+Xcode 27.2. Both runners use the disposable-host test mode. On NoMac, tests
+enable stock Simulator services for parity with GitHub-hosted Macs. The workflow uses
 read-only `contents` permission and checkout without persisted credentials.
 No developer account or provisioning profile is required. Xcode resolves the
 pinned PostHog Swift package when building the app. Simulator signing is local ad-hoc.

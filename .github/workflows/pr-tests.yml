@@ -26,12 +26,10 @@ concurrency:
 jobs:
   fast-checks:
     name: Fast Swift and CI regression checks
-    if: github.event_name == 'pull_request'
-    runs-on: xcode-27
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: nomac
     timeout-minutes: 15
     steps:
-      - name: Use Xcode 27.2 for Swift
-        run: echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -65,17 +63,14 @@ jobs:
     needs: preview-verify
     if: >-
       always() && !cancelled() &&
-      (github.event_name == 'merge_group' ||
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id) ||
        (github.event_name == 'workflow_dispatch' && needs.preview-verify.result == 'success'))
-    runs-on: ${{ github.event_name == 'merge_group' && github.repository_id == '1457903488' && vars.LEDGER_QUEUE_RUNNER == 'nomac' && 'nomac' || 'xcode-27' }}
+    runs-on: nomac
     timeout-minutes: 20
     env:
-      PR_NUMBER: ${{ inputs.pr_number }}
-      HEAD_SHA: ${{ github.event.merge_group.head_sha || inputs.head_sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
     steps:
-      - name: Use Xcode 27.2 on GitHub-hosted runners
-        if: runner.environment == 'github-hosted'
-        run: echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.HEAD_SHA }}
@@ -101,7 +96,7 @@ jobs:
       - name: Publish simulator-only artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ github.event_name == 'merge_group' && format('simulator-queue-{0}', env.HEAD_SHA) || format('simulator-pr-{0}-{1}', env.PR_NUMBER, env.HEAD_SHA) }}
+          name: ${{ format('simulator-pr-{0}-{1}', env.PR_NUMBER, env.HEAD_SHA) }}
           path: build/ci/simulator-preview/
           if-no-files-found: error
           retention-days: 14
@@ -109,14 +104,11 @@ jobs:
   full-tests:
     name: Full iOS suite and 70% application coverage (merge queue)
     if: github.event_name == 'merge_group'
-    runs-on: ${{ github.repository_id == '1457903488' && vars.LEDGER_QUEUE_RUNNER == 'nomac' && 'nomac' || 'xcode-27' }}
+    runs-on: nomac
     timeout-minutes: 40
     steps:
       - name: Start timing runner steps
         run: printf 'IOS_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
-      - name: Use Xcode 27.2 on GitHub-hosted runners
-        if: runner.environment == 'github-hosted'
-        run: echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: tests-checkout
         with:
@@ -255,21 +247,24 @@ jobs:
 
   required-simulator-build:
     name: Unsigned iOS Simulator build
-    needs: [fast-checks, simulator-build]
+    needs: [simulator-build, full-tests]
     if: always() && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require an actual build for queued changes
+      - name: Require the build from the correct lane
         env:
-          FAST: ${{ needs.fast-checks.result }}
           BUILD: ${{ needs.simulator-build.result }}
+          FULL: ${{ needs.full-tests.result }}
         run: |
           case "$GITHUB_EVENT_NAME" in
             pull_request)
-              test "$FAST" = success
-              echo 'Unsigned Simulator build is deferred to the required merge-group check. Use Run workflow for a PR download.' >> "$GITHUB_STEP_SUMMARY"
+              test "$BUILD" = success
+              echo 'Unsigned Simulator download built from the exact PR head.' >> "$GITHUB_STEP_SUMMARY"
               ;;
-            merge_group) test "$BUILD" = success ;;
+            merge_group)
+              test "$FULL" = success
+              echo 'The full queued test suite built the Simulator app on the merge-group commit. The downloadable preview is built on the PR.' >> "$GITHUB_STEP_SUMMARY"
+              ;;
             *) exit 1 ;;
           esac

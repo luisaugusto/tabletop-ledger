@@ -2,29 +2,27 @@
 
 ### GitHub Actions lanes
 
-- **Pull requests:** GitHub-hosted Xcode 27.2 runs the Python CI regressions
-  and fast host Swift suites. It does not start Simulator, run XCTest, measure
-  combined coverage, or rent a NoMac. Claude reviews the actual PR, not a
-  synthetic merge group.
-- **Merge queue:** The unsigned Simulator build and the complete test suite
-  run against `merge_group.head_sha` (latest main plus queued changes). The
-  full run still combines native and fast Swift coverage and enforces the
-  **70%** gate. A missing, failed, or canceled full test/build cannot satisfy
-  its required merge-group check. Keep the default-branch **Require merge
-  queue** rule active: the same required check names enforce the quick lane
-  on PRs and the full lane on queued changes.
-- **Manual Simulator download:** In Actions → PR tests → Run workflow on
-  `main`, enter the same-repository PR number and its full head SHA. The
-  unsigned download is in that run's artifacts. There is no automatic PR
-  build comment for this manual route. The separate iPhone preview workflow is
-  unchanged.
+- **Same-repository pull requests:** NoMac runs fast Python and host Swift
+  checks plus an unsigned Simulator build of the exact PR head. The workflow
+  uploads a ZIP and links it on the PR. It does not boot Simulator or run
+  XCTest. Claude reviews the actual PR rather than the synthetic merge group.
+  Fork PRs are not sent to the paid runner; a maintainer must use a reviewed
+  in-repository branch to run these required checks.
+- **Merge queue:** NoMac runs the complete suite against
+  `merge_group.head_sha` (latest main plus queued changes). The full run
+  builds the app and test bundles and enforces the existing **70%** combined
+  app coverage gate. A missing, failed, or canceled full run cannot satisfy
+  the required checks. The queue does not rebuild a separate downloadable
+  preview. Keep **Require merge queue** active on the default branch.
+- **Manual Simulator download:** Actions → PR tests → Run workflow on
+  `main` also accepts a same-repository PR number and full head SHA. The
+  download appears in run artifacts. Signed iPhone preview is unchanged.
+- **CodeQL:** Continues on GitHub-hosted runners with its supported Xcode.
 
-The queue defaults to GitHub-hosted Xcode 27.2. Set the repository Actions
-variable `LEDGER_QUEUE_RUNNER=nomac` only after connecting the NoMac runner to
-the new organization and confirming you're willing to pay for queued builds.
-On NoMac, tests enable stock Simulator services. Both lanes use read-only
-checkout credentials; unsigned Simulator builds need no signing secrets or
-developer-account provisioning.
+NoMac must be connected to the organization repository and have credit.
+NoMac uses a fresh runner and the full suite enables stock Simulator services.
+The workflows use read-only checkout permissions and don't use signing secrets
+for Simulator work.
 
 ## Run the same checks locally
 

@@ -1,15 +1,28 @@
 # PR tests and application coverage
 
-`.github/workflows/pr-tests.yml` runs on pull request `opened`, `reopened`, and
-`synchronize` events. The check is **Tests and 70% app coverage**. Owner PRs
-from this repository triggered by the owner use a fresh [NoMac CI](https://nomac.app/docs/ci)
-Mac for each job. NoMac must be connected to this repository and have enough
-credit. Other PRs, including bot and fork PRs, use GitHub-hosted `xcode-27` and
-Xcode 27.2. Both runners use the disposable-host test mode. On NoMac, tests
-enable stock Simulator services for parity with GitHub-hosted Macs. The workflow uses
-read-only `contents` permission and checkout without persisted credentials.
-No developer account or provisioning profile is required. Xcode resolves the
-pinned PostHog Swift package when building the app. Simulator signing is local ad-hoc.
+### GitHub Actions lanes
+
+- **Same-repository pull requests:** NoMac runs fast Python and host Swift
+  checks plus an unsigned Simulator build of the exact PR head. The workflow
+  uploads a ZIP and links it on the PR. It does not boot Simulator or run
+  XCTest. Claude reviews the actual PR rather than the synthetic merge group.
+  Fork PRs are not sent to the paid runner; a maintainer must use a reviewed
+  in-repository branch to run these required checks.
+- **Merge queue:** NoMac runs the complete suite against
+  `merge_group.head_sha` (latest main plus queued changes). The full run
+  builds the app and test bundles and enforces the existing **70%** combined
+  app coverage gate. A missing, failed, or canceled full run cannot satisfy
+  the required checks. The queue does not rebuild a separate downloadable
+  preview. Keep **Require merge queue** active on the default branch.
+- **Manual Simulator download:** Actions → PR tests → Run workflow on
+  `main` also accepts a same-repository PR number and full head SHA. The
+  download appears in run artifacts. Signed iPhone preview is unchanged.
+- **CodeQL:** Continues on GitHub-hosted runners with its supported Xcode.
+
+NoMac must be connected to the organization repository and have credit.
+NoMac uses a fresh runner and the full suite enables stock Simulator services.
+The workflows use read-only checkout permissions and don't use signing secrets
+for Simulator work.
 
 ## Run the same checks locally
 
@@ -56,7 +69,7 @@ xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
   CODE_SIGNING_ALLOWED=NO build-for-testing
 ```
 
-The PR checks run the fast Swift and iOS suites and enforce 70% combined app line coverage. Do not
+Fast checks run on PRs; the merge queue runs the iOS suite and enforces 70% combined app line coverage. Do not
 report a compile as a passing XCTest run. A targeted native run is optional for
 debugging or screenshots; use the trusted Symphony helper in the full-access
 workflow with `--only-testing <target>/<class>/<method>`. It uses its dedicated

@@ -26,7 +26,7 @@ class SimulatorBuildCommentTest(unittest.TestCase):
             "head": {"sha": self.sha, "ref": "topic", "repo": {"id": 2}},
         }
         self.jobs = [{
-            "name": "Unsigned iOS Simulator build", "conclusion": "success",
+            "name": "Build and package the unsigned iOS Simulator app", "conclusion": "success",
             "steps": [{"name": "Publish simulator-only artifact", "conclusion": "success"}],
         }]
         self.artifacts = [{"name": f"simulator-pr-8-{self.sha}", "expired": False, "id": 101}]

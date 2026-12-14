@@ -1,15 +1,11 @@
-import PostHog
 import SwiftUI
 
 struct ProfileView: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
-    var sync: JournalSync? = nil
+    let sync: JournalSync
     var navigationID: UUID? = nil
     let onShowPlayers: () -> Void
-    @State private var name = ""
-    @State private var renaming = false
-    @State private var error: String?
     @State private var today = Date()
 
     var body: some View {
@@ -31,10 +27,6 @@ struct ProfileView: View {
                     WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
                     highlights(stats)
                     ProfileSessionsLink(count: journal.sessions.count)
-                    if let sync { SyncSettingsLink(sync: sync) }
-                    if let consent = store.analytics.consent {
-                        AnalyticsPreference(consent: consent)
-                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -46,32 +38,21 @@ struct ProfileView: View {
             .navigationDestination(for: SessionRoute.self) { $0.destination }
             .toolbarBackground(Theme.cream, for: .navigationBar)
             .toolbar {
-                Button("Edit name") {
-                    name = store.me.name
-                    renaming = true
-                }
-            }
-            .alert("Your name", isPresented: $renaming) {
-                TextField("Name", text: $name)
-                Button("Cancel", role: .cancel) {}
-                Button("Save") {
-                    let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !clean.isEmpty else { return }
-                    do {
-                        try store.renameMe(clean)
-                        PostHogSDK.shared.capture("profile_name_changed")
-                    } catch {
-                        self.error = error.localizedDescription
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        SettingsView(sync: sync)
+                    } label: {
+                        Label("Settings", systemImage: "gearshape")
+                            .labelStyle(.iconOnly)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("Settings")
+                    .accessibilityIdentifier("profile-settings")
                 }
-            }
-            .alert("Couldn’t save", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-                Button("OK") { error = nil }
-            } message: {
-                Text(error ?? "")
             }
         }
-        .task { await sync?.refresh(checkAccount: true) }
+        .task { await sync.refresh(checkAccount: true) }
         .id(navigationID)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             today = Date()
@@ -92,34 +73,11 @@ struct ProfileView: View {
     }
 }
 
-private struct AnalyticsPreference: View {
-    let consent: AnalyticsConsent
-
-    var body: some View {
-        AnalyticsDisclosureCard {
-            Toggle(isOn: Binding(get: { consent.isSharing }, set: consent.setSharing)) {
-                Text("Share usage analytics")
-                    .font(.headline)
-                    .foregroundStyle(Theme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(minHeight: 44)
-            .tint(Theme.forest)
-            .accessibilityIdentifier("share-usage-analytics")
-            .accessibilityHint("Shares app usage and diagnostic data with PostHog.")
-        } footer: {
-            Text("Sharing includes app usage, screens, and diagnostic reports. Player names, scores, notes, and photos stay in your journal. You can turn sharing off here anytime.")
-                .font(.footnote)
-                .foregroundStyle(profileSecondary)
-        }
-    }
-}
-
 struct AnalyticsConsentPrompt: View {
     let choose: (Bool) -> Void
 
     var body: some View {
-        AnalyticsDisclosureCard {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text("Share analytics?")
                     .font(.headline)
@@ -141,8 +99,10 @@ struct AnalyticsConsentPrompt: View {
                 .foregroundStyle(Theme.forest)
                 .accessibilityLabel("Close analytics prompt")
             }
-        } footer: {
-            Text("PostHog receives app usage, screen visits, and diagnostic reports. You can change this anytime under Me → Share usage analytics.")
+            AnalyticsDisclosure()
+            Divider()
+
+            Text("PostHog receives app usage, screen visits, and diagnostic reports. You can change this anytime under Me → Settings → Privacy.")
                 .font(.footnote)
                 .foregroundStyle(profileSecondary)
 
@@ -159,6 +119,9 @@ struct AnalyticsConsentPrompt: View {
             .buttonStyle(.bordered)
             .tint(Theme.forest)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .profileCard()
     }
 
     private func choiceButton(_ title: LocalizedStringKey, sharing: Bool, fitsOnOneLine: Bool = false) -> some View {
@@ -174,14 +137,9 @@ struct AnalyticsConsentPrompt: View {
     }
 }
 
-private struct AnalyticsDisclosureCard<Header: View, Footer: View>: View {
-    @ViewBuilder let header: () -> Header
-    @ViewBuilder let footer: () -> Footer
-
+struct AnalyticsDisclosure: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            header()
-
             Text("Optional sharing with PostHog helps improve Tabletop Ledger.")
                 .font(.subheadline)
                 .foregroundStyle(profileSecondary)
@@ -190,14 +148,7 @@ private struct AnalyticsDisclosureCard<Header: View, Footer: View>: View {
 
             disclosure("App usage", "When you open or leave the app, which screens you visit, and actions like saving a session or sharing a recap.")
             disclosure("Diagnostics", "Crash reports, app errors, and limited logs, such as which operation failed. These can include app and device information.")
-
-            Divider()
-
-            footer()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .profileCard()
     }
 
     private func disclosure(_ title: LocalizedStringKey, _ description: LocalizedStringKey) -> some View {

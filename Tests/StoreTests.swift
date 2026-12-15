@@ -44,7 +44,7 @@ struct StoreTests {
         let retainedCategory = ScoreCategory(name: "Synthetic retained category")
         var session = GameSession(
             game: "Synthetic game", date: Date(timeIntervalSince1970: 1_700_000_000),
-            entries: [Entry(playerID: me.id, score: "42", isWinner: true),
+            entries: [Entry(playerID: me.id, isWinner: true),
                       Entry(playerID: friend.id, score: "37", subtotals: [retainedCategory.id: "10"])],
             rating: 4, notes: "Synthetic notes", photo: Data([0x01, 0x02, 0x03]),
             scoreCategories: [retainedCategory]
@@ -66,7 +66,7 @@ struct StoreTests {
         session.scoreFormat = .breakdown
         try store.save(session, players: [friend])
         try check(JournalStore(url: url).data.sessions == [session],
-                  "An edit persists the new score and other changed fields on the original record")
+                  "An edit fills in a blank score and persists other changed fields on the original record")
         try check(events == [manualCreation], "Editing the scoring format does not capture a creation")
         let second = session.playAgainDraft()
         try store.save(second, players: [], creationSource: .playAgain)

@@ -19,7 +19,7 @@ To install a reviewed PR on an iPhone with TestFlight, see [iPhone PR previews](
 - Optional photo-library selection and camera capture. Images are resized to a maximum 1600 pixels and JPEG-encoded, stripping source metadata. Camera permission is requested only when you tap Take photo.
 - Player profiles and histories, multiple-winner-aware win rates, and head-to-head counts.
 - Local atomic JSON persistence, including photo data. New players are added to the internal list only when their session is saved. [Privacy policy](docs/privacy-policy.md)
-- Optional analytics are off by default and can be enabled in Me. Developers can verify PostHog events with a synthetic journal in a Debug simulator build. [Product analytics](docs/product-analytics.md)
+- Open the gear on Me to edit your display name, manage private iCloud Sync, or share usage analytics. Sync and analytics start off. [iCloud Sync](docs/icloud-sync.md) · [Product analytics](docs/product-analytics.md)
 
 ## Statistics
 
@@ -38,12 +38,12 @@ The [production TestFlight workflow guide](docs/testflight.md) covers the daily 
 
 ## Intentionally not done yet
 
-- iCloud syncing, a backend, user accounts, game lookup/autofill, team management, monetization.
+- A backend, user accounts, game lookup/autofill, team management, monetization.
 - Public App Store release and support page.
 - End-to-end device validation of camera, Photos picker, keyboard behavior, accessibility/Dynamic Type, and relaunch persistence.
 - Session deletion/export and player merging. Existing records can be edited.
 
-This is a compiling first implementation, not an App Store-ready release. Session photos are stored locally; the optional iCloud sync discussed in planning has not been enabled.
+This is a compiling first implementation, not an App Store-ready release.
 
 ## Tabletop Ledger branding
 The display name is Tabletop Ledger; the existing `app.luis.GameJournal` bundle identifier and `game-journal-v1.json` storage remain unchanged. The Xcode scheme is still GameJournal.

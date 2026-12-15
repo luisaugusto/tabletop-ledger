@@ -9,11 +9,16 @@ final class SyncInteractionTests: XCTestCase {
         let me = app.tabBars.buttons["Me"]
         XCTAssertTrue(me.waitForExistence(timeout: 10))
         me.tap()
+        let gear = app.buttons["profile-settings"]
+        XCTAssertTrue(gear.wait(for: \.isHittable, toEqual: true, timeout: 5))
         let link = app.buttons["icloud-sync-link"]
+        XCTAssertFalse(link.exists)
+        gear.tap()
+        let settings = app.navigationBars["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
         XCTAssertTrue(link.waitForExistence(timeout: 5))
-        for _ in 0..<6 where !link.isHittable { app.swipeUp() }
         XCTAssertTrue(link.isHittable)
-        XCTAssertTrue(link.label.contains("Stored on this iPhone"))
+        XCTAssertEqual(link.value as? String, "Stored on this iPhone")
         link.tap()
 
         XCTAssertTrue(app.navigationBars["iCloud Sync"].exists)
@@ -31,7 +36,13 @@ final class SyncInteractionTests: XCTestCase {
         enable.buttons["Turn On"].tap()
 
         XCTAssertTrue(app.staticTexts["Up to date"].waitForExistence(timeout: 5))
+        app.navigationBars["iCloud Sync"].buttons.firstMatch.tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertEqual(link.value as? String, "Up to date")
+        link.tap()
+
         let off = app.buttons["Turn Off iCloud Sync"]
+        XCTAssertTrue(off.wait(for: \.isHittable, toEqual: true, timeout: 5))
         off.tap()
         let disable = app.alerts["Turn off iCloud Sync?"]
         XCTAssertTrue(disable.waitForExistence(timeout: 5))
@@ -42,7 +53,10 @@ final class SyncInteractionTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Stored on this iPhone"].waitForExistence(timeout: 5))
 
         app.navigationBars["iCloud Sync"].buttons.firstMatch.tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
         XCTAssertTrue(link.waitForExistence(timeout: 5))
-        XCTAssertTrue(link.label.contains("Stored on this iPhone"))
+        XCTAssertEqual(link.value as? String, "Stored on this iPhone")
+        settings.buttons.firstMatch.tap()
+        XCTAssertTrue(gear.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 }

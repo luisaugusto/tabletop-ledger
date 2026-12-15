@@ -73,7 +73,8 @@ import Foundation
             throw Failure(errorDescription: "A legacy session requires a JSON object")
         }
         object.removeValue(forKey: "photos")
-        object["photo"] = session.primaryPhoto?.base64EncodedString()
+        object.removeValue(forKey: "coverPhotoID")
+        object["photo"] = session.photos.first?.data.base64EncodedString()
         return object
     }
 
@@ -224,6 +225,8 @@ import Foundation
         await firstSync.refresh()
         await secondSync.refresh()
         try check(first.data.sessions == [legacy] && second.data.sessions == [legacy], "Older cloud payload migrates without changing bytes or identity")
+        try check(legacy.coverPhotoID == nil && first.data.sessions[0].coverPhoto == legacyPhoto,
+                  "A single pre-gallery attachment is the default cover")
         try check(cloud.records[accountA]?[legacyKey]?.value == .photo(legacyPhoto), "The legacy photo uses its own stable record")
 
         cloud.accountError = .offline
@@ -262,7 +265,7 @@ import Foundation
                   "Legacy writes without a photo update metadata and preserve the gallery")
 
         var staleEditor = first.data.sessions[0]
-        let baseline = Set(staleEditor.photos.map(\.id))
+        let baseline = SessionPhotoBaseline(staleEditor)
         var otherEdit = second.data.sessions[0]
         otherEdit.photos.removeFirst()
         try otherEdit.appendPhoto(Data([0x50]))
@@ -292,6 +295,81 @@ import Foundation
         await firstSync.refresh()
         try check(first.data.sessions.isEmpty && cloud.records[accountA]?.values.allSatisfy { $0.value == nil } == true,
                   "Deleting a session clears its metadata and all private image payloads")
+    }
+
+    static func coverPhotoSync(in root: URL) async throws {
+        let cloud = SyntheticJournalCloud()
+        let firstURL = root.appendingPathComponent("cover-first.json")
+        let secondURL = root.appendingPathComponent("cover-second.json")
+        let first = JournalStore(url: firstURL)
+        let second = JournalStore(url: secondURL)
+        let firstSync = JournalSync(store: first, cloud: cloud)
+        let secondSync = JournalSync(store: second, cloud: cloud)
+        var session = GameSession(game: "Synthetic covers")
+        try session.appendPhoto(Data([1]))
+        try session.appendPhoto(Data([2]))
+        try first.save(session, players: [])
+        try await firstSync.turnOn(expectedAccount: nil)
+        try await secondSync.turnOn(expectedAccount: nil)
+        await firstSync.refresh()
+        await secondSync.refresh()
+        var stale = second.data.sessions[0]
+        let baseline = SessionPhotoBaseline(stale)
+        let attachments = cloud.records[accountA]?.filter { $0.key.isPhoto }
+        let writes = cloud.successfulWrites
+
+        session.coverPhotoID = session.photos[1].id
+        try first.save(session, players: [], photoBaseline: baseline)
+        let reopened = JournalStore(url: firstURL)
+        try check(reopened.data.sessions == [session] && reopened.data.sessions[0].coverPhoto == session.photos[1],
+                  "A cover-only edit reopens with the same ordered attachments and chosen ID")
+        await firstSync.refresh()
+        await secondSync.refresh()
+        try check(second.data.sessions == [session] && cloud.successfulWrites == writes + 1 &&
+                  cloud.records[accountA]?.filter { $0.key.isPhoto } == attachments,
+                  "Changing the cover syncs only the parent metadata")
+        stale.notes = "Synthetic concurrent edit"
+        try second.save(stale, players: [], photoBaseline: baseline)
+        try check(second.data.sessions[0].coverPhotoID == session.coverPhotoID,
+                  "An unrelated edit from an open editor preserves the synced cover")
+
+        var updated = second.data.sessions[0]
+        try updated.appendPhoto(Data([3]))
+        updated.coverPhotoID = updated.photos[2].id
+        try second.save(updated, players: [])
+        cloud.loseNextWriteResponse = true
+        await secondSync.refresh()
+        await firstSync.refresh()
+        let partial = JournalStore(url: firstURL)
+        try check(secondSync.status == .offline && partial.data.sessions[0].coverPhotoID == updated.coverPhotoID &&
+                  partial.data.sessions[0].coverPhoto == session.photos.first,
+                  "A parent arriving before its image keeps the pending ID but shows the first available photo")
+        let retry = JournalSync(store: partial, cloud: cloud)
+        await secondSync.refresh()
+        await retry.refresh()
+        try check(partial.data.sessions == [updated] && partial.data.sessions[0].coverPhoto == updated.photos[2],
+                  "The delayed asset becomes the cover after reopening and syncing")
+
+        updated.photos.removeFirst()
+        try second.save(updated, players: [])
+        await secondSync.refresh()
+        await retry.refresh()
+        try check(partial.data.sessions[0].coverPhoto == updated.photos[1], "Removing another photo preserves the cover by ID")
+        let beforeRemoval = SessionPhotoBaseline(updated)
+        updated.photos.removeLast()
+        try second.save(updated, players: [], photoBaseline: beforeRemoval)
+        await secondSync.refresh()
+        await retry.refresh()
+        var afterRemoval = partial.data.sessions[0]
+        try check(afterRemoval.coverPhotoID == nil && afterRemoval.coverPhoto == session.photos[1],
+                  "Removing the selected photo falls back to the first remaining photo on the other device")
+        afterRemoval.photos.removeAll()
+        try partial.save(afterRemoval, players: [])
+        await retry.refresh()
+        await secondSync.refresh()
+        let empty = JournalStore(url: secondURL)
+        try check(empty.data.sessions[0].photos.isEmpty && empty.data.sessions[0].coverPhoto == nil,
+                  "Removing the last attachment leaves no cover after sync and reopen")
     }
 
     static func galleryCapacityConflict(in root: URL) async throws {

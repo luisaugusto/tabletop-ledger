@@ -301,6 +301,11 @@ struct HistoryView: View {
         let date = session.date
 
         return HStack(spacing: 12) {
+            if let photo = session.primaryPhoto {
+                PhotoTile(data: photo, maximumDimension: 160)
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(session.game).font(.headline).foregroundStyle(Theme.forest)
                 Text("\(date, format: .dateTime.month(.abbreviated).day()) · \(Text(players))")

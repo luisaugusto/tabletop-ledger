@@ -30,6 +30,13 @@ final class SessionEditorUITests: XCTestCase {
         let first = editor.buttons["Photo 1"].identifier
         let second = editor.buttons["Photo 2"].identifier
         XCTAssertNotEqual(first, second)
+        let firstCover = editor.buttons["Use photo 1 as cover"]
+        let secondCover = editor.buttons["Use photo 2 as cover"]
+        XCTAssertTrue(firstCover.isSelected)
+        XCTAssertFalse(secondCover.isSelected)
+        secondCover.tap()
+        XCTAssertTrue(secondCover.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(firstCover.isSelected)
         let camera = editor.buttons["Take photo"]
         camera.tap()
         XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
@@ -40,6 +47,7 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertEqual(editor.buttons["Photo 1"].identifier, first)
         XCTAssertEqual(editor.buttons["Photo 2"].identifier, second)
         XCTAssertEqual(editor.buttons["Photo 3"].identifier, third)
+        XCTAssertTrue(secondCover.isSelected)
         attachScreenshot(of: app, named: "GH122-Session-Photo-Editor")
 
         app.tapSaveSession()
@@ -56,7 +64,23 @@ final class SessionEditorUITests: XCTestCase {
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars[game].waitForExistence(timeout: 8))
 
+        app.terminate()
+        app.launch()
+        let recent = recentSession(game, in: app)
+        XCTAssertTrue(recent.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        let rowID = recent.identifier.replacingOccurrences(of: "history-session-", with: "all-sessions-session-")
+        attachScreenshot(of: app, named: "GH123-History")
+        app.buttons["See all 1 session"].tap()
+        let row = app.descendants(matching: .any).matching(identifier: rowID).firstMatch
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        attachScreenshot(of: app, named: "GH123-All-Sessions")
+        row.tap()
+
         editSession(in: app)
+        XCTAssertTrue(secondCover.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertEqual(editor.buttons["Photo 2"].identifier, second)
+        firstCover.tap()
+        XCTAssertTrue(firstCover.isSelected)
         editor.buttons["Remove photo 2"].tap()
         XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
         XCTAssertEqual(editor.buttons["Photo 2"].identifier, third)
@@ -66,9 +90,11 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
 
         editSession(in: app)
+        XCTAssertTrue(secondCover.wait(for: \.isSelected, toEqual: true, timeout: 5), "Discard keeps the saved cover")
         for remaining in stride(from: 3, through: 1, by: -1) {
             editor.buttons["Remove photo 2"].tap()
             XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "\(remaining) attached", timeout: 8))
+            XCTAssertTrue(firstCover.isSelected)
         }
         app.tapSaveSession()
         XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
@@ -84,6 +110,7 @@ final class SessionEditorUITests: XCTestCase {
         editSession(in: app)
         editor.buttons["Remove photo 1"].tap()
         XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "Optional", timeout: 8))
+        XCTAssertFalse(firstCover.exists)
         app.tapSaveSession()
         XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.navigationBars[game].waitForExistence(timeout: 8))

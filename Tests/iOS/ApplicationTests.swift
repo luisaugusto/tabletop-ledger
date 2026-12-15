@@ -112,6 +112,10 @@ final class ApplicationTests: XCTestCase {
 
         try session.appendPhoto(Data(repeating: 0x10, count: SessionPhoto.maxBytes))
         try session.appendPhoto(Data([0x12, 0x45]))
+        session.coverPhotoID = session.photos.last?.id
+        let selection = JournalChange(key: key, version: .next(after: version), value: .session(session.withoutPhotos))
+        try CloudKitJournal.encode(selection, in: record, staging: staging)
+        XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), selection)
         for attachment in session.photos {
             let key = JournalRecordKey.photo(sessionID: session.id, photoID: attachment.id)
             let record = CKRecord(recordType: "LedgerRecord", recordID: CKRecord.ID(recordName: key.name))
@@ -258,6 +262,43 @@ final class ApplicationTests: XCTestCase {
                        Entry(playerID: alex.id, isWinner: true)], rating: 3), players: [alex])
         XCTAssertNotEqual(emptyHistory, try render(history))
         XCTAssertNotEqual(emptyPlayers, try render(PlayersView().environment(store)))
+    }
+
+    func testSessionListsRenderCoverAfterSyncAndReopen() async throws {
+        let root = try scratch()
+        let source = JournalStore(url: root.appendingPathComponent("source.json"))
+        let destination = root.appendingPathComponent("destination.json")
+        let receiver = JournalStore(url: destination)
+        let cloud = SyntheticJournalCloud()
+        let upload = JournalSync(store: source, cloud: cloud)
+        let download = JournalSync(store: receiver, cloud: cloud)
+        var session = GameSession(game: "Synthetic covers", entries: [Entry(playerID: source.me.id)])
+        for color in [UIColor.orange, UIColor.blue] {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).pngData { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+            }
+            try session.appendPhoto(image)
+        }
+        try source.save(session, players: [])
+        try await upload.turnOn(expectedAccount: nil)
+        try await download.turnOn(expectedAccount: nil)
+        await upload.refresh()
+        await download.refresh()
+        let history = try render(HistoryView(path: .constant([]), openMe: {}).environment(receiver))
+        let all = try render(NavigationStack { AllSessionsView() }.environment(receiver))
+        let player = try render(NavigationStack { PlayerDetail(player: receiver.me) }.environment(receiver))
+
+        session.coverPhotoID = session.photos[1].id
+        try source.save(session, players: [])
+        await upload.refresh()
+        await download.refresh()
+        let reopened = JournalStore(url: destination)
+        XCTAssertEqual(reopened.data.sessions.first?.photos, session.photos)
+        XCTAssertEqual(reopened.data.sessions.first?.primaryPhoto, session.photos[1].data)
+        XCTAssertNotEqual(history, try render(HistoryView(path: .constant([]), openMe: {}).environment(reopened)))
+        XCTAssertNotEqual(all, try render(NavigationStack { AllSessionsView() }.environment(reopened)))
+        XCTAssertNotEqual(player, try render(NavigationStack { PlayerDetail(player: reopened.me) }.environment(reopened)))
     }
 
     func testProfileStatsCardKeepsItsHeightAtNarrowWidth() {
@@ -455,6 +496,8 @@ final class ApplicationTests: XCTestCase {
             $0.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
         }
         try gallery.appendPhoto(otherPhoto)
+        gallery.coverPhotoID = gallery.photos.last?.id
+        XCTAssertEqual(gallery.primaryPhoto, otherPhoto)
         let galleryRecap = SessionRecap(session: gallery, store: store)
         XCTAssertEqual(try XCTUnwrap(RecapRendering(recap: galleryRecap, includePhoto: false).output).item.data, plain.item.data)
         XCTAssertEqual(try XCTUnwrap(RecapRendering(recap: galleryRecap, includePhoto: true).output).item.data, png)

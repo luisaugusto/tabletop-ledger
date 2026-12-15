@@ -17,6 +17,7 @@ To install a reviewed PR on an iPhone with TestFlight, see [iPhone PR previews](
 - Manual game title, date, reusable internal players, optional scores, multiple winner selection (including no recorded winner), optional single session rating, notes.
 - Read-only session detail screens with an Edit action. Unsaved changes are discarded only after confirmation.
 - Optional photo-library selection and camera capture. Images are resized to a maximum 1600 pixels and JPEG-encoded, stripping source metadata. Camera permission is requested only when you tap Take photo.
+- In the session editor, tap **Cover** under an attached photo and save to use it in History, All Sessions, and player history. The first photo is the default. Changing the cover keeps the gallery in order and leaves recap sharing unchanged.
 - Player profiles and histories, multiple-winner-aware win rates, and head-to-head counts.
 - Local atomic JSON persistence, including photo data. New players are added to the internal list only when their session is saved. [Privacy policy](docs/privacy-policy.md)
 - Open the gear on Me to edit your display name, manage private iCloud Sync, or share usage analytics. Sync and analytics start off. [iCloud Sync](docs/icloud-sync.md) · [Product analytics](docs/product-analytics.md)

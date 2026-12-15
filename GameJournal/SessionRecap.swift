@@ -18,7 +18,8 @@ struct SessionRecap: Identifiable {
     init(session: GameSession, store: JournalStore) {
         content = SessionRecapContent(session: session, playerName: store.name)
         // A recap has one candidate image and still requires a fresh opt-in to include it.
-        photo = session.primaryPhoto.flatMap { UIImage(data: $0) }
+        // A private list cover does not change the photo offered for export.
+        photo = session.photos.first.flatMap { UIImage(data: $0.data) }
     }
 
     func accessibilitySummary(includesPhoto: Bool) -> String {

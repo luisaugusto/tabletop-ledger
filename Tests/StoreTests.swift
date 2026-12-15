@@ -188,6 +188,7 @@ struct StoreTests {
             ("migration and idempotent retry", SyncStorageScenarios.migrationAndRetry),
             ("deterministic conflicts and deletions", SyncStorageScenarios.conflictsAndDeletions),
             ("ordered gallery, older clients and offline edits", SyncStorageScenarios.gallerySync),
+            ("cover selection, partial downloads and removal", SyncStorageScenarios.coverPhotoSync),
             ("photo limit conflict and recovery", SyncStorageScenarios.galleryCapacityConflict),
             ("sign-out, account switching, disconnection and in-flight cancellation", SyncStorageScenarios.accountIsolation)
         ]

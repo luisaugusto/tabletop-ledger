@@ -96,10 +96,17 @@ struct GameSession: Identifiable, Codable, Hashable {
     var rating = 0
     var notes = ""
     var photos: [SessionPhoto] = []
+    var coverPhotoID: UUID?
     var scoreFormat: ScoreFormat = .single
     var scoreCategories: [ScoreCategory] = []
 
-    var primaryPhoto: Data? { photos.first?.data }
+    // The private session record can arrive before its photo assets.
+    // Resolve against this gallery without losing a pending selection.
+    var coverPhoto: SessionPhoto? {
+        photos.first { $0.id == coverPhotoID } ?? photos.first
+    }
+
+    var primaryPhoto: Data? { coverPhoto?.data }
 
     var withoutPhotos: Self {
         var session = self
@@ -200,6 +207,7 @@ extension GameSession {
             }
         }
         try SessionPhoto.validate(photos, for: id)
+        coverPhotoID = try container.decodeIfPresent(UUID.self, forKey: .coverPhotoID)
         scoreFormat = try container.decodeIfPresent(ScoreFormat.self, forKey: .scoreFormat) ?? .single
         scoreCategories = try container.decodeIfPresent([ScoreCategory].self, forKey: .scoreCategories) ?? []
     }

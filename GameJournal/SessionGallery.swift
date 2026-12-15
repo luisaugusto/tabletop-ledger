@@ -67,7 +67,10 @@ struct SessionGallery: View {
     }
 
     @State private var preview: Preview?
+    @ScaledMetric(relativeTo: .subheadline) private var coverWidth: CGFloat = 104
     let photos: [SessionPhoto]
+    var coverID: UUID?
+    var setCover: ((UUID) -> Void)?
     var remove: ((UUID) -> Void)?
 
     var body: some View {
@@ -89,7 +92,13 @@ struct SessionGallery: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 10) {
                         ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
-                            tile(photo, index: index).frame(width: 104)
+                            VStack(spacing: 6) {
+                                tile(photo, index: index)
+                                if let setCover {
+                                    coverButton(photo, index: index, setCover: setCover)
+                                }
+                            }
+                            .frame(width: setCover == nil ? 104 : max(104, coverWidth))
                         }
                     }
                 }
@@ -114,6 +123,25 @@ struct SessionGallery: View {
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .accessibilityIdentifier("session-photo-count")
+    }
+
+    private func coverButton(_ photo: SessionPhoto, index: Int, setCover: @escaping (UUID) -> Void) -> some View {
+        let selected = coverID == photo.id
+        return Button { setCover(photo.id) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                Text("Cover")
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(selected ? Theme.cream : Theme.forest)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(selected ? Theme.forest : Theme.sage, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Use photo \(index + 1) as cover")
+        .accessibilityHint("Shown in session lists")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func tile(_ photo: SessionPhoto, index: Int, large: Bool = false) -> some View {

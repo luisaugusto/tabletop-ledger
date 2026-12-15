@@ -34,7 +34,7 @@ struct SessionEditor: View {
 
     private let creationSource: SessionCreationSource
     private let onSave: (UUID) -> Void
-    private let photoBaseline: Set<UUID>
+    private let photoBaseline: SessionPhotoBaseline
 
     init(
         session: GameSession,
@@ -45,7 +45,7 @@ struct SessionEditor: View {
         _session = State(initialValue: session)
         _players = State(initialValue: players)
         _selectedScoreFormat = State(initialValue: session.scoreFormat)
-        photoBaseline = Set(session.photos.map(\.id))
+        photoBaseline = SessionPhotoBaseline(session)
         self.creationSource = creationSource
         self.onSave = onSave
     }
@@ -111,7 +111,12 @@ struct SessionEditor: View {
 
     private var photoSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SessionGallery(photos: session.photos) { id in session.photos.removeAll { $0.id == id } }
+            SessionGallery(photos: session.photos, coverID: session.coverPhoto?.id) { id in
+                session.coverPhotoID = id
+            } remove: { id in
+                session.photos.removeAll { $0.id == id }
+                if session.coverPhotoID == id { session.coverPhotoID = nil }
+            }
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
             layout {

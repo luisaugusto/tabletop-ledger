@@ -132,6 +132,7 @@ struct StoreTests {
         try testManualSessionAndDiscard(at: root.appendingPathComponent("manual.json"))
         try testGalleryEdits(at: root.appendingPathComponent("gallery.json"))
         try await testAnalyticsConsent(in: root)
+        try await testGameCatalog(in: root)
         try testScoringPersistence(at: root.appendingPathComponent("scoring.json"))
 
         analyticsEnabled = false
@@ -216,8 +217,12 @@ struct StoreTests {
         let analytics = ProductAnalytics { events.append($0) }
         let store = JournalStore(url: url, analytics: analytics)
         let matches = GameSession.recentTitles(in: store.data.sessions, matching: "gLaSs")
-        try check(matches == ["Glasswind Orchard", "Riverglass Relay"], "Newest substring match comes first")
-        store.recordDiscard(of: GameSession(game: matches[1]), creationSource: .manual)
+        try check(matches == [GameTitleSuggestion(name: "Glasswind Orchard", bgdb: nil),
+                              GameTitleSuggestion(name: "Riverglass Relay", bgdb: nil)],
+                  "Newest substring match comes first and manual games stay unlinked")
+        var draft = GameSession()
+        draft.selectGame(matches[1])
+        store.recordDiscard(of: draft, creationSource: .manual)
         let afterDiscard = try Data(contentsOf: url)
         try check(afterDiscard == seed && store.data.sessions == history, "Discarding a suggestion leaves history unchanged")
 
@@ -229,7 +234,7 @@ struct StoreTests {
         let saved = try Data(contentsOf: url)
         try check(store.data.sessions == history + [manual], "Saving appends the manual session to the seed")
         var edit = manual
-        edit.game = matches[0]
+        edit.selectGame(matches[0])
         edit.entries[0].score = "99"
         store.recordDiscard(of: edit, creationSource: .manual)
         let afterEdit = try Data(contentsOf: url)
@@ -238,7 +243,8 @@ struct StoreTests {
         let reopened = JournalStore(url: url, analytics: analytics)
         try check(reopened.data.sessions == history + [manual] && reopened.data.players == [me, guest, contact],
                   "Both previous titles, the manual title, score and blank guest scores survive reopening without Contacts")
-        try check(GameSession.recentTitles(in: reopened.data.sessions, matching: manual.game) == [manual.game],
+        let suggestions = GameSession.recentTitles(in: reopened.data.sessions, matching: manual.game)
+        try check(suggestions == [GameTitleSuggestion(name: manual.game, bgdb: nil)],
                   "Focusing an existing title can suggest that saved title")
         try check(SessionHistoryCount.accessibilityLabel(for: reopened.data.sessions.count) == "3 logged sessions",
                   "The profile counts only saved sessions")
@@ -293,6 +299,9 @@ struct StoreTests {
         private(set) var writeFailures: [JournalWriteOperation] = []
         private(set) var stops = 0
         private(set) var syncFailures: [String] = []
+        private(set) var catalogFailures: [CatalogFailure] = []
+
+        func captureCatalogFailure(_ failure: CatalogFailure) { catalogFailures.append(failure) }
 
         func capture(_ event: ProductEvent) { events.append(event) }
         func captureWriteFailure(_ operation: JournalWriteOperation) { writeFailures.append(operation) }
@@ -304,6 +313,7 @@ struct StoreTests {
             events.removeAll()
             writeFailures.removeAll()
             syncFailures.removeAll()
+            catalogFailures.removeAll()
         }
     }
 
@@ -370,6 +380,7 @@ struct StoreTests {
         try expectFailure { try unwritable.save(session, players: []) }
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
         try check(!consent.captureSyncFailure(.creatorMissing, step: .listChanges), "Sync failures are dropped before consent")
+        consent.captureCatalogFailure(.init(.transport))
         try check(sinks.isEmpty, "Successful and failed journal actions never initialize analytics while opted out")
 
         consent.setSharing(true)
@@ -386,6 +397,11 @@ struct StoreTests {
                   "The sink gets one event per action and one creation per successful insert")
         try check(consent.captureSyncFailure(.creatorMissing, step: .listChanges), "Consent enables handled sync errors")
         try check(sink.syncFailures == ["CK-CREATOR-MISSING:list_changes"], "Sync error uses only allowlisted diagnostic and step")
+        let catalog = BGDBClient(report: consent.captureCatalogFailure) { _ in
+            throw URLError(.timedOut)
+        }
+        _ = await catalog.suggestions(for: session.game)
+        try check(sink.catalogFailures == [.init(.transport)], "Only a consented catalog failure reaches the sink")
         try check(sink.writeFailures == [.saveSession, .renameProfile],
                   "Handled write failures contain only the allowlisted operation")
 
@@ -409,6 +425,8 @@ struct StoreTests {
         analytics.capture(.playAgainUsed)
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
         try check(!consent.captureSyncFailure(.creatorMismatch, step: .listChanges), "Withdrawal blocks sync errors")
+        _ = await catalog.suggestions(for: session.game)
+        try check(sink.catalogFailures.isEmpty, "Withdrawal discards and blocks catalog failures")
         try check(sink.stops == 1 && sink.events.isEmpty && sink.writeFailures.isEmpty && sink.syncFailures.isEmpty,
                   "Withdrawal discards buffered captures and stops both product and diagnostic capture")
 

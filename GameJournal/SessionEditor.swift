@@ -12,6 +12,8 @@ struct SessionEditor: View {
     @State var session: GameSession
     @State var players: [Player]
     @State private var selectedScoreFormat: ScoreFormat
+    @Environment(\.gameCatalog) private var gameCatalog
+    @State private var titleSearch = GameTitleSearch()
     @FocusState private var gameNameFocused: Bool
     @State private var expandedEntryID: UUID?
     @State private var showingCategories = false
@@ -80,6 +82,7 @@ struct SessionEditor: View {
         .alert("Discard unsaved changes?", isPresented: $discard) {
             Button("Discard changes", role: .destructive) {
                 photoWork?.cancel()
+                titleSearch.cancel()
                 store.recordDiscard(of: session, creationSource: creationSource)
                 dismiss()
             }
@@ -217,12 +220,21 @@ struct SessionEditor: View {
 
     private var gameNameField: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("e.g. Everdell", text: $session.game)
+            TextField("e.g. Everdell", text: Binding(get: { session.game }, set: { value in
+                // Only typing starts a search. Focusing or choosing a saved title stays local.
+                guard session.game != value else { return }
+                session.game = value
+                if gameNameFocused { titleSearch.update(value, catalog: gameCatalog) }
+            }))
                 .accessibilityLabel("Game name")
                 .textInputAutocapitalization(.words)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
-                .onSubmit { gameNameFocused = false }
+                .onSubmit { finishTitleEntry() }
+                .onChange(of: gameNameFocused) { _, focused in
+                    if !focused { titleSearch.cancel() }
+                }
+                .onDisappear { titleSearch.cancel() }
                 .focused($gameNameFocused)
                 .padding(13)
                 .background(.white.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
@@ -235,13 +247,36 @@ struct SessionEditor: View {
             if gameNameFocused {
                 let titles = GameSession.recentTitles(in: store.data.sessions, matching: session.game)
                 if !titles.isEmpty {
-                    GameTitleSuggestions(heading: "Recent games", titles: titles) { title in
-                        session.game = title
-                        gameNameFocused = false
+                    Label("Recent games", systemImage: "clock")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.forest)
+                        .accessibilityAddTraits(.isHeader)
+                    GameTitleSuggestions(titles: titles, select: selectTitle)
+                }
+                if !titleSearch.matches.isEmpty {
+                    Link(destination: URL(string: "https://theboardgamedb.com/")!) {
+                        Label("Data from theboardgamedb.com", systemImage: "arrow.up.right.square")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.forest)
                     }
+                    GameTitleSuggestions(titles: titleSearch.matches, select: selectTitle)
+                } else if gameCatalog != nil {
+                    Text("Searches go to [The Board Game Database](https://theboardgamedb.com/).")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private func selectTitle(_ suggestion: GameTitleSuggestion) {
+        finishTitleEntry()
+        session.selectGame(suggestion)
+    }
+
+    private func finishTitleEntry() {
+        titleSearch.cancel()
+        gameNameFocused = false
     }
 
     private func playersAndScores(scroll: ScrollViewProxy) -> some View {
@@ -559,6 +594,7 @@ struct SessionEditor: View {
                 "is_edit": isEdit,
                 "player_count": session.entries.count
             ])
+            titleSearch.cancel()
             onSave(session.id)
             dismiss()
         } catch {
@@ -672,35 +708,27 @@ private struct ScoreCategoriesSheet: View {
     }
 }
 
-struct GameTitleSuggestions: View {
-    let heading: LocalizedStringKey
-    let titles: [String]
-    let select: (String) -> Void
+private struct GameTitleSuggestions: View {
+    let titles: [GameTitleSuggestion]
+    let select: (GameTitleSuggestion) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(heading, systemImage: "clock")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.forest)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.top, 2)
-            SuggestionFlow {
-                ForEach(titles, id: \.self) { title in
-                    Button { select(title) } label: {
-                        Text(title)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Theme.ink)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .frame(minHeight: 44)
-                            .background(Theme.sage, in: RoundedRectangle(cornerRadius: 12))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: title))
+        SuggestionFlow {
+            ForEach(titles) { title in
+                Button { select(title) } label: {
+                    Text(verbatim: title.label)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.ink)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 44)
+                        .background(Theme.sage, in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: title.label))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

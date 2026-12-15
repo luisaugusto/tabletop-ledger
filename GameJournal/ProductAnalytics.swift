@@ -1,5 +1,36 @@
 import Foundation
 
+struct CatalogFailure: Equatable {
+    enum Category: String {
+        case transport, http, decoding
+        case rateLimited = "rate_limited"
+    }
+
+    let category: Category
+    let status: Int?
+
+    init(_ category: Category, status: Int? = nil) {
+        self.category = category
+        self.status = status.flatMap { (100...599).contains($0) ? $0 : nil }
+    }
+
+    var properties: [String: Any] {
+        var values: [String: Any] = [
+            "provider": "bgdb", "endpoint": "suggest", "failure_category": category.rawValue
+        ]
+        values["http_status"] = status
+        return values
+    }
+
+    // Rebuild only the permitted fields at the SDK boundary.
+    static func sanitizedProperties(_ input: [String: Any]) -> [String: Any] {
+        guard input["provider"] as? String == "bgdb", input["endpoint"] as? String == "suggest",
+              let value = input["failure_category"] as? String,
+              let category = Category(rawValue: value) else { return [:] }
+        return CatalogFailure(category, status: input["http_status"] as? Int).properties
+    }
+}
+
 enum SessionCreationSource: String, Encodable {
     case manual
     case playAgain = "play_again"
@@ -126,6 +157,9 @@ private final class PostHogConsentSink: AnalyticsSink {
                 properties["sync_code"] = code
                 properties["sync_step"] = step
             }
+            if event.event == "$exception" {
+                properties.merge(CatalogFailure.sanitizedProperties(event.properties)) { _, validated in validated }
+            }
             if let exceptions = properties["$exception_list"] as? [[String: Any]] {
                 properties["$exception_list"] = exceptions.map { exception in
                     var redacted = exception.filter { ["type", "mechanism", "stacktrace"].contains($0.key) }
@@ -195,6 +229,13 @@ private final class PostHogConsentSink: AnalyticsSink {
         PostHogSDK.shared.captureException(sanitized, properties: [
             "sync_code": code.rawValue, "sync_step": step.rawValue
         ])
+    }
+
+    func captureCatalogFailure(_ failure: CatalogFailure) {
+        guard started else { return }
+        let sanitized = NSError(domain: "TabletopLedger.CatalogFailure", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "Game suggestions unavailable"])
+        PostHogSDK.shared.captureException(sanitized, properties: failure.properties)
     }
 
     func stopAndDiscard() {

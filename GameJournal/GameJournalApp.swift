@@ -13,10 +13,15 @@ private extension EnvironmentValues {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var gameCatalog: BGDBClient? = nil
+}
+
 @main struct GameJournalApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: JournalStore
     @State private var sync: JournalSync
+    private let catalog: BGDBClient?
 
     init() {
         #if DEBUG
@@ -24,7 +29,9 @@ private extension EnvironmentValues {
             _store = State(initialValue: store)
             #if targetEnvironment(simulator)
             let cloud = SimulatorJournalCloud()
+            catalog = UITestJournal.gameCatalog
             #else
+            catalog = nil
             let cloud = CloudKitJournal(containerID: nil)
             #endif
             _sync = State(initialValue: JournalSync(store: store, cloud: cloud))
@@ -41,6 +48,7 @@ private extension EnvironmentValues {
         #else
         let containerID = Bundle.main.object(forInfoDictionaryKey: "JournalCloudContainer") as? String
         #endif
+        catalog = .live(consent: store.analytics.consent)
         _store = State(initialValue: store)
         _sync = State(initialValue: JournalSync(store: store, cloud: CloudKitJournal(containerID: containerID)))
     }
@@ -50,6 +58,7 @@ private extension EnvironmentValues {
             let journal = LaunchExperience {
                 JournalTabs(sync: sync)
             }
+            .environment(\.gameCatalog, catalog)
             .environment(store).tint(Theme.forest).preferredColorScheme(.light)
             .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
             .task(id: scenePhase) {

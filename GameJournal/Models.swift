@@ -108,9 +108,40 @@ enum SessionPhotoError: LocalizedError {
     }
 }
 
+struct BGDBReference: Codable, Hashable {
+    let id: String
+    let yearPublished: Int?
+}
+
+struct GameTitleSuggestion: Identifiable, Equatable {
+    enum ID: Hashable {
+        case recent(String)
+        case bgdb(String)
+    }
+
+    let name: String
+    let bgdb: BGDBReference?
+
+    var id: ID {
+        if let bgdb { return .bgdb(bgdb.id) }
+        return .recent(name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: .caseInsensitive, locale: nil))
+    }
+
+    var label: String {
+        guard let year = bgdb?.yearPublished else { return name }
+        return "\(name) (\(year))"
+    }
+}
+
 struct GameSession: Identifiable, Codable, Hashable {
     var id = UUID()
-    var game: String = ""
+    var game: String = "" {
+        didSet {
+            if game != oldValue { bgdb = nil }
+        }
+    }
+    private(set) var bgdb: BGDBReference?
     var date = Date()
     var entries: [Entry] = []
     var rating = 0
@@ -187,25 +218,31 @@ struct GameSession: Identifiable, Codable, Hashable {
         }
     }
 
-    static func recentTitles(in sessions: [GameSession], matching query: String) -> [String] {
+    mutating func selectGame(_ suggestion: GameTitleSuggestion) {
+        game = suggestion.name
+        bgdb = suggestion.bgdb
+    }
+
+    static func recentTitles(in sessions: [GameSession], matching query: String) -> [GameTitleSuggestion] {
         let foldedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: .caseInsensitive, locale: nil)
-        var seen: Set<String> = []
-        var titles: [String] = []
+        var seen: Set<GameTitleSuggestion.ID> = []
+        var titles: [GameTitleSuggestion] = []
         // Stable sorting keeps the saved order when sessions share a date.
         for session in sessions.sorted(by: { $0.date > $1.date }) {
             let title = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
                 .folding(options: .caseInsensitive, locale: nil)
-            guard !title.isEmpty, foldedQuery.isEmpty || title.contains(foldedQuery),
-                  seen.insert(title).inserted else { continue }
-            titles.append(session.game)
+            guard !title.isEmpty, foldedQuery.isEmpty || title.contains(foldedQuery) else { continue }
+            let suggestion = GameTitleSuggestion(name: session.game, bgdb: session.bgdb)
+            guard seen.insert(suggestion.id).inserted else { continue }
+            titles.append(suggestion)
             if titles.count == 3 { break }
         }
         return titles
     }
 
     func playAgainDraft() -> GameSession {
-        GameSession(game: game, entries: entries.map { Entry(playerID: $0.playerID) })
+        GameSession(game: game, bgdb: bgdb, entries: entries.map { Entry(playerID: $0.playerID) })
     }
 }
 
@@ -228,6 +265,7 @@ extension GameSession {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
         game = try container.decode(String.self, forKey: .game)
+        bgdb = try container.decodeIfPresent(BGDBReference.self, forKey: .bgdb)
         date = try container.decode(Date.self, forKey: .date)
         entries = try container.decode([Entry].self, forKey: .entries)
         rating = try container.decode(Int.self, forKey: .rating)

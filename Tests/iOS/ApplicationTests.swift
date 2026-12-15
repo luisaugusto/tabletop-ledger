@@ -70,9 +70,9 @@ final class ApplicationTests: XCTestCase {
         return try XCTUnwrap(image.pngData())
     }
 
-    private func render<V: View>(_ view: V, settle: TimeInterval = 0.25) throws -> Data {
+    private func render<V: View>(_ view: V) throws -> Data {
         try withHostedWindow(view) { window in
-            try snapshot(window, settle: settle)
+            try snapshot(window)
         }
     }
 
@@ -476,9 +476,26 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNotEqual(try render(PhotoTile(data: nil)), try render(PhotoTile(data: session.primaryPhoto)))
         XCTAssertEqual(try render(PhotoTile(data: nil)), try render(PhotoTile(data: Data([0x00]))))
         XCTAssertNotEqual(try render(ForestHeader(stretch: 0)), try render(ForestHeader(stretch: 160)))
-        let initial = try render(LaunchExperience { Text("Synthetic launch complete") }, settle: 0.01)
-        let finished = try render(LaunchExperience { Text("Synthetic launch complete") }, settle: 1.5)
-        XCTAssertNotEqual(initial, finished)
+
+        // Compare the same launch before and after the real header handoff, even on a busy Simulator.
+        let finished = expectation(description: "Launch reveals the journal header")
+        try withHostedWindow(LaunchExperience { LaunchProbe(finished: finished) }) { window in
+            let initial = try snapshot(window, settle: 0)
+            wait(for: [finished], timeout: 10)
+            XCTAssertNotEqual(initial, try snapshot(window, settle: 0))
+        }
+    }
+
+    private struct LaunchProbe: View {
+        @Environment(\.launchHeaderVisible) private var headerVisible
+        let finished: XCTestExpectation
+
+        var body: some View {
+            Text("Synthetic launch complete")
+                .onChange(of: headerVisible) { _, visible in
+                    if visible { finished.fulfill() }
+                }
+        }
     }
 
     func testCameraCoordinatorDeliversCancellationAndSyntheticImage() {

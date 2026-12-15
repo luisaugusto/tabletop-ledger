@@ -10,15 +10,20 @@ on:
     #   - "src/**/*.js"
     #   - "src/**/*.jsx"
 
+  merge_group:
+    types: [checks_requested]
+
 jobs:
-  claude-review:
+  review-pr:
+    name: Claude review (PR)
     # For wizard PRs, require a maintainer to inspect and push the branch first.
     if: |
-      github.event.pull_request.user.login != 'posthog[bot]' ||
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.user.login != 'posthog[bot]' ||
       (github.event.pull_request.user.id == 206114724 &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
        startsWith(github.event.pull_request.head.ref, 'posthog/wizard-') &&
-       github.actor == github.repository_owner)
+       github.actor_id == '1530227'))
 
     runs-on: ubuntu-latest
     permissions:
@@ -39,7 +44,6 @@ jobs:
         with:
           # Dependabot runs read this from the separately scoped Dependabot secret.
           allowed_bots: 'dependabot[bot],posthog[bot]'
-          restrict_untrusted_prs: 'true'
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
           plugins: 'code-review@claude-code-plugins'
@@ -48,3 +52,28 @@ jobs:
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
 
+
+
+  review-gate:
+    name: claude-review
+    needs: review-pr
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Keep Claude review on the actual PR
+        env:
+          REVIEW: ${{ needs.review-pr.result }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              # Skip Claude for forks and for PostHog PRs not yet pushed by Luis.
+              [[ "$REVIEW" = success || "$REVIEW" = skipped ]]
+              ;;
+            merge_group)
+              # GitHub requires the PR-stage check to enter the queue; there
+              # is no single PR for Claude to comment on in a grouped build.
+              echo 'Claude review is a PR check; no second review is run on the merge group.' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit 1 ;;
+          esac

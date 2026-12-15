@@ -34,6 +34,16 @@ enum UITestJournal {
         }
     }
 
+    static let historyReferenceDate: Date? = {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil,
+              let value = environment["TABLETOP_LEDGER_TEST_HISTORY_DATE"] else { return nil }
+        guard let seconds = TimeInterval(value), seconds.isFinite else {
+            preconditionFailure("Invalid UI test History reference date")
+        }
+        return Date(timeIntervalSince1970: seconds)
+    }()
+
     static var playerContacts: PlayerContacts {
         let environment = ProcessInfo.processInfo.environment
         guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil ||
@@ -94,7 +104,14 @@ enum UITestJournal {
         let id = journalID ?? UUID()
         let url = URL.temporaryDirectory.appending(path: "test-journal-\(id.uuidString).json")
         #if targetEnvironment(simulator)
-        if journalID == nil, journal != "empty", journal != "temporary" {
+        if let journalID {
+            do {
+                return JournalStore(url: url, analytics: try analytics(for: journalID, environment: environment))
+            } catch {
+                preconditionFailure("Could not prepare analytics for the UI test journal")
+            }
+        }
+        if journal != "empty", journal != "temporary" {
             return openFixture(Data(journal.utf8), at: url, verifyOnly: false)
         }
         #endif

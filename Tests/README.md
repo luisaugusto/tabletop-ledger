@@ -394,8 +394,10 @@ The UI suites use synthetic journals in Debug simulator builds.
 `GamesPlayedUITests` opens Games Played, per-title history, and session details
 from Me. It edits a title, checks both empty states and the largest Dynamic Type
 size, and attaches screenshots to the result bundle.
-`SyncInteractionTests` exercises the Me sync settings and confirmation alerts
-using an in-memory cloud transport. `ProfileNavigationTests` checks the
+`SyncInteractionTests` opens Settings from Me and exercises iCloud Sync status
+and confirmation alerts using an in-memory cloud transport. `ProfileUITests`
+checks display-name editing, Back to Me, and analytics consent in Settings.
+`ProfileNavigationTests` checks the
 accessibility label and count on Profile’s Played with stat and taps it to open
 the Players tab with either the player list or its empty state.
 `SessionEditorUITests` checks title entry, suggestions in both editor entry

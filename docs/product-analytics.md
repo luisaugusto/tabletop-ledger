@@ -2,7 +2,7 @@
 
 Use the pinned PostHog iOS package in production. No SDK setup or requests occur
 before the expanded one-time choice, and old consent is not carried forward.
-The choice is reversible under **Me → Share usage analytics**. Declining
+The choice is reversible under **Me → Settings → Privacy → Share usage analytics**. Declining
 does not change how the journal works. No production setup is compiled for
 Debug or Simulator builds; the distinct signed Preview bundle also cannot
 initialize the production project.

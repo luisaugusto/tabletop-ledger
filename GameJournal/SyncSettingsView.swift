@@ -8,24 +8,15 @@ struct SyncSettingsLink: View {
         NavigationLink {
             SyncSettingsView(sync: sync)
         } label: {
-            HStack(spacing: 12) {
-                SyncIcon(symbol: "icloud")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("iCloud Sync").font(.headline).foregroundStyle(Theme.ink)
-                    Text(sync.status.title).font(.subheadline).foregroundStyle(.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("iCloud Sync")
+                Text(sync.status.title)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
             }
-            .padding(16)
-            .background(.white.opacity(0.58), in: .rect(cornerRadius: 20))
-            .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .accessibilityLabel("iCloud Sync")
+        .accessibilityValue(sync.status.title)
         .accessibilityIdentifier("icloud-sync-link")
     }
 }

@@ -24,6 +24,9 @@ NoMac uses a fresh runner and the full suite enables stock Simulator services.
 The workflows use read-only checkout permissions and don't use signing secrets
 for Simulator work.
 
+Maintainers retiring the previous local runner can use the
+[one-time handoff checklist](../docs/automation-handoff.md).
+
 ## Run the same checks locally
 
 Use a Mac with Xcode 26 or newer selected and an installed iOS Simulator
@@ -47,33 +50,9 @@ available runtime, runs the shared GameJournal scheme, and deletes only that
 simulator on exit. It never selects a pre-existing device. Simulator storage is managed by
 CoreSimulator; compiler products, reports, and result bundles go in `build/ci/`
 inside this checkout. The test launches use temporary journals with synthetic
-records. On a managed worker sharing a personal simulator set, use the trusted
-Symphony helper below, a supervised disposable test environment, or hosted CI.
-
-### Adding a fast Swift source
-
-Add extra Foundation-compatible Swift files to the appropriate list in
-`Tests/FoundationSources.json`. The manifest is data only: it accepts existing
-regular `.swift` files under `GameJournal/` and `Tests/`, not flags, shell
-commands, or Simulator-only tests. Keep each suite’s required inputs. Symphony
-can reconcile manifest conflicts without changing the protected test script.
-
-### Symphony local verification
-
-For a normal Symphony ticket, run the relevant Python and Foundation checks above.
-Compile the app and XCTest bundles for a generic Simulator destination.
-
-```sh
-xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/symphony \
-  CODE_SIGNING_ALLOWED=NO build-for-testing
-```
-
-Fast checks run on PRs; the merge queue runs the iOS suite and enforces 70% combined app line coverage. Do not
-report a compile as a passing XCTest run. A targeted native run is optional for
-debugging or screenshots; use the trusted Symphony helper in the full-access
-workflow with `--only-testing <target>/<class>/<method>`. It uses its dedicated
-iPhone or an owned temporary iPhone if that phone is busy.
+records. If you share a personal Simulator device set, use a disposable host or
+hosted CI for the full suite. You can also [compile the app and test bundles
+without launching a simulator](#compilation-without-launching-a-simulator).
 
 GitHub Actions puts iOS results in a fresh runner temporary directory for each
 run and retry, and publishes a separate `test-and-coverage-reports-attempt-N`
@@ -82,6 +61,13 @@ artifact. A local repeat run still refuses to reuse the default
 `IOS_TEST_REPORT_DIR` to a new directory and point the coverage command at it.
 Any compiler or test failure exits nonzero. The workflow's coverage step also runs after test
 failure to report missing coverage; it cannot turn a failed test job green.
+
+### Adding a fast Swift source
+
+Add extra Foundation-compatible Swift files to the appropriate list in
+`Tests/FoundationSources.json`. The manifest accepts only existing regular
+`.swift` files under `GameJournal/` and `Tests/`. Keep each suite’s required
+inputs and leave out flags, shell commands, and Simulator-only tests.
 
 ## Self-hosted iOS CI baseline (GH-93)
 
@@ -291,7 +277,7 @@ verifies the event order and the source of each discard and save.
 
 ### Timing
 
-The issue reports a 97 s case on PR #37. The local Symphony helper runs used
+The issue reports a 97 s case on PR #37. The local runs used
 the same arm64 Mac and Xcode 27.2 (27B52), with iPhone 17 simulators on iOS 27.2
 (24B8117). Each run selected only the target test and seeded the same original
 session and players. The device-matched runs used the dedicated test iPhone.
@@ -325,12 +311,13 @@ edit helper for both History entry points. The GH-130 section above lists the
 score entry and persistence checks. `Tests/StoreTests.swift` also verifies the
 updated winner on the original record after reopening the journal.
 
-For a local comparison, run the trusted helper with
-`--only-testing GameJournalUITests/SessionRecapUITests/testEditingFromPlayerHistoryAndProfileReturnsToHistoryRoot`
-on the same Mac, Xcode build, and Simulator model and runtime. Record the XCTest
-case and filtered suite durations from each result. Use the GH-93 protocol for
-the full recap suite, UI bundle, job runtime, and Actions queue delay. The local
-attempts stopped during XCTest or app startup, so matched timings are pending.
+For a local comparison, pass
+`-only-testing:GameJournalUITests/SessionRecapUITests/testEditingFromPlayerHistoryAndProfileReturnsToHistoryRoot`
+to `xcodebuild test` on the same disposable Mac with the same Xcode build,
+Simulator model, and runtime. Record the XCTest case and filtered suite
+durations from each result. Use the GH-93 protocol for the full recap
+suite, UI bundle, job runtime, and Actions queue delay. The local attempts
+stopped during XCTest or app startup, so matched timings are pending.
 
 ## History overview navigation (GH-129)
 
@@ -347,7 +334,7 @@ reference date keeps the app's History window aligned with the fixture.
 | Exact date cutoffs and model calculations | `Tests/main.swift` checks `HistorySummary` at the first included day, one second before it, the final included second, and the next day across daylight saving. The same fixture checks scoped game grouping, counts and win rates. The `sessionsNewestFirst` assertions cover date ordering and same-date ties. |
 
 Both runs passed on the same Mac and dedicated iPhone 17 Simulator with
-iOS 27.2 (24B8117), using Xcode 27.2 (27B52) and arm64. The helper selected
+iOS 27.2 (24B8117), using Xcode 27.2 (27B52) and arm64. Both runs selected
 only `GameJournalUITests/HistoryOverviewUITests/testOverviewAndNavigation`
 with coverage enabled. Both fixtures had the same 12-session distribution.
 
@@ -355,7 +342,7 @@ with coverage enabled. Both fixtures had the same 12-session distribution.
 | --- | ---: | ---: |
 | XCTest case | 280.104 s | 231.417 s |
 | Selected XCTest suite elapsed | 280.203 s | 231.471 s |
-| Helper elapsed, including build and Simulator setup | 760.86 s | 696.22 s |
+| Local elapsed time, including build and Simulator setup | 760.86 s | 696.22 s |
 | Full PR Simulator suite | Pending in Actions | Pending in Actions |
 | Actions job queue | Pending in Actions | Pending in Actions |
 
@@ -428,7 +415,7 @@ preview, native share sheet, and saved journal bytes after dismissal.
 regression executables. They check model and persistence behavior, including
 replay, recap text, profile counts, and invalid or unwritable journals.
 Use `--coverage` to collect per-source-line LCOV reports via Apple’s Swift
-compiler and LLVM tools. For a fast Symphony check, omit the flag.
+compiler and LLVM tools. For the fast PR checks, omit the flag.
 The [two-device checklist](../docs/icloud-sync.md#two-device-checks)
 covers live CloudKit and provisioning verification.
 
@@ -485,24 +472,15 @@ xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build-for-testing
 ```
 
-This compiles the app and test bundle. It does not execute iOS tests, measure
-application coverage, or verify launch/rendering.
+This compiles the app and both test bundles. It does not execute iOS tests,
+measure application coverage, or verify launch and rendering.
 
 ## Local verification (2026-12-07)
 
-Local Xcode: **27.2**. Model and store Foundation suites passed. Seven Python
-gate tests passed, including passing and below-threshold CLI cases. The trusted
-Symphony helper compiled the app and test bundle and ran **all seven native
-XCTest tests with zero failures** on its dedicated test iPhone in the default
-simulator set. The earlier isolated-set destination-discovery blocker is resolved
-by this host helper. No manual device management or macro sandbox workaround was
-needed.
-
-Revalidated after the handoff retry without changing the implementation. The
-fresh helper run produced `.symphony-local-ios-l7ztw_i8/coverage.json` and
-`TestResults.xcresult` in the same directory. Running the existing gate on that
-actual app report passed with **1,280 / 1,357 executable application lines covered
-(94.3257%)**:
+On Xcode **27.2**, the model and store Foundation suites passed, along with
+seven Python gate tests and all seven native XCTest tests on a dedicated
+iPhone Simulator. A repeat run passed the coverage gate with **1,280 / 1,357
+executable application lines covered (94.3257%)**.
 
 | Production Swift file | Covered | Total |
 | --- | ---: | ---: |
@@ -513,12 +491,9 @@ actual app report passed with **1,280 / 1,357 executable application lines cover
 | Store.swift | 37 | 38 |
 | Theme.swift | 134 | 135 |
 
-All six production Swift files remain in scope. The tests exercised hosted
-SwiftUI rendering, including the editor and launch experience, using synthetic
-fixtures. No manual interaction or UI automation of taps, keyboard, camera, or
-Photos was performed. Shell syntax, workflow YAML syntax and trigger/permission
-settings, shared scheme XML, and Xcode project syntax were also checked locally.
-
-**No GitHub Actions run was triggered.** The first hosted PR run must still
-confirm execution on the pinned `xcode-27` / Xcode 27.2 environment. Requiring the
-check through branch protection remains a maintainer action.
+The gate covered all six production Swift files in that revision. The tests
+exercised hosted SwiftUI rendering, including the editor and launch experience,
+using synthetic fixtures. The run did not include manual interaction or UI
+automation of taps, keyboard, camera, or Photos. Local checks also covered
+shell syntax, workflow YAML syntax, triggers and permissions, shared scheme
+XML, and Xcode project syntax. These measurements came from local runs only.

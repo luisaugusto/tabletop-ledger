@@ -124,8 +124,11 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Diagnostics"].exists)
         XCTAssertTrue(app.buttons["Log game"].isHittable)
         let share = app.buttons["Share analytics"]
+        let decline = app.buttons["Not now"]
         reveal(share, in: app)
         XCTAssertGreaterThanOrEqual(share.frame.height, 44)
+        XCTAssertTrue(decline.isHittable)
+        XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
         share.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 8))
 
@@ -141,14 +144,7 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["App usage"].exists)
         XCTAssertTrue(app.staticTexts["Diagnostics"].exists)
 
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 10))
-        XCTAssertFalse(close.exists)
-        openMe(in: app)
-        openSettings(in: app)
-        reveal(toggle, in: app)
-        XCTAssertEqual(toggle.value as? String, "0")
+        // A fresh consent store and sender are exercised in StoreTests.testAnalyticsConsent.
         toggleAnalytics(toggle)
         XCTAssertEqual(toggle.value as? String, "1")
     }
@@ -174,10 +170,6 @@ final class ProfileUITests: XCTestCase {
             }
             XCTAssertTrue(close.waitForNonExistence(timeout: 8))
 
-            app.terminate()
-            app.launch()
-            XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 10))
-            XCTAssertFalse(close.exists)
             openMe(in: app)
             openSettings(in: app)
             let toggle = app.switches["share-usage-analytics"]

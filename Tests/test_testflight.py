@@ -17,6 +17,7 @@ import zipfile
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts/ci"))
 
+import nomac_candidate
 import testflight
 from testflight_inputs import APP, PROJECT, SCHEME, fingerprint
 
@@ -47,12 +48,64 @@ def load_workflow(filename):
 
 
 class TestFlightWorkflowTests(unittest.TestCase):
-    def test_monday_candidate_passes_only_the_declared_production_secrets(self):
-        candidate = load_workflow("monday-release.yml")["jobs"]["candidate"]
+    def test_monday_lock_covers_nomac_and_hosted_confirmation_only_on_main(self):
+        workflow = load_workflow("monday-release.yml")
+        self.assertEqual(set(workflow["on"]), {"schedule", "workflow_dispatch"})
+        self.assertEqual(workflow["on"]["schedule"], [{"cron": "37 16 * * 1"}])
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        daily = load_workflow("testflight.yml")["jobs"]["upload"]
+        self.assertEqual(workflow["concurrency"], daily["concurrency"])
+        self.assertEqual(workflow["concurrency"], {"group": "testflight-app-luis-gamejournal", "cancel-in-progress": False})
+        self.assertEqual(set(workflow["jobs"]), {"candidate", "confirm"})
+        candidate, confirm = (workflow["jobs"][job] for job in ("candidate", "confirm"))
+        self.assertNotIn("uses", candidate)
+        self.assertEqual(candidate["runs-on"], "nomac")
+        for guard in ("github.repository_id == '1457903488'", "github.ref == 'refs/heads/main'",
+                      "github.event.repository.default_branch == 'main'", "github.event_name == 'schedule'",
+                      "github.event_name == 'workflow_dispatch'"):
+            self.assertIn(guard, candidate["if"])
+        self.assertEqual(candidate["permissions"], {"actions": "read", "contents": "read", "id-token": "write"})
+        self.assertEqual(confirm["needs"], "candidate")
+        self.assertEqual(confirm["runs-on"], "ubuntu-latest")
+        self.assertNotIn("id-token", confirm.get("permissions", {}))
+        for job in (candidate, confirm):
+            self.assertEqual(job["environment"], "testflight-production")
+        self.assertEqual(confirm["steps"][-1]["env"]["RELEASE_INTENT"], "${{ needs.candidate.outputs.intent }}")
+        self.assertEqual(confirm["steps"][-1]["env"]["RELEASE_DRAFT"], "${{ needs.candidate.outputs.draft }}")
+
+    def test_nomac_pins_inputs_send_validation_and_receipt_order(self):
+        steps = load_workflow("monday-release.yml")["jobs"]["candidate"]["steps"]
+        ids = {step["id"]: step for step in steps if "id" in step}
+        pin = "d69b8c3c21f6ca8be9719edc2165eccbeee0473e"
+        self.assertEqual([step["uses"] for step in steps if "nomac-dot-app" in step.get("uses", "")],
+                         [f"nomac-dot-app/actions/{name}@{pin}" for name in ("sign", "testflight")])
+        for name in ("signing", "archive", "send"):
+            self.assertEqual(ids[name]["if"], "steps.plan.outputs.upload == 'true'")
+        self.assertEqual(ids["signing"]["with"], {"path": ids["archive"]["working-directory"],
+                                                   "container": PROJECT, "scheme": SCHEME})
+        self.assertIn("reserved-source", ids["signing"]["with"]["path"])
+        self.assertEqual(ids["archive"]["env"], {
+            "NOMAC_XCCONFIG": "${{ steps.signing.outputs.xcconfig }}",
+            "NOMAC_EXPORT_OPTIONS": "${{ steps.signing.outputs.export-options }}",
+            "NOMAC_TEAM_ID": "${{ steps.signing.outputs.team-id }}",
+        })
+        self.assertEqual(ids["send"]["with"], {"ipa": "${{ steps.archive.outputs.ipa }}", "wait": "sent"})
+        self.assertIn("steps.send.outcome == 'success'", ids["acknowledge"]["if"])
+        self.assertEqual(set(ids["acknowledge"]["env"].values()),
+                         {"${{ steps.send.outputs." + field + " }}" for field in
+                          ("upload-id", "state", "bundle-id", "version", "build-number")})
+        reservation, receipt = [step for step in steps if "upload-artifact" in step.get("uses", "")]
+        self.assertLess(steps.index(reservation), steps.index(ids["signing"]))
+        self.assertLess(steps.index(ids["send"]), steps.index(ids["acknowledge"]))
+        self.assertLess(steps.index(ids["acknowledge"]), steps.index(receipt))
+        self.assertIn("steps.acknowledge.outcome == 'success'", receipt["if"])
+        self.assertEqual(receipt["with"]["name"], "${{ steps.plan.outputs.receipt }}")
+        for upload in (reservation, receipt):
+            self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/testflight-intent.json")
+            self.assertEqual(upload["with"]["if-no-files-found"], "error")
+
+    def test_production_secrets_stay_scoped_to_their_consumers(self):
         delivery = load_workflow("testflight.yml")
-        self.assertEqual(candidate["uses"], "./.github/workflows/testflight.yml")
-        self.assertIs(candidate["with"]["release_candidate"], True)
-        self.assertNotIn("environment", candidate)
         upload = delivery["jobs"]["upload"]
         self.assertEqual(upload["environment"], "testflight-production")
 
@@ -62,7 +115,16 @@ class TestFlightWorkflowTests(unittest.TestCase):
             "APPLE_PROVISIONING_PROFILE_BASE64",
         }
         expected = {name: "${{ secrets." + name + " }}" for name in api | signing}
-        self.assertEqual(candidate.get("secrets"), expected)
+        monday = load_workflow("monday-release.yml")
+        self.assertTrue(all(name not in json.dumps(monday) for name in signing))
+        for job in monday["jobs"].values():
+            self.assertNotIn("secrets.", json.dumps(job.get("env", {})))
+            for step in job["steps"]:
+                if step.get("run") in ("python3 -B scripts/ci/testflight.py plan", "python3 -B scripts/ci/testflight.py publish"):
+                    for name in api:
+                        self.assertEqual(step["env"][name], expected[name])
+                else:
+                    self.assertNotIn("secrets.", json.dumps(step))
         declarations = delivery["on"]["workflow_call"].get("secrets", {})
         self.assertEqual(set(declarations), set(expected))
         for name in expected:
@@ -296,7 +358,9 @@ class ReleaseCandidateTests(unittest.TestCase):
         self.outputs = root / "outputs"
         self.env = {"GITHUB_RUN_ID": "42", "GITHUB_OUTPUT": str(self.outputs), "GITHUB_STEP_SUMMARY": str(self.summary)}
         self.draft = {"versionString": "0.1.0", "platform": "IOS", "appVersionState": "PREPARE_FOR_SUBMISSION"}
-        self.store = fixture_store({"apps/app/appStoreVersions": [{"attributes": self.draft}]})
+        self.row = {"id": "draft", "attributes": self.draft}
+        self.store = fixture_store({"apps/app/appStoreVersions": [self.row]})
+        self.store.selected_build = Mock(return_value=None)
         self.store.builds = Mock(return_value=[])
         self.store.matches_version = Mock(return_value=True)
         self.intents = Mock(spec=testflight.Intents)
@@ -315,6 +379,10 @@ class ReleaseCandidateTests(unittest.TestCase):
              patch.object(testflight.subprocess, "run", self.git), redirect_stdout(io.StringIO()):
             testflight.plan_release(self.store, self.path, self.intents)
         return json.loads(self.path.read_text())
+
+    def confirm(self, intent=None, timeout=0):
+        with patch.object(testflight.os, "environ", self.env), redirect_stdout(io.StringIO()):
+            return testflight.confirm_release(self.store, intent or self.saved, "draft", timeout=timeout)
 
     def test_pacific_week_changes_at_local_midnight_in_winter_and_summer(self):
         for before, start, previous, monday in (
@@ -373,12 +441,163 @@ class ReleaseCandidateTests(unittest.TestCase):
         self.assertNotIn("Ready to select", self.summary.read_text())
 
     def test_unavailable_marketing_version_stops_before_reserving(self):
-        for fields in ({"versionString": "0.2.0"}, {"platform": "MAC_OS"}, {"appVersionState": "READY_FOR_DISTRIBUTION"}):
+        for fields in ({"versionString": "0.2.0"}, {"appVersionState": "READY_FOR_DISTRIBUTION"},
+                       {"appVersionState": "WAITING_FOR_REVIEW"}, {"appVersionState": "UNKNOWN"}):
             with self.subTest(fields=fields), patch.dict(self.draft, fields):
                 with self.assertRaisesRegex(ValueError, "App Store version 0.1.0 is unavailable for build selection"):
                     self.plan()
         self.store.builds.assert_not_called()
         self.assertFalse(self.path.exists())
+        self.store.write.assert_not_called()
+
+    def test_missing_draft_creates_only_the_reserved_ios_version_then_reuses_it(self):
+        self.intents.weekly.return_value = self.saved
+        self.latest["version"] = "0.2.0"
+        history = [{"attributes": dict(self.draft, platform="MAC_OS")},
+                   {"attributes": {"platform": "IOS", "versionString": "0.0.9", "appStoreState": "READY_FOR_SALE"}}]
+        self.draft["releaseType"] = "MANUAL"
+        self.store.list.side_effect = [history, [*history, self.row], [self.row]]
+        self.store.write.return_value = json.dumps({"data": self.row})
+        self.assertEqual(self.plan(), self.saved)
+        self.assertEqual(self.plan(), self.saved)
+        self.store.list.assert_called_with("apps/app/appStoreVersions", {"filter[platform]": "IOS"})
+        self.store.write.assert_called_once_with("appStoreVersions", {
+            "type": "appStoreVersions",
+            "attributes": {"platform": "IOS", "versionString": "0.1.0", "releaseType": "MANUAL"},
+            "relationships": {"app": {"data": {"type": "apps", "id": "app"}}},
+        })
+        self.assertIn("Created iOS draft 0.1.0", self.summary.read_text())
+        self.assertIn("Reusing editable iOS draft 0.1.0", self.summary.read_text())
+
+    def test_other_in_progress_version_blocks_creation_with_owner_handoff(self):
+        for state in ("PREPARE_FOR_SUBMISSION", "PENDING_DEVELOPER_RELEASE", "IN_REVIEW", "UNRECOGNIZED"):
+            with self.subTest(state=state), patch.dict(self.draft, versionString="0.2.0", appVersionState=state):
+                with self.assertRaisesRegex(ValueError, f"0.1.0.*0.2.0.*{state}.*App Store Connect"):
+                    self.plan()
+        self.store.write.assert_not_called()
+        self.assertFalse(self.outputs.exists())
+
+    def test_create_conflict_requires_a_unique_exact_editable_ios_draft(self):
+        self.store.write.side_effect = testflight.RequestError("POST", "appStoreVersions", 409)
+        other = dict(self.row, attributes=dict(self.draft, versionString="0.2.0"))
+        locked = dict(self.row, attributes=dict(self.draft, appVersionState="IN_REVIEW"))
+        mac = dict(self.row, attributes=dict(self.draft, platform="MAC_OS"))
+        for rows in ([], [mac], [other], [locked], [self.row, self.row]):
+            with self.subTest(rows=rows):
+                self.store.list.side_effect = [[], rows]
+                with self.assertRaisesRegex(ValueError, "0.1.0"):
+                    self.plan()
+                self.store.write.assert_called_once()
+                self.store.write.reset_mock()
+        self.assertFalse(self.path.exists())
+        self.draft["releaseType"] = "AFTER_APPROVAL"
+        self.store.list.side_effect = [[], [self.row]]
+        self.assertEqual(self.plan()["version"], "0.1.0")
+        self.store.write.assert_called_once()
+        self.assertIn("after a create conflict", self.summary.read_text())
+
+    def test_creation_requires_manual_release_and_matching_id_and_surfaces_denial(self):
+        for fields in ({"id": "unexpected"}, {"attributes": dict(self.draft, releaseType="AFTER_APPROVAL")}):
+            with self.subTest(fields=fields):
+                self.store.list.side_effect = [[], [dict(self.row, **fields)]]
+                self.store.write.return_value = json.dumps({"data": self.row})
+                with self.assertRaisesRegex(ValueError, "Could not verify"):
+                    self.plan()
+        self.store.list.side_effect = [[]]
+        del self.store.write  # Exercise the real JSON request and HTTP error handling.
+        self.store.token = Mock(return_value="fixture")
+        url = testflight.ASC + "/v1/appStoreVersions"
+        body = io.BytesIO(b"untrusted response")
+        denied = testflight.HTTPError(url, 403, "denied", {}, body)
+        with patch.object(testflight, "urlopen", side_effect=denied) as api:
+            with self.assertRaisesRegex(RuntimeError, "HTTP 403.*protected production") as failure:
+                self.plan()
+        self.assertTrue(body.closed)
+        self.assertNotIn("untrusted response", str(failure.exception))
+        request = api.call_args.args[0]
+        self.assertEqual((request.full_url, request.get_method()), (url, "POST"))
+        self.assertEqual(json.loads(request.data)["data"]["attributes"]["releaseType"], "MANUAL")
+        self.assertFalse(self.path.exists())
+
+    def test_never_replaces_a_selection_before_signing_or_after_processing(self):
+        self.store.selected_build.return_value = "other"
+        with self.assertRaisesRegex(ValueError, "different build selected"):
+            self.plan()
+        self.assertFalse(self.path.exists())
+        self.store.builds.return_value = [build(5)]
+        with self.assertRaisesRegex(ValueError, "different build selected"):
+            self.confirm()
+        with patch.dict(self.row, id="replaced"):
+            with self.assertRaisesRegex(ValueError, "missing or has changed"):
+                self.confirm()
+        self.store.write.assert_not_called()
+
+    def test_relationship_patch_uses_apple_id_and_must_be_read_back(self):
+        store = testflight.AppStore.__new__(testflight.AppStore)
+        store.token = Mock(return_value="fixture")
+        store.app = "app"
+        empty = json.dumps({"data": None})
+        exact = json.dumps({"data": {"type": "builds", "id": "apple"}})
+        with patch.object(testflight, "request", side_effect=[empty, b"", exact, exact]) as request:
+            self.assertEqual(store.select_build(self.row, "apple"), "Selected")
+            self.assertEqual(store.select_build(self.row, "apple"), "Already selected")
+        path = testflight.ASC + "/v1/appStoreVersions/draft/relationships/build"
+        self.assertEqual([call.args[0] for call in request.call_args_list], [path] * 4)
+        self.assertEqual(request.call_args_list[1].args[2], {"data": {"type": "builds", "id": "apple"}})
+        self.assertEqual([call.kwargs.get("method") for call in request.call_args_list], [None, "PATCH", None, None])
+        with patch.object(testflight, "request", side_effect=[empty, b"", empty]):
+            with self.assertRaisesRegex(ValueError, "has not confirmed"):
+                store.select_build(self.row, "apple")
+
+    def test_interruption_after_ack_resumes_invisible_build_and_selects_once(self):
+        self.store.builds.return_value = [build(4)]
+        reserved = self.plan()
+        self.assertIn("upload=true", self.outputs.read_text())
+        self.assertIn("receipt=testflight-uploaded-5", self.outputs.read_text())
+        sent = dict(self.env, SENT_UPLOAD_ID="nomac-123", SENT_STATE="processing", SENT_BUNDLE=APP,
+                    SENT_VERSION=reserved["version"], SENT_BUILD="5")
+        with patch.object(testflight.os, "environ", sent), redirect_stdout(io.StringIO()):
+            nomac_candidate.acknowledge(reserved)
+
+        # Simulate interruption after the artifact is saved but before the hosted job runs.
+        self.intents.weekly.return_value = reserved
+        receipt = intent_zip(json.loads(self.path.read_text()))
+        self.intents.get.side_effect = testflight.Intents("example/repo", 42, "fixture").get
+        source = {"id": 100, "head_branch": "main", "head_repository_id": 42, "repository_id": 42}
+        artifacts = {"total_count": 1, "artifacts": [{"id": 1, "expired": False, "workflow_run": source}]}
+        run = {"event": "workflow_dispatch", "path": testflight.RELEASE_WORKFLOW}
+        self.path.unlink()
+        self.outputs.unlink()
+        self.latest["version"] = "0.2.0"
+        self.latest["sha"] = "c" * 40
+        self.store.builds.side_effect = [[], [build(5, "PROCESSING")], [build(5)]]
+        with patch.object(testflight, "request", side_effect=[json.dumps(artifacts), json.dumps(run), receipt]) as api:
+            self.assertEqual(self.plan(), reserved)
+        query = parse_qs(urlsplit(api.call_args_list[0].args[0]).query)
+        self.assertEqual(query["name"], ["testflight-uploaded-5"])
+        self.intents.get.assert_called_with("5", receipt=True)
+        outputs = dict(line.split("=", 1) for line in self.outputs.read_text().splitlines())
+        self.assertEqual((outputs["upload"], outputs["reserve"], outputs["draft"]), ("false", "false", "draft"))
+        self.assertEqual(json.loads(outputs["intent"]), reserved)
+        self.store.write.assert_not_called()
+        self.store.selected_build.side_effect = [None, "build-5"]
+        with patch.object(testflight.time, "sleep") as sleep:
+            self.assertEqual(self.confirm(json.loads(outputs["intent"]), timeout=60), build(5))
+        sleep.assert_called_once()
+        self.store.write.assert_called_once_with("appStoreVersions/draft/relationships/build",
+                                                 {"type": "builds", "id": "build-5"}, method="PATCH")
+        for message in ("Uploaded", "Reusing the reserved build", "Selected Apple-processed build"):
+            self.assertIn(message, self.summary.read_text())
+
+    def test_invalid_provenance_or_receipt_stops_before_writes(self):
+        self.intents.weekly.return_value = self.saved
+        self.intents.get.return_value = dict(self.saved, sha="c" * 40)
+        with self.assertRaisesRegex(ValueError, "receipt does not match"):
+            self.plan()
+        self.git.side_effect = subprocess.CalledProcessError(1, ["git"])
+        with self.assertRaisesRegex(ValueError, "no longer reachable"):
+            self.plan()
+        self.store.list.assert_not_called()
         self.store.write.assert_not_called()
 
     def test_retry_stops_when_another_version_uses_the_reserved_number(self):
@@ -389,22 +608,153 @@ class ReleaseCandidateTests(unittest.TestCase):
             self.plan()
         self.assertFalse(self.outputs.exists())
 
+    def test_wrong_number_duplicate_or_failed_apple_build_never_selects(self):
+        for rows in ([build(6)], [build(5), build(5)], [build(5, "INVALID")], [build(5, "FAILED")]):
+            with self.subTest(rows=rows):
+                self.store.builds.return_value = rows
+                with self.assertRaises(ValueError):
+                    self.confirm()
+        self.store.selected_build.assert_not_called()
+        self.store.write.assert_not_called()
+
     def test_ready_requires_processing_compliance_and_an_editable_version(self):
         self.store.builds.return_value = [build(5, "PROCESSING")]
         with self.assertRaisesRegex(TimeoutError, "has not confirmed processing"):
-            testflight.confirm_release(self.store, self.saved, timeout=0)
+            self.confirm()
         processed = build(5)
         self.store.builds.return_value = [processed]
         for fields, error in (({"usesNonExemptEncryption": None}, "Export Compliance"),
                               ({"expired": True}, "unavailable"), ({"buildAudienceType": "INTERNAL_ONLY"}, "unavailable")):
             with self.subTest(fields=fields), patch.dict(processed["attributes"], fields):
                 with self.assertRaisesRegex(ValueError, error):
-                    testflight.confirm_release(self.store, self.saved)
+                    self.confirm()
         with patch.dict(self.draft, appVersionState="WAITING_FOR_REVIEW"):
             with self.assertRaisesRegex(ValueError, "WAITING_FOR_REVIEW"):
-                testflight.confirm_release(self.store, self.saved)
-        self.assertEqual(testflight.confirm_release(self.store, self.saved), processed)
+                self.confirm()
+        self.store.selected_build.assert_not_called()
+        self.store.selected_build.return_value = processed["id"]
+        self.assertEqual(self.confirm(), processed)
+        self.assertIn("Already selected", self.summary.read_text())
         self.store.write.assert_not_called()
+
+
+class NoMacTests(unittest.TestCase):
+    def setUp(self):
+        self.intent = dict(current("a"), build="5", week=YESTERDAY, reserved=YESTERDAY)
+
+    def test_monday_exception_is_bound_to_exact_job_event_and_repository(self):
+        env = {
+            "TESTFLIGHT_RELEASE_CANDIDATE": "true", "RUNNER_ENVIRONMENT": "self-hosted",
+            "GITHUB_REPOSITORY": "tabletop-ledger/tabletop-ledger", "GITHUB_REPOSITORY_ID": "1457903488",
+            "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "schedule", "GITHUB_JOB": "candidate",
+            "GITHUB_WORKFLOW_REF": "tabletop-ledger/tabletop-ledger/.github/workflows/monday-release.yml@refs/heads/main",
+        }
+        with patch.object(testflight.os, "environ", env):
+            testflight.require_monday_runner("candidate")
+            with patch.dict(env, GITHUB_EVENT_NAME="workflow_dispatch"):
+                testflight.require_monday_runner("candidate")
+            for key, value in (("GITHUB_REPOSITORY_ID", "42"), ("GITHUB_REPOSITORY", "fork/repo"),
+                               ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_EVENT_NAME", "push"),
+                               ("GITHUB_REF", "refs/heads/feature"), ("GITHUB_JOB", "other"),
+                               ("GITHUB_WORKFLOW_REF", "other.yml@refs/heads/main"),
+                               ("RUNNER_ENVIRONMENT", "github-hosted"), ("TESTFLIGHT_RELEASE_CANDIDATE", "false")):
+                with self.subTest(key=key, value=value), patch.dict(env, {key: value}):
+                    with self.assertRaisesRegex(ValueError, "Monday"):
+                        testflight.require_monday_runner("candidate")
+            with self.assertRaisesRegex(ValueError, "Monday"):
+                testflight.require_monday_runner("confirm")
+            with patch.dict(env, GITHUB_JOB="confirm", RUNNER_ENVIRONMENT="github-hosted"):
+                testflight.require_monday_runner("confirm")
+            with patch.object(sys, "argv", ["testflight.py", "archive"]):
+                with self.assertRaisesRegex(ValueError, "NoMac managed"):
+                    testflight.main()
+            with patch.dict(env, TESTFLIGHT_RELEASE_CANDIDATE="false"):
+                for mode in ("plan", "archive", "publish"):
+                    with patch.object(sys, "argv", ["testflight.py", mode]), self.assertRaisesRegex(ValueError, "GitHub-hosted"):
+                        testflight.main()
+
+    def test_managed_archive_scopes_signing_and_exports_only_the_reserved_ipa(self):
+        with scratch_directory() as directory:
+            scratch = Path(directory)
+            write_archive_info(scratch, self.intent, ITSAppUsesNonExemptEncryption=False)
+            settings = {"PRODUCT_BUNDLE_IDENTIFIER": APP, "MARKETING_VERSION": self.intent["version"],
+                        "DEVELOPMENT_TEAM": "TEAM", "PROVISIONING_PROFILE_SPECIFIER": "fixture",
+                        "CODE_SIGN_STYLE": "Manual", "CURRENT_PROJECT_VERSION": "999"}
+            options = scratch / "fixture.plist"
+            options.write_bytes(plistlib.dumps({"method": "app-store-connect", "destination": "upload",
+                                                "manageAppVersionAndBuildNumber": True,
+                                                "provisioningProfiles": {APP: "fixture"}}))
+            env = {"APPLE_TEAM_ID": "TEAM", "NOMAC_TEAM_ID": "TEAM", "NOMAC_XCCONFIG": "managed.xcconfig",
+                   "NOMAC_EXPORT_OPTIONS": str(options), "NOMAC_BUILD_NUMBER": "999"}
+            (scratch / "export").mkdir()
+            ipa = scratch / "export/GameJournal.ipa"
+            with zipfile.ZipFile(ipa, "w") as package:
+                package.write(scratch / "GameJournal.xcarchive/Products/Applications/GameJournal.app/Info.plist",
+                              "Payload/GameJournal.app/Info.plist")
+            responses = [self.intent["sha"], json.dumps([{"target": SCHEME, "buildSettings": settings}])]
+            with patch.object(nomac_candidate.os, "environ", env), \
+                 patch.object(nomac_candidate, "command", side_effect=responses) as command, \
+                 patch.object(nomac_candidate, "temporary_app_settings") as scoped, \
+                 patch.object(testflight, "command", return_value="platform IOS\nsdk 27.0"), \
+                 patch.object(testflight.subprocess, "run") as run:
+                self.assertEqual(nomac_candidate.archive(self.intent, scratch), ipa)
+            self.assertIn("managed.xcconfig", command.call_args.args)
+            self.assertEqual(scoped.call_args.args[2]["CURRENT_PROJECT_VERSION"], "5")
+            self.assertEqual(scoped.call_args.args[2]["PROVISIONING_PROFILE_SPECIFIER"], "fixture")
+            archive, verify, export = [call.args[0] for call in run.call_args_list]
+            self.assertIn("archive", archive)
+            self.assertEqual(verify[:4], ["codesign", "--verify", "--deep", "--strict"])
+            self.assertIn("-exportArchive", export)
+            self.assertNotIn("-allowProvisioningUpdates", export)
+            exported = plistlib.loads((scratch / "ExportOptions.plist").read_bytes())
+            self.assertEqual(exported["destination"], "export")
+            self.assertFalse(exported["manageAppVersionAndBuildNumber"])
+            self.assertFalse(exported["testFlightInternalTestingOnly"])
+
+    def test_unexpected_checkout_team_or_bundle_cannot_be_archived(self):
+        with scratch_directory() as directory, patch.object(nomac_candidate, "run_archive_command") as run:
+            scratch = Path(directory)
+            with patch.object(nomac_candidate, "command", return_value="c" * 40):
+                with self.assertRaisesRegex(ValueError, "reserved production archive commit"):
+                    nomac_candidate.archive(self.intent, scratch)
+            options = scratch / "fixture.plist"
+            options.write_bytes(plistlib.dumps({"method": "app-store-connect", "provisioningProfiles": {APP + ".preview": "x"}}))
+            env = {"APPLE_TEAM_ID": "TEAM", "NOMAC_TEAM_ID": "other", "NOMAC_EXPORT_OPTIONS": str(options),
+                   "NOMAC_XCCONFIG": "managed.xcconfig"}
+            with patch.object(nomac_candidate, "command", return_value=self.intent["sha"]), \
+                 patch.object(nomac_candidate.os, "environ", env):
+                with self.assertRaisesRegex(ValueError, "production team"):
+                    nomac_candidate.archive(self.intent, scratch)
+                env["NOMAC_TEAM_ID"] = "TEAM"
+                with self.assertRaisesRegex(ValueError, "bundle only"):
+                    nomac_candidate.archive(self.intent, scratch)
+            run.assert_not_called()
+
+    def test_mismatched_archive_or_export_fails_before_send(self):
+        app = {"CFBundleIdentifier": APP, "CFBundleVersion": "5",
+               "CFBundleShortVersionString": self.intent["version"], "ITSAppUsesNonExemptEncryption": False}
+        for key, value in (("CFBundleIdentifier", APP + ".preview"), ("CFBundleShortVersionString", "0.2.0"),
+                           ("CFBundleVersion", "999"), ("ITSAppUsesNonExemptEncryption", True)):
+            with self.subTest(key=key), patch.dict(app, {key: value}):
+                with self.assertRaises(ValueError):
+                    testflight.verify_app(app, self.intent)
+                ipa = io.BytesIO()
+                with zipfile.ZipFile(ipa, "w") as package:
+                    package.writestr("Payload/GameJournal.app/Info.plist", plistlib.dumps(app))
+                with self.assertRaises(ValueError):
+                    nomac_candidate.verify_ipa(ipa, self.intent)
+
+    def test_receipt_requires_acknowledgment_of_exact_bundle_version_and_build(self):
+        sent = {"SENT_UPLOAD_ID": "nomac-id", "SENT_STATE": "on_testflight", "SENT_BUNDLE": APP,
+                "SENT_VERSION": self.intent["version"], "SENT_BUILD": "5"}
+        with patch.object(nomac_candidate.os, "environ", sent), patch.object(nomac_candidate, "report") as report:
+            for key, value in (("SENT_UPLOAD_ID", ""), ("SENT_STATE", "unknown"), ("SENT_BUNDLE", APP + ".preview"),
+                               ("SENT_VERSION", "0.2.0"), ("SENT_BUILD", "999")):
+                with self.subTest(key=key), patch.dict(sent, {key: value}), self.assertRaisesRegex(ValueError, "exact reserved"):
+                    nomac_candidate.acknowledge(self.intent)
+            report.assert_not_called()
+            nomac_candidate.acknowledge(self.intent)
+            report.assert_called_once()
 
 
 class DeliveryTests(unittest.TestCase):

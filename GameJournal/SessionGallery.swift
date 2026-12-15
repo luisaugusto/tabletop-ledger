@@ -67,7 +67,6 @@ struct SessionGallery: View {
     }
 
     @State private var preview: Preview?
-    @ScaledMetric(relativeTo: .subheadline) private var coverWidth: CGFloat = 104
     let photos: [SessionPhoto]
     var coverID: UUID?
     var setCover: ((UUID) -> Void)?
@@ -92,13 +91,7 @@ struct SessionGallery: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 10) {
                         ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
-                            VStack(spacing: 6) {
-                                tile(photo, index: index)
-                                if let setCover {
-                                    coverButton(photo, index: index, setCover: setCover)
-                                }
-                            }
-                            .frame(width: setCover == nil ? 104 : max(104, coverWidth))
+                            tile(photo, index: index).frame(width: 104)
                         }
                     }
                 }
@@ -125,49 +118,55 @@ struct SessionGallery: View {
         .accessibilityIdentifier("session-photo-count")
     }
 
-    private func coverButton(_ photo: SessionPhoto, index: Int, setCover: @escaping (UUID) -> Void) -> some View {
-        let selected = coverID == photo.id
-        return Button { setCover(photo.id) } label: {
-            HStack(spacing: 5) {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                Text("Cover")
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(selected ? Theme.cream : Theme.forest)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(selected ? Theme.forest : Theme.sage, in: RoundedRectangle(cornerRadius: 12))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Use photo \(index + 1) as cover")
-        .accessibilityHint("Shown in session lists")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
     private func tile(_ photo: SessionPhoto, index: Int, large: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: large ? 22 : 13)
+        let isMain = photo.id == coverID
         return ZStack(alignment: .topTrailing) {
             Button { preview = Preview(id: photo.id, photos: photos) } label: {
                 PhotoTile(data: photo.data, maximumDimension: large ? 1_280 : 400)
                     .frame(height: large ? 230 : 104)
                     .frame(maxWidth: .infinity)
                     .clipShape(shape)
+                    .overlay(alignment: .bottomLeading) {
+                        if isMain {
+                            Text("Main")
+                                .font(.caption.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .foregroundStyle(Theme.cream)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Theme.forest, in: Capsule())
+                                .padding(6)
+                        }
+                    }
                     .contentShape(shape)
             }
             .accessibilityLabel("Photo \(index + 1)")
             .accessibilityIdentifier("session-photo-\(photo.id.uuidString)")
+            .accessibilityAddTraits(isMain ? .isSelected : [])
 
-            if let remove {
-                Button(role: .destructive) { remove(photo.id) } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
+            if let setCover, let remove {
+                Menu {
+                    Button(isMain ? "Currently the Main Image" : "Set as Main Image",
+                           systemImage: isMain ? "checkmark" : "photo") {
+                        setCover(photo.id)
+                    }
+                    .disabled(isMain)
+                    Button("Delete Image", systemImage: "trash", role: .destructive) {
+                        remove(photo.id)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(Theme.ink)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 28, height: 28)
                         .background(.regularMaterial, in: Circle())
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Remove photo \(index + 1)")
+                .accessibilityLabel("Actions for photo \(index + 1)")
+                .accessibilityValue(isMain ? Text("Main image") : Text(""))
             }
         }
         .buttonStyle(.plain)
@@ -184,9 +183,8 @@ private struct SessionPhotoBrowser: View {
         _selected = State(initialValue: firstID)
     }
 
-    private var index: Int { photos.firstIndex { $0.id == selected } ?? 0 }
-
     var body: some View {
+        let page = SessionPhotoPage(photos: photos, selected: selected)
         NavigationStack {
             VStack(spacing: 0) {
                 TabView(selection: $selected) {
@@ -204,18 +202,18 @@ private struct SessionPhotoBrowser: View {
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .accessibilityIdentifier("session-photo-pages")
 
-                if photos.count > 1 {
+                if page.showsControls {
                     HStack {
-                        pageButton("Previous photo", symbol: "chevron.left", target: index - 1)
+                        pageButton("Previous photo", symbol: "chevron.left", target: page.previousID)
                         Spacer()
-                        pageButton("Next photo", symbol: "chevron.right", target: index + 1)
+                        pageButton("Next photo", symbol: "chevron.right", target: page.nextID)
                     }
                     .padding(.horizontal, 22)
                     .padding(.bottom, 8)
                 }
             }
             .background(Color.black.ignoresSafeArea())
-            .navigationTitle("\(index + 1) of \(photos.count)")
+            .navigationTitle("\(page.number) of \(photos.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -228,11 +226,10 @@ private struct SessionPhotoBrowser: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func pageButton(_ title: LocalizedStringKey, symbol: String, target: Int) -> some View {
-        let enabled = photos.indices.contains(target)
-        return Button {
-            guard enabled else { return }
-            withAnimation { selected = photos[target].id }
+    private func pageButton(_ title: LocalizedStringKey, symbol: String, target: UUID?) -> some View {
+        Button {
+            guard let target else { return }
+            withAnimation { selected = target }
         } label: {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)
@@ -242,7 +239,7 @@ private struct SessionPhotoBrowser: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.4)
+        .disabled(target == nil)
+        .opacity(target == nil ? 0.4 : 1)
     }
 }

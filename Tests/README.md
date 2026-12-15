@@ -113,82 +113,64 @@ incomparable attempts, with their links, outcomes, and any retries they prompted
 
 **Tested SHA, runner ID, toolchain, runtime, and median** pending hosted runs.
 
-## Scoring coverage and timing (GH-94)
+## Paired NoMac timings (GH-159 through GH-162)
 
-`ScoringUITests.testEditingAndReopeningScoringFormats` starts with an isolated,
-synthetic session that already has single scores, players, and an inactive
-breakdown. It uses the editor to add a category, enter a subtotal, save, and
-verify the same session after relaunch. It also saves a switch back to single
-scores and reopens the editor to verify both sets of scores.
+One full run of `677d768` and one of the staged batch used the same assigned
+arm64 NoMac (6 CPUs), Xcode 27.2 (27B52) and iOS 27.2 (24B8117). Each used
+a fresh iPhone 16 Pro Simulator and separate build, package and report
+directories. Both ran the Python checks, both Swift suites with coverage,
+the full serial Debug Simulator suite and the unchanged 70% combined gate.
+Signing was disabled for both builds. The final run passed 81 Python tests,
+both Swift suites, 24 app-hosted tests and 25 UI tests. No CI files changed.
 
-| Assertion | Where it runs |
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| `testEditingAndReopeningScoringFormats` | 125.973 s | 84.814 s |
+| `testRecentTitlesAndManualEntry` | 85.988 s | 29.742 s |
+| `testPlayerSearchAddsContactAndJournalPlayer` | Included above | 37.243 s |
+| Title and player search combined | 85.988 s | 66.985 s |
+| `testPhotoGallerySaveDiscardAndPaging` | 70.709 s | 57.101 s |
+| `testClosingOrLeavingAnalyticsPromptKeepsSharingOff` | 46.351 s | 37.640 s |
+| `testExpandedAnalyticsConsentFromHistoryAndSettings` | 32.318 s | 19.272 s |
+| Affected XCTest cases, counted once | 361.339 s | 265.812 s |
+| UI bundle elapsed | 917.101 s | 843.318 s |
+| Simulator setup, build, tests and coverage export | 1,006 s | 911 s |
+| Full local iOS job through coverage gate | 1,023 s | 928 s |
+| Combined application line coverage | 4,426 / 4,765 (92.8856%) | 4,446 / 4,785 (92.9154%) |
+| Runner wait | Unavailable | Unavailable |
+
+The affected cases took 95.527 s less in this pair, including the split
+player-search case. The full local job took 95 s less. These are individual
+runs. The local job timer excludes runner allocation, checkout
+and artifact upload. Both runs used the already assigned Mac, so there was
+no separate queue measurement. Hosted merge-queue times require an Actions
+run. The GH-93 protocol above describes how to measure those separately.
+
+## Scoring coverage (GH-94, GH-131, GH-134, GH-159)
+
+`ScoringUITests.testEditingAndReopeningScoringFormats` edits one fixed-date
+session. It switches from Single score to Score breakdown, edits a subtotal,
+saves once and relaunches without seeding. It checks the detail before and
+after relaunch and reopens Edit to check the picker, card and raw field.
+
+| Behavior | Verification |
 | --- | --- |
-| A new session defaults to Single score | `ScoringUITests.testNewSessionDefaultsToSingleScore` taps Log game with an empty scratch journal and checks the picker, the blank score for Me, and the absence of the category button. |
-| A new single score survives relaunch | `SessionEditorUITests.testRecentTitlesAndManualEntry` saves an entered score and checks it in the summary and in the editor after relaunch. |
-| Journals without score format, category, or subtotal keys open as Single score, including existing scores, blanks, and the winner | `testScoringPersistence` in `Tests/StoreTests.swift` writes the legacy JSON to a temporary journal and checks the decoded session. |
-| Blank subtotals, explicit zero, signed sums, and invalid values | `Tests/main.swift` checks parsing and calculated totals. `testScoringPersistence` checks the exact positive, zero, negative, and missing subtotal data across saves in both formats. |
-| Editing and switching formats, totals for each player, and manual winners including co-winners | `ScoringUITests` checks the editor and saved summaries. `testScoringPersistence` reopens both formats from disk and checks the active format, scores, and winners. |
-| Invalid input blocks saving and switching, reveals the correct card, and clears when repaired | `ScoringUITests` drives the segmented control, Save, and the subtotal field. |
-| Category name trimming, empty-name validation, renaming, removal and cancellation | `ScoringUITests` exercises the category sheet and disclosure controls. `Tests/main.swift` and `testScoringPersistence` check the retained and removed subtotals and recomputed totals. |
-| Removing or re-adding a player affects both formats | `ScoringUITests` checks cancellation, removal, and the blank controls for the re-added player. `testScoringPersistence` reopens the journal to verify the removal and the retained roster and scores. |
+| Single score default and blank field | `ScoringUITests.testNewSessionDefaultsToSingleScore` still checks the picker, blank score for Me and absence of category controls. |
+| Blank, signed, zero, invalid and overflowing inputs | `Tests/main.swift` checks parsing and totals. `testSubtotalValidationOrder` checks which player and category block saving or switching, inactive scores, correction, clearing and removal of the last category. |
+| Subtotal focus and labels | The scoring UI case enters one invalid value. The picker must refuse the switch and expand the right card. Save must reveal its field. Repairing the field clears the message and updates the spoken total. |
+| Category and player controls | The UI checks the empty breakdown without disclosures, Add and Manage labels, trimmed and empty category names, both confirmation messages and Cancel, removal of the expanded card, player creation without Contacts, winner controls and saved co-winners. |
+| Legacy scores and repeated switches | `StoreTests.testScoringPersistence` decodes legacy JSON, saves and reopens both formats, and checks the active totals, winners and inactive text. It restores 32 and 37 after a rename, then checks 36 and 41 after removal. |
+| Player removal and re-entry | The same store test checks removal by entry ID, the retained roster and other scores on disk, a fresh entry with blank scores in both formats and no win, duplicate prevention and another reload. |
 
-Compare successful full checks using the GH-93 runner, Xcode, and runtime
-criteria above. Collect suite durations from the **iOS CI timing** summary and
-job elapsed from the completed **Tests and 70% app coverage** job. Include
-`SessionEditorUITests` and UI total so the comparison accounts for the new
-location of the single-score check. The issue supplies two reference timings.
-Comparable job records and the GH-94 full check result are pending.
+### Historical scoring runs
 
-| Metric | Issue reference | Comparable before | Comparable after |
-| --- | ---: | ---: | ---: |
-| `ScoringUITests` | 3m 33s | Pending | Pending |
-| Breakdown round trip (legacy before, seeded after) | 2m 39s | Pending | Pending |
-| `SessionEditorUITests` | | Pending | Pending |
-| UI total | | Pending | Pending |
-| Full job elapsed | | Pending | Pending |
-| Combined app line coverage | | Pending | Pending |
+The GH-94 reference was 3m 33s for the scoring suite and 2m 39s for the
+breakdown case. The observations below predate the paired GH-159 run.
 
-## New-session default scoring (GH-134)
-
-The default-format check ends in the new-session editor. The manual-entry
-test covers the journal and Contacts search labels, keyboard and clear
-behavior, the disabled in-game match, and blank scores for added players.
-After discarding an edit, the test relaunches once without the seed or
-synthetic Contacts. It verifies the recorded creation and discard events,
-both players in the saved detail, and the original single score and blank
-contact score in the reopened editor.
-
-The breakdown test creates a player without a Contacts fixture and verifies
-that the player appears in the saved breakdown before and after relaunch.
-
-For a timing comparison, collect the case and suite durations for both
-`ScoringUITests` cases and `SessionEditorUITests.testRecentTitlesAndManualEntry`
-on the same Mac, Xcode build, and simulator model and runtime. Use the GH-93
-procedure for the full PR suite and Actions queue delay.
-
-## Scoring edit and reopen (GH-131)
-
-`ScoringUITests.testEditingAndReopeningScoringFormats` starts with a fixed-date
-single-score session in a fresh synthetic journal. It switches to Score
-breakdown and adds a category, renames a category, and cancels category removal
-in one sheet visit. It exercises invalid input and manual winners and verifies
-totals and raw subtotals after saving and relaunching. It also saves a switch
-back to Single score and checks that the editor still has the breakdown values.
-Player removal and cancellation still use the real editor controls.
-
-The test confirms both category deletions in one sheet visit. It checks that
-the first category disappears before removing the last and verifies that the
-editor then removes the disclosure controls. `Tests/main.swift` and
-`testScoringPersistence` in `Tests/StoreTests.swift` check the intermediate total
-of `36` after removing the penalty category. The store check also covers legacy
-decoding and both sets of scores across saves and reopens.
-
-The issue reports a **2m 29s** case duration for PR #37. Local baseline and
-revised builds used Xcode 27.2 (27B52) and arm64. The dedicated and temporary
-simulator launches stalled before XCTest could run the case, so a comparable
-before/after case duration is pending. The full Simulator suite duration, PR
-job elapsed time, and Actions queue delay are also pending as separate
-measurements.
+GH-131 reports a **2m 29s** case duration for PR #37. Earlier local baseline
+and revised builds used Xcode 27.2 (27B52) and arm64. The dedicated and
+temporary simulator launches stalled before XCTest could run the case,
+so those attempts provided no paired measurement.
 
 ## Recap and session navigation (GH-95)
 
@@ -221,7 +203,7 @@ button, and four-session footer verify the return to the History root.
 | Score assertion | Where it runs |
 | --- | --- |
 | Filling the blank score persists the entered value on the original session. | The existing edit check in `Tests/StoreTests.swift` now starts with a blank score, saves `81`, and reopens the synthetic journal to check the entire updated record. |
-| The changed single score appears in the saved detail. | `ScoringUITests.testEditingAndReopeningScoringFormats` enters `71` in the editor, saves, checks it in the detail, and reopens the editor to verify that value. |
+| The changed single score appears in the saved detail. | `SessionEditorUITests.testPlayerSearchAddsContactAndJournalPlayer` edits 17 to 71 and checks the result alongside the two added players' blank scores. `StoreTests.testScoringPersistence` checks 71 on reload. |
 
 Both versions used the same four sessions, the same All Sessions edit, and
 one iPhone 16 Pro Simulator running iOS 27.2 (24B8117) on an arm64 Mac with
@@ -271,7 +253,7 @@ verifies the event order and the source of each discard and save.
 
 | Behavior | Verification |
 | --- | --- |
-| Discarding edits returns to the original detail and preserves the saved title and score. Only the new draft contributes a discard event. | `SessionEditorUITests.testRecentTitlesAndManualEntry` changes the title and discards the edit. It checks the original detail before its existing relaunch and then verifies the original title and score and the event sequence for manual creation and new-draft discard. |
+| Discarding edits returns to the original detail and preserves saved data. Only the new draft contributes a discard event. | `SessionEditorUITests.testPhotoGallerySaveDiscardAndPaging` discards an edit and verifies the original detail and actions. `StoreTests.testManualSessionAndDiscard` checks journal bytes, title, score and the exact event sequence with an injected recorder. |
 | A replay prefills the game and roster, generates fresh identities, and resets scores, winners, rating, notes, and photo. | `Tests/main.swift` exercises the replay defaults directly. The navigation test checks the new detail's blank scores to distinguish it from the original with the same title. |
 | Creating a draft leaves the original record intact, and saving a replay creates a separate durable record. | `Tests/StoreTests.swift` compares the journal bytes around a discarded replay and reopens the journal to compare the original and saved records. It also checks that manual and replay saves capture their creation sources. |
 
@@ -352,39 +334,79 @@ the overview assertions took 11.37 s before and 1.50 s after. The issue's
 58 s self-hosted result is the historical reference. Use the GH-93 timing
 report for full-suite and queue measurements.
 
-## Recent game title coverage and timing (GH-133)
+## Recent game titles and player search (GH-133, GH-160)
 
-`SessionEditorUITests.testRecentTitlesAndManualEntry` seeds two previously logged
-games and saves a third through the editor. It checks that suggestions appear on
-focus, that typing a mixed-case substring and selecting a title works from both
-Log game and Edit, and that selecting a title dismisses the keyboard. It types an
-unmatched title, checks that the suggestions disappear, dismisses the keyboard
-with Done, and saves the entered title with a Single score. Both suggestion
-selections are discarded. After the edit is discarded, the original detail
-must reappear. A relaunch with seeding disabled verifies the three History
-rows, the saved title and score, and the count on Me. The local recorder checks
-for one new-draft discard followed by one manual save. Neither the seeded
-sessions nor the discarded edit should emit an event.
+`SessionEditorUITests.testRecentTitlesAndManualEntry` uses a single offline
+draft. Focusing reveals recent games, including a long title that wraps to a
+second row on a phone. Selecting a match fills the title and
+dismisses the keyboard. Replacing it with an unmatched title hides the
+suggestions. The case taps Done, saves and checks the detail and all three
+History rows. Log game and Edit share the same title field. The Edit route is
+also exercised by `GamesPlayedUITests.testHistoryUpdatesWhenTheLastSessionChangesTitle`.
 
-`Tests/main.swift` verifies `GameSession.recentTitles` against empty history,
-blank and unmatched queries, case-insensitive substring matching, trimming of
-surrounding whitespace, original display spelling, newest-first and equal-date
-ordering, duplicate titles, and the suggestion limit. The UI test checks how
-the editor treats an empty result while the title field has focus.
+`Tests/main.swift` checks `GameSession.recentTitles` for empty input, trimming,
+mixed-case substrings, original spelling, ranking, ties, duplicates, limits and
+no matches. `StoreTests.testManualSessionAndDiscard` reopens a real journal
+without Contacts and checks the exact title suggestion, score, blank guest
+scores, roster and three-session profile label. It compares file bytes around
+both kinds of discard. Only the new draft discard and manual single-score
+creation reach the injected recorder. The Play Again navigation case still
+verifies actual manual discard and creation events from the app.
 
-After the first discard, the editor sheet can still cover Log game. The test
-waits for Log game to be hittable before opening each draft, then waits for
-the title field before checking for suggestions and tapping it.
+`SessionEditorUITests.testPlayerSearchAddsContactAndJournalPlayer` checks
+Contacts and Played before labels, the disabled in-game result, keyboard
+dismissal, clearing, blank fields and the saved players. Count this separate
+case in the timing comparison. `ProfileUITests.testMeShowsActivityAndOpensUnfilteredSessions`
+checks the rendered profile total.
+
+### Historical GH-133 run
 
 The unsigned repair run used an arm64 Mac, Xcode 27.2 (27B52), and a fresh
 iPhone 16 Pro Simulator on iOS 27.2 (24B8117) with coverage enabled. Two
 consecutive runs of only this case passed in 65.606 s and 63.990 s. The
 selected suite took 129.600 s for both iterations together.
 
-Earlier baseline attempts stopped at keyboard focus or app launch, and the
-earlier revised attempts stalled at runner launch. No matched baseline is
-available to measure a speedup. Full iOS suite time, job elapsed time and
-queue delay remain separate measurements for Actions under the GH-93 protocol.
+The GH-133 baseline attempts stopped at keyboard focus or app launch,
+and the earlier revised attempts stalled at runner launch. Those runs
+provided no matched baseline.
+
+## Session gallery (GH-161)
+
+`SessionEditorUITests.testPhotoGallerySaveDiscardAndPaging` opens seeded
+single and empty details. It checks the single tile ID, missing strip,
+one-page browser without paging buttons, absent empty gallery and Optional
+editor label. It uses synthetic library and camera photos, selects the main
+image from the photo menu, saves, opens the last photo and taps Previous to
+page once. After relaunch, it reopens the session through All Sessions and
+checks that the selection survived. Discarding a change and a removal must
+restore the original detail, count, photo ID and selection. The main image’s
+menu disables reselection and allows deletion, which selects the first
+remaining photo.
+
+`testGalleryPaging` in `Tests/main.swift` checks the browser's page numbers,
+controls and previous/next destinations at zero, one, first, middle and last.
+`StoreTests.testGalleryEdits` checks bytes on discard, attachment IDs and
+order, merging a concurrent append and reopening after saving down to one
+and zero photos. `SyncStorageScenarios.gallerySync` still checks offline
+merge and legacy attachments. `SyncStorageScenarios.coverPhotoSync` checks
+selection and fallback during sync. The app-hosted
+`ApplicationTests.testSessionListsRenderCoverAfterSyncAndReopen` checks
+thumbnails in History, All Sessions and player history.
+
+## Analytics consent (GH-162)
+
+`ProfileUITests.testExpandedAnalyticsConsentFromHistoryAndSettings` checks the
+prompt labels and targets, grants consent and switches sharing off and back
+on in Settings. `testClosingOrLeavingAnalyticsPromptKeepsSharingOff` checks
+Close and leaving through Log game with one launch each. Both check the
+dismissed prompt and the off switch. `SessionRecapUITests.testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal`
+taps Not now and verifies dismissal after relaunch.
+
+`StoreTests.testAnalyticsConsent` opens fresh consent stores with isolated
+preference suites. It covers new, legacy, unknown, shown, declined, granted,
+withdrawn and re-enabled states. A buffered test sink checks product and
+diagnostic events, including suppression before consent, disposal on
+withdrawal and no delivery of withdrawn events on re-enabling.
 
 ## What is measured
 
@@ -406,8 +428,8 @@ checks display-name editing, Back to Me, and analytics consent in Settings.
 `ProfileNavigationTests` checks the
 accessibility label and count on Profile’s Played with stat and taps it to open
 the Players tab with either the player list or its empty state.
-`SessionEditorUITests` checks title entry, suggestions in both editor entry
-points, keyboard dismissal, and persistence across launches.
+`SessionEditorUITests` checks title suggestions, keyboard dismissal, manual
+entry, player search and the session photo gallery.
 `SessionRecapUITests` opens a saved session from History and verifies the recap
 preview, native share sheet, and saved journal bytes after dismissal.
 

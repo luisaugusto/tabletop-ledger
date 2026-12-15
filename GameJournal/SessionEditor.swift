@@ -6,11 +6,6 @@ import PostHog
 struct SessionEditor: View {
     private enum PhotoSource: String { case library, camera }
 
-    private struct SubtotalField: Hashable {
-        let entryID: UUID
-        let categoryID: UUID
-    }
-
     @Environment(JournalStore.self) var store
     @Environment(\.dismiss) var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -85,9 +80,7 @@ struct SessionEditor: View {
         .alert("Discard unsaved changes?", isPresented: $discard) {
             Button("Discard changes", role: .destructive) {
                 photoWork?.cancel()
-                if isNewSession {
-                    store.analytics.capture(.sessionEditorDiscarded(source: creationSource))
-                }
+                store.recordDiscard(of: session, creationSource: creationSource)
                 dismiss()
             }
             Button("Keep editing", role: .cancel) {}
@@ -284,7 +277,7 @@ struct SessionEditor: View {
         }
         .onChange(of: selectedScoreFormat) { _, format in
             guard format != session.scoreFormat else { return }
-            guard session.scoreFormat == .single || validateSubtotals() else {
+            guard validateSubtotals() else {
                 selectedScoreFormat = session.scoreFormat
                 return
             }
@@ -303,7 +296,7 @@ struct SessionEditor: View {
             set: { if !$0 { playerToRemove = nil } }
         ), presenting: playerToRemove) { entry in
             Button("Remove player", role: .destructive) {
-                session.entries.removeAll { $0.id == entry.id }
+                session.removeEntry(entry.id)
                 PostHogSDK.shared.capture("player_removed_from_session", properties: ["player_count": session.entries.count])
                 if expandedEntryID == entry.id { expandedEntryID = nil }
             }
@@ -534,30 +527,25 @@ struct SessionEditor: View {
     }
 
     private func addPlayer(_ player: Player) {
-        guard !session.entries.contains(where: { $0.playerID == player.id }) else { return }
+        guard session.addPlayer(player.id) else { return }
         let isNewPlayer = !players.contains(where: { $0.id == player.id })
         if isNewPlayer { players.append(player) }
-        session.entries.append(Entry(playerID: player.id))
         PostHogSDK.shared.capture("player_added_to_session", properties: ["source": "search", "is_new_player": isNewPlayer, "player_count": session.entries.count])
     }
 
     private func validateSubtotals() -> Bool {
-        for entry in session.entries {
-            if let category = session.scoreCategories.first(where: { entry.subtotal(for: $0.id) == .invalid }) {
-                focusedSubtotal = nil
-                expandedEntryID = entry.id
-                subtotalToReveal = SubtotalField(entryID: entry.id, categoryID: category.id)
-                return false
-            }
-        }
-        return true
+        guard let field = session.blockingSubtotal else { return true }
+        focusedSubtotal = nil
+        expandedEntryID = field.entryID
+        subtotalToReveal = field
+        return false
     }
 
     private func save() {
         guard !preparingPhotos else { return }
         session.game = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
-        guard session.scoreFormat == .single || validateSubtotals() else { return }
+        guard validateSubtotals() else { return }
         let isEdit = store.data.sessions.contains { $0.id == session.id }
         do {
             let sessionPlayers = players.filter { player in session.entries.contains { $0.playerID == player.id } }

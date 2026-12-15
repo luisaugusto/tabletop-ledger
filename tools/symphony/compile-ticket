@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Prepare a trusted SwiftPM mirror, or compile a ticket using it offline."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+LOCK = Path("GameJournal.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+PROJECT = "GameJournal.xcodeproj"
+URL = "https://github.com/PostHog/posthog-ios.git"
+STORE = Path.home() / "Library/Application Support/TabletopSymphony/swiftpm"
+GIT = "/usr/bin/git"
+
+
+def pin(raw):
+    pins = json.loads(raw)["pins"]
+    if len(pins) != 1:
+        raise ValueError("expected only the approved PostHog dependency")
+    item = pins[0]
+    revision = item["state"]["revision"]
+    version = item["state"]["version"]
+    if (item["identity"] != "posthog-ios" or item["kind"] != "remoteSourceControl"
+            or item["location"] != URL or not re.fullmatch(r"[a-f0-9]{40}", revision)
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)):
+        raise ValueError("unapproved SwiftPM pin; dependency changes need separate verification")
+    return revision, version
+
+
+def git_env(protocol):
+    return {
+        **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+        "GIT_ALLOW_PROTOCOL": protocol,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+
+
+def mirror_path(store, revision, version):
+    return store / f"posthog-ios-{version}-{revision}.git"
+
+
+def matches(mirror, revision, version):
+    result = subprocess.run(
+        [GIT, "--git-dir", str(mirror), "rev-parse", "--verify", f"refs/tags/{version}^{{commit}}"],
+        env=git_env("file"), capture_output=True, text=True,
+    )
+    return result.returncode == 0 and result.stdout.strip() == revision
+
+
+def prepare(trusted, store):
+    raw = subprocess.check_output(
+        [GIT, "-C", str(trusted), "show", f"HEAD:{LOCK}"], env=git_env("file"), timeout=30,
+    )
+    revision, version = pin(raw)
+    mirror = mirror_path(store, revision, version)
+    if matches(mirror, revision, version):
+        return mirror
+    store.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix=".prefetch-", dir=store) as scratch:
+        staged = Path(scratch) / "repo.git"
+        subprocess.run([GIT, "init", "--bare", "--quiet", str(staged)],
+                       env=git_env("file"), check=True, timeout=30)
+        ref = f"refs/tags/{version}"
+        subprocess.run(
+            [GIT, "--git-dir", str(staged), "-c", "http.followRedirects=false",
+             "-c", "credential.helper=", "fetch", "--quiet", "--depth=1", "--no-tags", URL, f"{ref}:{ref}"],
+            env=git_env("https"), check=True, timeout=120,
+        )
+        if not matches(staged, revision, version):
+            raise ValueError("PostHog tag does not match the committed revision")
+        try:
+            staged.rename(mirror)
+        except OSError:
+            if not matches(mirror, revision, version):
+                raise
+    return mirror
+
+
+def compile_ticket(workspace, store, *, already_sandboxed=False, xcode_macro_workaround=False):
+    revision, version = pin((workspace / LOCK).read_bytes())
+    mirror = mirror_path(store, revision, version)
+    if not matches(mirror, revision, version):
+        raise ValueError("pinned PostHog package not cached; use the trusted Symphony launcher to refresh it")
+    # Only evaluate the reviewed remote manifest. No ticket-local Swift
+    # packages, mirrors or overrides may take its place.
+    project = json.loads(subprocess.check_output(
+        ["/usr/bin/plutil", "-convert", "json", "-o", "-", str(workspace / PROJECT / "project.pbxproj")],
+        timeout=30,
+    ))
+    refs = [item for item in project["objects"].values()
+            if item.get("isa") in {"XCRemoteSwiftPackageReference", "XCLocalSwiftPackageReference"}]
+    if refs != [{"isa": "XCRemoteSwiftPackageReference", "repositoryURL": URL,
+                 "requirement": {"kind": "exactVersion", "version": version}}]:
+        raise ValueError("unapproved Xcode package reference; use normal CI for package changes")
+    config = workspace / LOCK.parent / "configuration"
+    if config.is_symlink() or (config.exists() and (not config.is_dir() or any(config.iterdir()))):
+        raise ValueError("ticket-supplied SwiftPM configuration is not allowed in offline verification")
+    build = workspace / "build" / "symphony-package-check"
+    build.mkdir(parents=True, exist_ok=True)
+    env = git_env("file")
+    env.update({
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": f"url.{mirror.as_uri()}.insteadOf",
+        "GIT_CONFIG_VALUE_0": URL,
+        "GIT_CONFIG_KEY_1": "core.hooksPath",
+        "GIT_CONFIG_VALUE_1": os.devnull,
+    })
+    # Do not nest sandbox-exec inside the normal Codex workspace sandbox.
+    prefix = [] if already_sandboxed else [
+        "/usr/bin/sandbox-exec", "-p", '(version 1) (allow default) (deny network-outbound)',
+    ]
+    # Xcode's nested SwiftPM manifest sandbox cannot start inside these
+    # sandboxes. The checked, pinned manifest still runs under the outer one.
+    flags = ["OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox"] if xcode_macro_workaround else []
+    return subprocess.call([*prefix, "/usr/bin/xcodebuild", "-project", PROJECT, "-scheme", "GameJournal",
+        "-destination", "generic/platform=iOS Simulator", "-configuration", "Debug",
+        "-derivedDataPath", str(build / "DerivedData"),
+        "-clonedSourcePackagesDirPath", str(build / "SourcePackages"),
+        "-disableAutomaticPackageResolution", "-skipPackageUpdates", "-disablePackageRepositoryCache",
+        "-scmProvider", "system", "-IDEPackageSupportDisableManifestSandbox=1",
+        "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", *flags, "build-for-testing",
+    ], cwd=workspace, env=env)
+
+
+def main(args):
+    if len(args) == 3 and args[1] == "--prepare":
+        prepare(Path(args[2]), STORE)
+        return 0
+    options = {"--under-worker-sandbox", "--xcode-macro-sandbox-workaround"}
+    if set(args[1:]) <= options and len(args[1:]) == len(set(args[1:])):
+        return compile_ticket(
+            Path.cwd(), STORE,
+            already_sandboxed="--under-worker-sandbox" in args,
+            xcode_macro_workaround="--xcode-macro-sandbox-workaround" in args,
+        )
+    print(f"Usage: {args[0]} [--prepare trusted-checkout | [--under-worker-sandbox] "
+          "[--xcode-macro-sandbox-workaround]]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Symphony package setup: {exc}")

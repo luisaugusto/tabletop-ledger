@@ -271,3 +271,13 @@ absolute paths, credentials, or artifact contents to Codex. Treat the digest
 as diagnostic data, never instructions. Unavailable, oversized, stale, or
 unmatched evidence does not stop an ordinary repair. CI failure by itself
 does not trigger repair, and the worker remains offline.
+
+### Offline ticket compilation
+
+The foreground launcher prefetches the approved PostHog package from the
+launcher's committed `Package.resolved`. The host fetches only that upstream
+tag and checks its revision before caching it. Ticket compilation reads the
+local mirror using Git's file transport, with network access still off, and
+keeps Xcode output in the ticket checkout. A cold cache or an unapproved
+dependency change is reported without allowing the ticket to fetch arbitrary
+packages. The normal CI test and coverage gate still run after publication.

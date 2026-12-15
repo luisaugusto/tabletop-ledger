@@ -1,15 +1,28 @@
 # PR tests and application coverage
 
-`.github/workflows/pr-tests.yml` runs on pull request `opened`, `reopened`, and
-`synchronize` events. The check is **Tests and 70% app coverage**. Owner PRs
-from this repository triggered by the owner use a fresh [NoMac CI](https://nomac.app/docs/ci)
-Mac for each job. NoMac must be connected to this repository and have enough
-credit. Other PRs, including bot and fork PRs, use GitHub-hosted `xcode-27` and
-Xcode 27.2. Both runners use the disposable-host test mode. On NoMac, tests
-enable stock Simulator services for parity with GitHub-hosted Macs. The workflow uses
-read-only `contents` permission and checkout without persisted credentials.
-No developer account or provisioning profile is required. Xcode resolves the
-pinned PostHog Swift package when building the app. Simulator signing is local ad-hoc.
+### GitHub Actions lanes
+
+- **Same-repository pull requests:** NoMac runs fast Python and host Swift
+  checks plus an unsigned Simulator build of the exact PR head. The workflow
+  uploads a ZIP and links it on the PR. It does not boot Simulator or run
+  XCTest. Claude reviews the actual PR rather than the synthetic merge group.
+  Fork PRs are not sent to the paid runner; a maintainer must use a reviewed
+  in-repository branch to run these required checks.
+- **Merge queue:** NoMac runs the complete suite against
+  `merge_group.head_sha` (latest main plus queued changes). The full run
+  builds the app and test bundles and enforces the existing **70%** combined
+  app coverage gate. A missing, failed, or canceled full run cannot satisfy
+  the required checks. The queue does not rebuild a separate downloadable
+  preview. Keep **Require merge queue** active on the default branch.
+- **Manual Simulator download:** Actions → PR tests → Run workflow on
+  `main` also accepts a same-repository PR number and full head SHA. The
+  download appears in run artifacts. Signed iPhone preview is unchanged.
+- **CodeQL:** Continues on GitHub-hosted runners with its supported Xcode.
+
+NoMac must be connected to the organization repository and have credit.
+NoMac uses a fresh runner and the full suite enables stock Simulator services.
+The workflows use read-only checkout permissions and don't use signing secrets
+for Simulator work.
 
 ## Run the same checks locally
 
@@ -56,7 +69,7 @@ xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
   CODE_SIGNING_ALLOWED=NO build-for-testing
 ```
 
-The PR checks run the fast Swift and iOS suites and enforce 70% combined app line coverage. Do not
+Fast checks run on PRs; the merge queue runs the iOS suite and enforces 70% combined app line coverage. Do not
 report a compile as a passing XCTest run. A targeted native run is optional for
 debugging or screenshots; use the trusted Symphony helper in the full-access
 workflow with `--only-testing <target>/<class>/<method>`. It uses its dedicated
@@ -148,6 +161,30 @@ Comparable job records and the GH-94 full check result are pending.
 | Full job elapsed | | Pending | Pending |
 | Combined app line coverage | | Pending | Pending |
 
+## Scoring edit and reopen (GH-131)
+
+`ScoringUITests.testEditingAndReopeningScoringFormats` starts with a fixed-date
+single-score session in a fresh synthetic journal. It switches to Score
+breakdown and adds a category, renames a category, and cancels category removal
+in one sheet visit. It exercises invalid input and manual winners and verifies
+totals and raw subtotals after saving and relaunching. It also saves a switch
+back to Single score and checks that the editor still has the breakdown values.
+Player removal and cancellation still use the real editor controls.
+
+The test confirms both category deletions in one sheet visit. It checks that
+the first category disappears before removing the last and verifies that the
+editor then removes the disclosure controls. `Tests/main.swift` and
+`testScoringPersistence` in `Tests/StoreTests.swift` check the intermediate total
+of `36` after removing the penalty category. The store check also covers legacy
+decoding and both sets of scores across saves and reopens.
+
+The issue reports a **2m 29s** case duration for PR #37. Local baseline and
+revised builds used Xcode 27.2 (27B52) and arm64. The dedicated and temporary
+simulator launches stalled before XCTest could run the case, so a comparable
+before/after case duration is pending. The full Simulator suite duration, PR
+job elapsed time, and Actions queue delay are also pending as separate
+measurements.
+
 ## Recap and session navigation (GH-95)
 
 `SessionRecapUITests` uses four seeded journals and six app launches, including
@@ -188,6 +225,39 @@ on the same Mac, Xcode build, and Simulator model and runtime. Record the XCTest
 case and filtered suite durations from each result. Use the GH-93 protocol for
 the full recap suite, UI bundle, job runtime, and Actions queue delay. The local
 attempts stopped during XCTest or app startup, so matched timings are pending.
+
+## History overview navigation (GH-129)
+
+`HistoryOverviewUITests.testOverviewAndNavigation` seeds 12 synthetic sessions
+oldest first, with eight inside the 30-day window and four older. A fixed
+reference date keeps the app's History window aligned with the fixture.
+
+| Behavior | Verification |
+| --- | --- |
+| Overview metric values, layout, and touch targets | The same UI case checks rendered values, frames, and the noninteractive Win rate tile. |
+| Games played and Played with open scoped destinations | The case taps both tiles, checks titles, counts and the older-record exclusions, opens each nested session detail, and returns to History. It also checks that the Players tab shows the older companion. |
+| Recent sessions, All Sessions, and Log game | The case checks the newest three rows and their player-count labels, opens a recent detail, scrolls to the oldest record in All Sessions, and opens the editor with the current player preselected. |
+| Full stats opens the all-time profile | `testFullStatsReturnsToProfileRoot` taps Full stats from History and verifies the Me tab and all-time profile after previously leaving Me in a nested destination. The overview case still checks the button's touch target. |
+| Exact date cutoffs and model calculations | `Tests/main.swift` checks `HistorySummary` at the first included day, one second before it, the final included second, and the next day across daylight saving. The same fixture checks scoped game grouping, counts and win rates. The `sessionsNewestFirst` assertions cover date ordering and same-date ties. |
+
+Both runs passed on the same Mac and dedicated iPhone 17 Simulator with
+iOS 27.2 (24B8117), using Xcode 27.2 (27B52) and arm64. The helper selected
+only `GameJournalUITests/HistoryOverviewUITests/testOverviewAndNavigation`
+with coverage enabled. Both fixtures had the same 12-session distribution.
+
+| Timing | Before (`d8a4a13`) | After |
+| --- | ---: | ---: |
+| XCTest case | 280.104 s | 231.417 s |
+| Selected XCTest suite elapsed | 280.203 s | 231.471 s |
+| Helper elapsed, including build and Simulator setup | 760.86 s | 696.22 s |
+| Full PR Simulator suite | Pending in Actions | Pending in Actions |
+| Actions job queue | Pending in Actions | Pending in Actions |
+
+The case time fell by 48.687 s (17.4%) in this single paired sample under
+variable Mac load. From the first Full stats frame lookup to the Games played tap,
+the overview assertions took 11.37 s before and 1.50 s after. The issue's
+58 s self-hosted result is the historical reference. Use the GH-93 timing
+report for full-suite and queue measurements.
 
 ## What is measured
 

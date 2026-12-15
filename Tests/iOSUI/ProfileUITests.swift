@@ -56,10 +56,16 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(rename.waitForExistence(timeout: 5))
         let name = rename.textFields["Name"]
         XCTAssertEqual(name.value as? String, me.name)
-        name.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        // The alert focuses its text field. Tapping it again can open the edit menu over Save.
         let newName = "Robin Reed"
-        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: me.name.count) + "  \(newName)  ")
-        rename.buttons["Save"].tap()
+        let draft = "  \(newName)  "
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: me.name.count) + draft)
+        let draftEntered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", draft), object: name)
+        wait(for: [draftEntered], timeout: 5)
+
+        let save = rename.buttons["Save"]
+        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        save.tap()
         XCTAssertTrue(rename.waitForNonExistence(timeout: 5))
         XCTAssertEqual(editName.value as? String, newName)
         app.navigationBars["Settings"].buttons.firstMatch.tap()

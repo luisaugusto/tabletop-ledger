@@ -10,6 +10,23 @@ import UniformTypeIdentifiers
 /// explicit synthetic URLs; these tests never open the default journal URL.
 @MainActor
 final class ApplicationTests: XCTestCase {
+    func testCatalogRouteAndSimulatorProof() async {
+        #if LEDGER_ATTESTED_CATALOG
+        XCTAssertTrue(BGDBClient.live(consent: nil).usesBackend)
+        #else
+        XCTAssertFalse(BGDBClient.live(consent: nil).usesBackend)
+        #endif
+
+        var failures: [CatalogFailure] = []
+        let catalog = BGDBClient(route: .backend(token: CatalogAppCheck.token), report: { failures.append($0) }) { _ in
+            XCTFail("A Simulator cannot send an attested request")
+            throw URLError(.cancelled)
+        }
+        let results = await catalog.suggestions(for: "Synthetic title")
+        XCTAssertTrue(results.isEmpty)
+        XCTAssertEqual(failures, [.init(.unavailable)])
+    }
+
     private func scratch() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

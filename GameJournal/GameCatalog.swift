@@ -37,27 +37,48 @@ final class GameTitleSearch {
 final class BGDBClient {
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
 
+    enum Route {
+        case keyless
+        case backend(token: @MainActor (_ forcingRefresh: Bool) async throws -> String)
+    }
+
+    private let route: Route
+    private var refreshProof = false
     private let send: Transport
     private let now: () -> Date
     private let report: (CatalogFailure) -> Void
     private var retryAt = Date.distantPast
     private var cache: [String: (expires: Date, matches: [GameTitleSuggestion])] = [:]
 
-    init(now: @escaping () -> Date = Date.init, report: @escaping (CatalogFailure) -> Void,
-         send: @escaping Transport) {
+    var usesBackend: Bool {
+        if case .backend = route { return true }
+        return false
+    }
+
+    init(route: Route = .keyless, now: @escaping () -> Date = Date.init,
+         report: @escaping (CatalogFailure) -> Void, send: @escaping Transport) {
+        self.route = route
         self.now = now
         self.report = report
         self.send = send
     }
 
     static func live(consent: AnalyticsConsent?) -> BGDBClient {
+        // No checked-in build enables this. Selecting a route is independent of proof availability.
+        #if os(iOS) && LEDGER_ATTESTED_CATALOG
+        let route = Route.backend(token: CatalogAppCheck.token)
+        #else
+        let route = Route.keyless
+        #endif
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.urlCredentialStorage = nil
         config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-        return BGDBClient(report: { consent?.captureCatalogFailure($0) }) { request in
+        return BGDBClient(route: route, report: { consent?.captureCatalogFailure($0) }) { request in
             try await session.data(for: request)
         }
     }
@@ -74,23 +95,59 @@ final class BGDBClient {
         return query.count >= 2 ? query : nil
     }
 
+    private func request(for query: String) async -> URLRequest? {
+        switch route {
+        case .keyless:
+            var components = URLComponents(string: "https://api.theboardgamedb.com/v1/suggest")!
+            components.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "limit", value: "10")]
+            // A literal plus is otherwise interpreted as a space by form-style decoders.
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            guard let url = components.url else { return nil }
+            return URLRequest(url: url)
+        case let .backend(token):
+            guard query.utf16.count <= 100, query.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            do {
+                let forceRefresh = refreshProof
+                let proof = try await token(forceRefresh)
+                guard !proof.isEmpty, proof.utf8.allSatisfy({ (33...126).contains($0) }) else {
+                    throw URLError(.userAuthenticationRequired)
+                }
+                if forceRefresh { refreshProof = false }
+                let url = URL(string: "https://api.luis.app/api/board-games")!
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue(proof, forHTTPHeaderField: "X-Firebase-AppCheck")
+                request.httpBody = try JSONEncoder().encode(["operation": "search", "query": query])
+                return request
+            } catch {
+                reportUnlessCancelled(error, as: .unavailable)
+                return nil
+            }
+        }
+    }
+
+    private func reportUnlessCancelled(_ error: Error, as category: CatalogFailure.Category) {
+        if !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled {
+            report(.init(category))
+        }
+    }
+
     func suggestions(for text: String) async -> [GameTitleSuggestion] {
         guard let query = Self.query(from: text), !Task.isCancelled else { return [] }
         let start = now()
         cache = cache.filter { $0.value.expires > start }
         if let cached = cache[query] { return cached.matches }
-        guard start >= retryAt else { return [] }
-
-        var components = URLComponents(string: "https://api.theboardgamedb.com/v1/suggest")!
-        components.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "limit", value: "10")]
-        // A literal plus is otherwise interpreted as a space by form-style decoders.
-        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        guard let url = components.url else { return [] }
+        // Another editor can enter cooldown, or this query can be cancelled, while App Check runs.
+        guard start >= retryAt, let request = await request(for: query),
+              !Task.isCancelled, now() >= retryAt else { return [] }
         do {
-            let (data, response) = try await send(URLRequest(url: url))
+            let (data, response) = try await send(request)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             let status = http.statusCode
             let received = now()
+            // Never retry a rejected search. Ask for a new token on the next user query.
+            if usesBackend && status == 401 { refreshProof = true }
             if status == 429 {
                 let alreadyLimited = received < retryAt
                 let retry = http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces)
@@ -107,13 +164,15 @@ final class BGDBClient {
                 return []
             }
             guard status != 204 else { return [] }
-            guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
+            guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+                  !usesBackend || envelope.isBackendSearch else {
                 report(.init(.decoding, status: status))
                 return []
             }
             var seen = Set<GameTitleSuggestion.ID>()
             let matches = Array(envelope.data.compactMap(\.game).filter { seen.insert($0.id).inserted }.prefix(5))
-            if let expires = Self.expiration(http, received: received), expires > received {
+            // Leave authenticated caching to the server. Never retain POST queries or proofs here.
+            if !usesBackend, let expires = Self.expiration(http, received: received), expires > received {
                 if cache.count >= 32, let oldest = cache.min(by: { $0.value.expires < $1.value.expires }) {
                     cache.removeValue(forKey: oldest.key)
                 }
@@ -121,9 +180,7 @@ final class BGDBClient {
             }
             return matches
         } catch {
-            if !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled {
-                report(.init(.transport))
-            }
+            reportUnlessCancelled(error, as: .transport)
             return []
         }
     }
@@ -157,7 +214,15 @@ final class BGDBClient {
     }
 
     private struct Envelope: Decodable {
+        let provider: String?
         let data: [Item]
+
+        var isBackendSearch: Bool {
+            provider == "bgdb" && data.compactMap(\.game).allSatisfy { game in
+                guard let id = game.bgdb?.id else { return false }
+                return UUID(uuidString: id) != nil
+            }
+        }
     }
 
     private struct Item: Decodable {

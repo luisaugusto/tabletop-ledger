@@ -2,7 +2,7 @@ import Foundation
 
 struct CatalogFailure: Equatable {
     enum Category: String {
-        case transport, http, decoding
+        case transport, http, decoding, unavailable
         case rateLimited = "rate_limited"
     }
 

@@ -383,6 +383,11 @@ struct StoreTests {
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
         try check(!consent.captureSyncFailure(.creatorMissing, step: .listChanges), "Sync failures are dropped before consent")
         consent.captureCatalogFailure(.init(.transport))
+        let unverified = BGDBClient(route: .backend(token: { _ in throw URLError(.userAuthenticationRequired) }),
+                                    report: consent.captureCatalogFailure) { _ in
+            throw Failure(description: "No proof available")
+        }
+        _ = await unverified.suggestions(for: session.game)
         try check(sinks.isEmpty, "Successful and failed journal actions never initialize analytics while opted out")
 
         consent.setSharing(true)
@@ -404,6 +409,9 @@ struct StoreTests {
         }
         _ = await catalog.suggestions(for: session.game)
         try check(sink.catalogFailures == [.init(.transport)], "Only a consented catalog failure reaches the sink")
+        _ = await unverified.suggestions(for: session.game)
+        try check(sink.catalogFailures == [.init(.transport), .init(.unavailable)],
+                  "A consented proof failure carries only the unavailable category")
         try check(sink.writeFailures == [.saveSession, .renameProfile],
                   "Handled write failures contain only the allowlisted operation")
 
@@ -428,6 +436,7 @@ struct StoreTests {
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
         try check(!consent.captureSyncFailure(.creatorMismatch, step: .listChanges), "Withdrawal blocks sync errors")
         _ = await catalog.suggestions(for: session.game)
+        _ = await unverified.suggestions(for: session.game)
         try check(sink.catalogFailures.isEmpty, "Withdrawal discards and blocks catalog failures")
         try check(sink.stops == 1 && sink.events.isEmpty && sink.writeFailures.isEmpty && sink.syncFailures.isEmpty,
                   "Withdrawal discards buffered captures and stops both product and diagnostic capture")

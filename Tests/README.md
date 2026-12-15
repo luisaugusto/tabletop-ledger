@@ -346,6 +346,40 @@ the overview assertions took 11.37 s before and 1.50 s after. The issue's
 58 s self-hosted result is the historical reference. Use the GH-93 timing
 report for full-suite and queue measurements.
 
+## Recent game title coverage and timing (GH-133)
+
+`SessionEditorUITests.testRecentTitlesAndManualEntry` seeds two previously logged
+games and saves a third through the editor. It checks that suggestions appear on
+focus, that typing a mixed-case substring and selecting a title works from both
+Log game and Edit, and that selecting a title dismisses the keyboard. It types an
+unmatched title, checks that the suggestions disappear, dismisses the keyboard
+with Done, and saves the entered title with a Single score. Both suggestion
+selections are discarded. After the edit is discarded, the original detail
+must reappear. A relaunch with seeding disabled verifies the three History
+rows, the saved title and score, and the count on Me. The local recorder checks
+for one new-draft discard followed by one manual save. Neither the seeded
+sessions nor the discarded edit should emit an event.
+
+`Tests/main.swift` verifies `GameSession.recentTitles` against empty history,
+blank and unmatched queries, case-insensitive substring matching, trimming of
+surrounding whitespace, original display spelling, newest-first and equal-date
+ordering, duplicate titles, and the suggestion limit. The UI test checks how
+the editor treats an empty result while the title field has focus.
+
+After the first discard, the editor sheet can still cover Log game. The test
+waits for Log game to be hittable before opening each draft, then waits for
+the title field before checking for suggestions and tapping it.
+
+The unsigned repair run used an arm64 Mac, Xcode 27.2 (27B52), and a fresh
+iPhone 16 Pro Simulator on iOS 27.2 (24B8117) with coverage enabled. Two
+consecutive runs of only this case passed in 65.606 s and 63.990 s. The
+selected suite took 129.600 s for both iterations together.
+
+Earlier baseline attempts stopped at keyboard focus or app launch, and the
+earlier revised attempts stalled at runner launch. No matched baseline is
+available to measure a speedup. Full iOS suite time, job elapsed time and
+queue delay remain separate measurements for Actions under the GH-93 protocol.
+
 ## What is measured
 
 The shared scheme instruments the **GameJournal application target**. The iOS

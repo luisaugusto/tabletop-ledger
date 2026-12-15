@@ -38,11 +38,15 @@ enum UITestJournal {
         if journal == "temporary",
            let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)) {
             let url = URL.temporaryDirectory.appending(path: "ledger-ui-test-\(id.uuidString).json")
-            if let seed = environment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"],
-               !FileManager.default.fileExists(atPath: url.path) {
-                try? Data(seed.utf8).write(to: url, options: .atomic)
+            do {
+                if let seed = environment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"],
+                   !FileManager.default.fileExists(atPath: url.path) {
+                    try Data(seed.utf8).write(to: url, options: .atomic)
+                }
+                return JournalStore(url: url, analytics: try analytics(for: id, environment: environment))
+            } catch {
+                preconditionFailure("Could not prepare the temporary UI test journal")
             }
-            return JournalStore(url: url)
         }
 
         if let journal, let fixtureID = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] {

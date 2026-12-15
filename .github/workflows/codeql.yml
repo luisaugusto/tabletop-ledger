@@ -3,8 +3,9 @@ name: CodeQL (advanced)
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
+  # Scan the combined queued commit rather than every PR update.
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: '17 18 * * 1'
   workflow_dispatch:

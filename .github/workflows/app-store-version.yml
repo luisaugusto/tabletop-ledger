@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   check:
-    if: github.repository == 'luisaugusto/tabletop-ledger' && github.ref == 'refs/heads/main'
+    if: github.repository_id == '1457903488' && github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 10
     environment: app-store-version-check

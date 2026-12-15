@@ -55,6 +55,12 @@ codex login status 2>&1 | grep -qi 'logged in using chatgpt' || {
   echo "Run codex login and choose ChatGPT before starting."; exit 1;
 }
 unset OPENAI_API_KEY
+# Resolve the committed app package from the trusted launcher checkout, not from ticket input.
+if [[ "$mode" == --run || "$mode" == --run-full-access ]]; then
+  if ! "$root/tools/symphony/compile-ticket" --prepare "$root"; then
+    echo "Could not prepare the pinned offline Swift package; app compilation will require a cached pin." >&2
+  fi
+fi
 export TABLETOP_PROJECT_TOKEN
 TABLETOP_PROJECT_TOKEN="$(gh auth token --hostname github.com)"
 export TABLETOP_WORKFLOW="$root/WORKFLOW.md"
@@ -75,7 +81,7 @@ fi
 if [[ "$mode" == --run || "$mode" == --run-full-access || "$TABLETOP_EXPECTED_SANDBOX" == danger-full-access || "$quiet" == true ]]; then
   TABLETOP_WORKFLOW="$(mktemp "$store/.workflow.XXXXXX")"
   trap 'rm -f -- "$TABLETOP_WORKFLOW"' EXIT
-  python3 - "$root/WORKFLOW.md" "$TABLETOP_WORKFLOW" "$root/tools/symphony/local-simulator-test" "$TABLETOP_EXPECTED_SANDBOX" "$quiet" <<'PYWORKFLOW'
+  python3 - "$root/WORKFLOW.md" "$TABLETOP_WORKFLOW" "$root/tools/symphony/local-simulator-test" "$TABLETOP_EXPECTED_SANDBOX" "$quiet" "$root/tools/symphony/compile-ticket" <<'PYWORKFLOW'
 import shlex
 import sys
 from pathlib import Path
@@ -113,6 +119,23 @@ if sys.argv[4] == "danger-full-access":
         "Do not block PR publication on optional Simulator availability or missing local coverage. GitHub Actions owns the full suite and the 70% gate. "
         "Keep local result folders named .symphony-local-ios-* out of Git. These are native local tests, not GitHub Actions.\n"
     )
+compiler = shlex.quote(sys.argv[6])
+if sys.argv[4] == "workspace-write":
+    compiler += " --under-worker-sandbox"
+original_compiler = "compile the app and test bundles with an unsigned `xcodebuild build-for-testing` for `generic/platform=iOS Simulator` using checkout-local derived data"
+if source.count(original_compiler) != 1:
+    raise SystemExit("The expected ticket compilation instruction changed; refusing to launch.")
+source = source.replace(
+    original_compiler,
+    f"compile the app and test bundles from the ticket checkout with the trusted offline command {compiler}. "
+    "It uses the pre-fetched SwiftPM pin and checkout-local build data; do not run a separate dependency fetch",
+)
+source += (
+    "\nIf the trusted offline compile command reports a nested sandbox failure for an Xcode-supplied Swift macro "
+    "(for example SwiftUI Preview or State), retry the same command with --xcode-macro-sandbox-workaround. "
+    "This changes only the inner Swift frontend sandbox for that invocation; the outer network restriction remains. "
+    "Do not use it for a third-party compiler plugin.\n"
+)
 source += (
     "\nFor Symphony adapter/test-source tickets whose acceptance names tools/symphony/run --test, "
     "do not run that developer command or the offline helper in the worker. They need host setup "

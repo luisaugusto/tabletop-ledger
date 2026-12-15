@@ -87,7 +87,7 @@ def publish(repo, repository_id, event):
         return "Not the current completed PR tests run attempt."
 
     jobs = list_items(f"{run_path}/jobs", "jobs")
-    if not any(job.get("name") == "Unsigned iOS Simulator build" and job.get("conclusion") == "success"
+    if not any(job.get("name") == "Build and package the unsigned iOS Simulator app" and job.get("conclusion") == "success"
                and any(step.get("name") == "Publish simulator-only artifact" and step.get("conclusion") == "success"
                        for step in (job.get("steps") or [])) for job in jobs):
         return "No successful simulator artifact upload."

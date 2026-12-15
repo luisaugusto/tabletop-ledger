@@ -5,6 +5,16 @@ import Foundation
 @MainActor
 enum UITestJournal {
     #if targetEnvironment(simulator)
+    static let historyReferenceDate: Date? = {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil,
+              let value = environment["TABLETOP_LEDGER_TEST_HISTORY_DATE"] else { return nil }
+        guard let seconds = TimeInterval(value), seconds.isFinite else {
+            preconditionFailure("Invalid UI test History reference date")
+        }
+        return Date(timeIntervalSince1970: seconds)
+    }()
+
     static var playerContacts: PlayerContacts {
         let environment = ProcessInfo.processInfo.environment
         guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil ||

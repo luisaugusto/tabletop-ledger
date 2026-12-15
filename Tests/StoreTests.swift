@@ -130,6 +130,7 @@ struct StoreTests {
         try check(events == expectedWithBreakdown, "A new manual save captures Score breakdown when selected")
 
         try await testAnalyticsConsent(in: root)
+        try await testGameCatalog(in: root)
         try testScoringPersistence(at: root.appendingPathComponent("scoring.json"))
 
         analyticsEnabled = false
@@ -213,6 +214,9 @@ struct StoreTests {
         private(set) var writeFailures: [JournalWriteOperation] = []
         private(set) var stops = 0
         private(set) var syncFailures: [String] = []
+        private(set) var catalogFailures: [CatalogFailure] = []
+
+        func captureCatalogFailure(_ failure: CatalogFailure) { catalogFailures.append(failure) }
 
         func capture(_ event: ProductEvent) { events.append(event) }
         func captureWriteFailure(_ operation: JournalWriteOperation) { writeFailures.append(operation) }
@@ -224,6 +228,7 @@ struct StoreTests {
             events.removeAll()
             writeFailures.removeAll()
             syncFailures.removeAll()
+            catalogFailures.removeAll()
         }
     }
 
@@ -263,6 +268,7 @@ struct StoreTests {
         try expectFailure { try unwritable.save(session, players: []) }
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
         try check(!consent.captureSyncFailure(.creatorMissing, step: .listChanges), "Sync failures are dropped before consent")
+        consent.captureCatalogFailure(.init(.transport))
         try check(sinks.isEmpty, "Successful and failed journal actions never initialize analytics while opted out")
 
         consent.setSharing(true)
@@ -279,6 +285,11 @@ struct StoreTests {
                   "The sink gets one event per action and one creation per successful insert")
         try check(consent.captureSyncFailure(.creatorMissing, step: .listChanges), "Consent enables handled sync errors")
         try check(sink.syncFailures == ["CK-CREATOR-MISSING:list_changes"], "Sync error uses only allowlisted diagnostic and step")
+        let catalog = BGDBClient(report: consent.captureCatalogFailure) { _ in
+            throw URLError(.timedOut)
+        }
+        _ = await catalog.suggestions(for: session.game)
+        try check(sink.catalogFailures == [.init(.transport)], "Only a consented catalog failure reaches the sink")
         try check(sink.writeFailures == [.saveSession, .renameProfile],
                   "Handled write failures contain only the allowlisted operation")
 
@@ -302,6 +313,8 @@ struct StoreTests {
         analytics.capture(.playAgainUsed)
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
         try check(!consent.captureSyncFailure(.creatorMismatch, step: .listChanges), "Withdrawal blocks sync errors")
+        _ = await catalog.suggestions(for: session.game)
+        try check(sink.catalogFailures.isEmpty, "Withdrawal discards and blocks catalog failures")
         try check(sink.stops == 1 && sink.events.isEmpty && sink.writeFailures.isEmpty && sink.syncFailures.isEmpty,
                   "Withdrawal discards buffered captures and stops both product and diagnostic capture")
 

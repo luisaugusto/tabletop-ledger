@@ -91,6 +91,60 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertFalse(detail.staticTexts["Session photos"].exists)
     }
 
+    func testCatalogSelectionAndLinkedRecent() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_CATALOG"] = """
+        {"data":[
+            {"kind":"expansion","id":"extra","name":"Dune Extra"},
+            {"kind":"game","id":"edition-a","name":"Dune","yearPublished":2019},
+            {"kind":"game","id":"edition-b","name":"Dune","yearPublished":1979},
+            {"kind":"game","id":"edition-c","name":"Dune","yearPublished":1984}
+        ]}
+        """
+        app.launch()
+        defer { app.terminate() }
+
+        let title = app.textFields["Game name"]
+        let choice = app.buttons["Dune (1979)"]
+        func startEntry() {
+            let log = app.buttons["Log game"]
+            XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            log.tap()
+            XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            title.tap()
+        }
+        func chooseEdition() {
+            XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            choice.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+            XCTAssertEqual(title.value as? String, "Dune")
+            XCTAssertFalse(choice.exists)
+        }
+
+        startEntry()
+        title.typeText("Dun")
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Dune (2019)"].exists)
+        XCTAssertTrue(app.buttons["Dune (1984)"].exists)
+        XCTAssertFalse(app.buttons["Dune Extra"].exists)
+        XCTAssertTrue(app.links["The Board Game Database"].exists)
+        attachScreenshot(of: app, named: "CatalogSuggestions")
+        chooseEdition()
+        app.tapSaveSession()
+        XCTAssertTrue(app.navigationBars["Dune"].waitForExistence(timeout: 8))
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_CATALOG")
+        app.launch()
+        startEntry()
+        XCTAssertTrue(app.staticTexts["Recent games"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Dune (2019)"].exists)
+        chooseEdition()
+    }
+
     func testRecentTitlesAndManualEntry() throws {
         continueAfterFailure = false
         let manualTitle = "Atlas of Glass"

@@ -81,6 +81,7 @@ private final class PreviewAnalyticsSink: AnalyticsSink {
     func capture(_ event: ProductEvent) {}
     func captureWriteFailure(_ operation: JournalWriteOperation) {}
     func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {}
+    func captureCatalogFailure(_ failure: CatalogFailure) {}
     func stopAndDiscard() {}
 }
 

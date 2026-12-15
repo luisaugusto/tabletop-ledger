@@ -8,6 +8,14 @@ import UIKit
 @MainActor
 enum UITestJournal {
     #if targetEnvironment(simulator)
+    // Scratch journals never use the public catalog, even while UI tests type.
+    static var gameCatalog: BGDBClient? {
+        guard let fixture = ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_CATALOG"] else { return nil }
+        return BGDBClient(report: { _ in preconditionFailure("Invalid catalog fixture") }) { request in
+            (Data(fixture.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+
     static var usesSyntheticPhotoSources: Bool {
         let environment = ProcessInfo.processInfo.environment
         return environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil &&
@@ -144,6 +152,7 @@ enum UITestJournal {
         func capture(_ event: ProductEvent) {}
         func captureWriteFailure(_ operation: JournalWriteOperation) {}
         func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {}
+        func captureCatalogFailure(_ failure: CatalogFailure) {}
         func stopAndDiscard() {}
     }
 

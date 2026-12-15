@@ -1,19 +1,19 @@
 # Tabletop Ledger
 
-A local-first SwiftUI iPhone app inspired by the original illustrated mockup. No third-party dependencies or app account required. Minimum target: iOS 17.
+Tabletop Ledger is one local-first SwiftUI app for iPhone and iPad, starting with iOS and iPadOS 17. You can log games without an app account. Optional private iCloud Sync keeps your journal available on both devices.
 
 ## Open and run
 
 1. Open `GameJournal.xcodeproj` in Xcode.
-2. Select the **GameJournal** scheme and an installed iPhone simulator, then Run.
-3. For a physical iPhone, choose your Apple development team in Signing & Capabilities and use a unique bundle identifier if needed. Use your own Apple development team for device builds.
+2. Select the **GameJournal** scheme and an installed iPhone or iPad simulator, then Run.
+3. For live iCloud checks, use the same build and Apple Account on both devices. Follow the [two-device checklist](docs/icloud-sync.md#two-device-checks).
 
 To install a reviewed PR on an iPhone with TestFlight, see [iPhone PR previews](docs/iphone-previews.md).
 
 ## Implemented
 
 - Illustrated forest-and-sun header, warm cream/forest palette, SF Symbols, terracotta action button.
-- Session history and personal statistics.
+- Session history and personal statistics. On iPad, History and All Sessions show the selected session alongside the list. Narrow windows use one column. The editor and Me arrange related sections side by side when space permits.
 - Manual game title, date, reusable internal players, optional scores, multiple winner selection (including no recorded winner), optional single session rating, notes.
 - Read-only session detail screens with an Edit action. Unsaved changes are discarded only after confirmation.
 - Optional photo-library selection and camera capture. Images are resized to a maximum 1600 pixels and JPEG-encoded, stripping source metadata. Camera permission is requested only when you tap Take photo.
@@ -31,6 +31,12 @@ Every selected winner receives one win. Win-rate denominators include only sessi
 - Foundation tests passed: ties/multiple winners, losses, no-result exclusion, zero denominator, Codable round-trip, photo-byte round-trip, atomic disk write/read.
 - Run core tests: `swiftc GameJournal/Models.swift Tests/main.swift -o /tmp/gamejournal-tests && /tmp/gamejournal-tests`.
 - Simulator launch verified on iPhone 18 Pro / iOS 27.2: installed, launched, and visually checked the rendered home screen. The earlier CoreSimulator version mismatch is no longer blocking launch. Session detail/edit navigation, saving, cancellation, and launch animation have been checked in the simulator. Broader device testing remains pending.
+
+## Preparing the iPad listing
+
+Keep the existing Tabletop Ledger App Store record, app identifier, and universal app icon. Before enabling iPad distribution, prepare a 13-inch iPad screenshot set for the supported listing languages alongside the iPhone screenshots. A full-screen 13-inch iPad Pro Simulator produces 2064 × 2752 portrait and 2752 × 2064 landscape captures. Show the journal with a selected session, the editor, and Me using synthetic records. Review the final images in the iPad slots in App Store Connect. Windowed and accessibility test captures are for review only.
+
+Run the [iPad Simulator checks](Tests/README.md#ipad-simulator) and complete the [same-account iPhone and iPad checks](docs/icloud-sync.md#two-device-checks) before release.
 
 ## TestFlight
 

@@ -7,12 +7,11 @@ struct AllSessionsView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @Environment(\.locale) private var locale
-    private let sessionRoute: ((UUID) -> SessionRoute)?
+    @Environment(SessionSelection.self) private var selection: SessionSelection?
     @State private var filters: SessionFilters
     @State private var showingFilters = false
 
-    init(initialFilter: SessionFilter? = nil, sessionRoute: ((UUID) -> SessionRoute)? = nil) {
-        self.sessionRoute = sessionRoute
+    init(initialFilter: SessionFilter? = nil) {
         if case .gameTitle(let title)? = initialFilter {
             _filters = State(initialValue: SessionFilters(gameTitle: JournalData.gameTitleLabel(title)))
         } else {
@@ -48,20 +47,9 @@ struct AllSessionsView: View {
                     emptyResults
                 }
                 ForEach(sessions) { session in
-                    Group {
-                        let card = SessionCard(session: session)
-                        if let sessionRoute {
-                            NavigationLink(value: sessionRoute(session.id)) { card }
-                        } else {
-                            NavigationLink {
-                                SessionDetail(sessionID: session.id)
-                            } label: {
-                                card
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("all-sessions-session-\(session.id.uuidString)")
+                    SessionLink(id: session.id) { SessionCard(session: session) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("all-sessions-session-\(session.id.uuidString)")
                 }
             }
             .padding(.horizontal, 20)
@@ -69,6 +57,9 @@ struct AllSessionsView: View {
             .padding(.bottom, 20)
         }
         .background(Theme.cream)
+        .onChange(of: sessions.map(\.id), initial: true) { _, ids in
+            selection?.reconcile(with: ids)
+        }
         .navigationTitle("All Sessions")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)

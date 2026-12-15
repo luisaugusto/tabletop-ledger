@@ -5,6 +5,7 @@ struct ProfileView: View {
     @Environment(\.dynamicTypeSize) private var textSize
     let sync: JournalSync
     var navigationID: UUID? = nil
+    var showAllSessions: (() -> Void)? = nil
     let onShowPlayers: () -> Void
     @State private var today = Date()
 
@@ -15,26 +16,36 @@ struct ProfileView: View {
         let stats = MeProfileStats(journal: journal, playerID: me.id, calendar: calendar, today: today)
 
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        StatsCard(player: me, sessions: journal.sessions, linksToGames: true, onShowPlayers: onShowPlayers)
-                        Text("Win rate uses sessions with a recorded winner. Shared wins count.")
-                            .font(.caption)
-                            .foregroundStyle(profileSecondary)
-                            .padding(.horizontal, 4)
+            GeometryReader { area in
+                let wide = area.size.width >= 760 && !textSize.isAccessibilitySize
+                let columns = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 24))
+                                   : AnyLayout(VStackLayout(spacing: 16))
+                ScrollView {
+                    VStack(spacing: 16) {
+                        columns {
+                            VStack(alignment: .leading, spacing: 8) {
+                                StatsCard(player: me, sessions: journal.sessions, linksToGames: true, onShowPlayers: onShowPlayers)
+                                Text("Win rate uses sessions with a recorded winner. Shared wins count.")
+                                    .font(.caption)
+                                    .foregroundStyle(profileSecondary)
+                                    .padding(.horizontal, 4)
+                            }
+                            .frame(maxWidth: .infinity)
+                            WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
+                        }
+                        highlights(stats)
+                        ProfileSessionsLink(count: journal.sessions.count, showAllSessions: showAllSessions)
                     }
-                    WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
-                    highlights(stats)
-                    ProfileSessionsLink(count: journal.sessions.count)
+                    .frame(maxWidth: wide ? 1040 : 680)
+                    .padding(.horizontal, 20)
+                    .padding(.top, wide ? 24 : 8)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 20)
             }
             .background(Theme.cream)
             .navigationTitle(me.name)
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .large : .inline)
             .navigationDestination(for: SessionRoute.self) { $0.destination }
             .toolbarBackground(Theme.cream, for: .navigationBar)
             .toolbar {
@@ -169,42 +180,51 @@ struct AnalyticsDisclosure: View {
 
 struct ProfileSessionsLink: View {
     let count: Int
+    var showAllSessions: (() -> Void)? = nil
 
     var body: some View {
-        let countLabel = Text("\(count) logged").font(.subheadline).foregroundStyle(profileSecondary)
-        let shape = RoundedRectangle(cornerRadius: 16)
-        NavigationLink(value: SessionRoute.allSessions) {
-            HStack(spacing: 12) {
-                Image(systemName: "list.bullet").accessibilityHidden(true)
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        Text("See all sessions")
-                        Spacer(minLength: 8)
-                        countLabel
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("See all sessions")
-                        countLabel
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .accessibilityHidden(true)
+        Group {
+            if let showAllSessions {
+                Button(action: showAllSessions) { label }
+            } else {
+                NavigationLink(value: SessionRoute.allSessions) { label }
             }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.forest)
-            .multilineTextAlignment(.leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(Theme.sage.opacity(0.72), in: shape)
-            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("See all sessions")
         .accessibilityValue(Text(verbatim: SessionHistoryCount.accessibilityLabel(for: count)))
         .accessibilityIdentifier("profile-all-sessions")
+    }
+
+    private var label: some View {
+        let countLabel = Text("\(count) logged").font(.subheadline).foregroundStyle(profileSecondary)
+        let shape = RoundedRectangle(cornerRadius: 16)
+        return HStack(spacing: 12) {
+            Image(systemName: "list.bullet").accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text("See all sessions")
+                    Spacer(minLength: 8)
+                    countLabel
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("See all sessions")
+                    countLabel
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .accessibilityHidden(true)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(Theme.forest)
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .background(Theme.sage.opacity(0.72), in: shape)
+        .contentShape(shape)
     }
 }
 

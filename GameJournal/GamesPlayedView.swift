@@ -143,7 +143,7 @@ struct GameHistoryView: View {
         let playerCount = count == 1 ? "1 player" : "\(count) players"
         let outcome = outcome(for: session)
 
-        return NavigationLink(value: SessionRoute.session(session.id, keepsNavigationAfterEdit: true)) {
+        return SessionLink(id: session.id, keepsNavigationAfterEdit: true) {
             HStack(spacing: 11) {
                 layout {
                     VStack(alignment: .leading, spacing: 4) {

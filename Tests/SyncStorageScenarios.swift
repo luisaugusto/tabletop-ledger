@@ -129,6 +129,18 @@ import Foundation
         try check(other.name(friend.id) == friend.name, "App-owned players keep their IDs")
         await secondSync.refresh()
         try check(cloud.successfulWrites == 4, "Reading a journal on a second device does not create duplicate records")
+
+        // Round-trip an edit without a competing change. Each device must keep its own Me ID.
+        var edited = other.data.sessions[0]
+        edited.notes = "Rematch on the river map"
+        edited.entries[0].score = "97"
+        try other.save(edited, players: [])
+        await secondSync.refresh()
+        await retry.refresh()
+        edited.entries[0].playerID = me.id
+        let returned = JournalStore(url: url)
+        try check(returned.data.sessions == [edited] && returned.me.id == me.id,
+                  "The original device reopens one updated session with its local Me, original players and photo")
     }
 
     static func conflictsAndDeletions(in root: URL) async throws {

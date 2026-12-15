@@ -133,6 +133,38 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(CloudKitJournal.translate(CKError(.quotaExceeded)), .unavailable)
     }
 
+    func testCloudPhotoWithSlashHeavyBase64RoundTripsAtByteLimit() throws {
+        let root = try scratch()
+        let sessionID = UUID()
+        let photos = [
+            SessionPhoto(data: Data(repeating: .max, count: SessionPhoto.maxBytes)),
+            .legacy(Data(repeating: .max, count: SessionPhoto.maxLegacyBytes), sessionID: sessionID)
+        ]
+        for photo in photos {
+            let key = JournalRecordKey.photo(sessionID: sessionID, photoID: photo.id)
+            let record = CKRecord(recordType: "LedgerRecord", recordID: CKRecord.ID(recordName: key.name))
+            let change = JournalChange(key: key, version: .next(after: nil), value: .photo(photo))
+            let file = root.appendingPathComponent(photo.id.uuidString)
+            try CloudKitJournal.encode(change, in: record, staging: file)
+            let size = try XCTUnwrap(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            XCTAssertLessThanOrEqual(size, ((photo.data.count + 2) / 3) * 4 + 1_024)
+            XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), change)
+
+            func readPreviousEncoding(_ data: Data) throws -> JournalChange {
+                let attachment = SessionPhoto(id: photo.id, position: photo.position, data: data)
+                let url = root.appendingPathComponent(UUID().uuidString)
+                try JSONEncoder().encode(JournalRecordValue.photo(attachment)).write(to: url)
+                record["contents"] = CKAsset(fileURL: url)
+                return try CloudKitJournal.change(from: record, key: key)
+            }
+            XCTAssertEqual(try readPreviousEncoding(photo.data), change)
+            // Unescaped Base64 can fit in the file budget even when the image exceeds its byte limit.
+            XCTAssertThrowsError(try readPreviousEncoding(Data(repeating: 0, count: photo.data.count + 1))) {
+                XCTAssertEqual($0 as? JournalCloudError, .invalidRecord)
+            }
+        }
+    }
+
     func testPhotoPreparationStripsMetadataAndDownsamples() throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -465,9 +497,11 @@ final class ApplicationTests: XCTestCase {
         try store.save(GameSession(game: "Synthetic win", entries: [Entry(playerID: store.me.id, isWinner: true),
                        Entry(playerID: alex.id)]), players: [])
         XCTAssertNotEqual(before, try render(NavigationStack { PlayerDetail(player: alex) }.environment(store)))
-        let profile = try render(ProfileView(onShowPlayers: {}).environment(store))
+        let sync = JournalSync(store: store, cloud: SyntheticJournalCloud())
+        let profileView = ProfileView(sync: sync, onShowPlayers: {}).environment(store)
+        let profile = try render(profileView)
         try store.renameMe("Synthetic renamed player")
-        XCTAssertNotEqual(profile, try render(ProfileView(onShowPlayers: {}).environment(store)))
+        XCTAssertNotEqual(profile, try render(profileView))
     }
 
     func testArtworkRatingsPhotosAndLaunch() throws {

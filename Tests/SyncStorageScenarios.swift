@@ -375,11 +375,16 @@ import Foundation
         try sync.turnOff()
         session.notes = "Synthetic local-only edit"
         try store.save(session, players: [])
+        let localPlayerID = store.me.id
+        let localName = "Synthetic local display name"
+        try store.renameMe(localName)
         await sync.refresh()
         let reopened = JournalStore(url: url)
         let secondSync = JournalSync(store: reopened, cloud: cloud)
         await secondSync.refresh(checkAccount: true)
         try check(!reopened.syncEnabled && reopened.syncAccount == accountA && reopened.data.sessions == [session], "Turn-off preserves the device copy, opt-out and binding on disk")
+        try check(reopened.me.name == localName && reopened.me.id == localPlayerID,
+                  "Renaming while sync is off persists the display name and preserves the profile identity")
         try check(cloud.records[accountA] == priorRemote, "Turn-off leaves the other devices' copy available")
 
         try await secondSync.turnOn(expectedAccount: nil)

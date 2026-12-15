@@ -67,11 +67,7 @@ enum UITestJournal {
         if journal == "temporary",
            let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)) {
             let url = URL.temporaryDirectory.appending(path: "ledger-ui-test-\(id.uuidString).json")
-            if let seed = environment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"],
-               !FileManager.default.fileExists(atPath: url.path) {
-                try? Data(seed.utf8).write(to: url, options: .atomic)
-            }
-            return JournalStore(url: url)
+            return openScratchJournal(at: url, id: id, environment: environment)
         }
 
         if let journal, let fixtureID = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] {
@@ -105,11 +101,7 @@ enum UITestJournal {
         let url = URL.temporaryDirectory.appending(path: "test-journal-\(id.uuidString).json")
         #if targetEnvironment(simulator)
         if let journalID {
-            do {
-                return JournalStore(url: url, analytics: try analytics(for: journalID, environment: environment))
-            } catch {
-                preconditionFailure("Could not prepare analytics for the UI test journal")
-            }
+            return openScratchJournal(at: url, id: journalID, environment: environment)
         }
         if journal != "empty", journal != "temporary" {
             return openFixture(Data(journal.utf8), at: url, verifyOnly: false)
@@ -119,6 +111,18 @@ enum UITestJournal {
     }
 
     #if targetEnvironment(simulator)
+    private static func openScratchJournal(at url: URL, id: UUID, environment: [String: String]) -> JournalStore {
+        do {
+            if let seed = environment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"],
+               !FileManager.default.fileExists(atPath: url.path) {
+                try Data(seed.utf8).write(to: url, options: .atomic)
+            }
+            return JournalStore(url: url, analytics: try analytics(for: id, environment: environment))
+        } catch {
+            preconditionFailure("Could not prepare the UI test journal or its analytics")
+        }
+    }
+
     private static func openFixture(_ bytes: Data, at url: URL, verifyOnly: Bool,
                                     analytics: () throws -> ProductAnalytics = { .disabled }) -> JournalStore {
         do {

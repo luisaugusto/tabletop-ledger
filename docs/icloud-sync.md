@@ -1,6 +1,6 @@
 # Private iCloud Sync
 
-Tabletop Ledger saves to the device first. Sync starts off and requires confirmation in **Me → iCloud Sync**. It uses the private CloudKit database for the Apple Account already signed in to iCloud. The app syncs sessions, attached photos, and player records created in Tabletop Ledger. Player records contain an app-generated ID, name, and whether the player is Me. If you choose a name from Contacts in the session editor, only the saved player name is synced, not an address-book record, contact identifier, or contact details.
+Tabletop Ledger saves to the device first. Sync starts off and requires confirmation in **Me → Settings → Sync → iCloud Sync**. It uses the private CloudKit database for the Apple Account already signed in to iCloud. The app syncs sessions, attached photos, and player records created in Tabletop Ledger. Player records contain an app-generated ID, name, and whether the player is Me. If you choose a name from Contacts in the session editor, only the saved player name is synced, not an address-book record, contact identifier, or contact details.
 
 ## Storage and reconciliation
 
@@ -23,7 +23,7 @@ Tabletop Ledger saves to the device first. Sync starts off and requires confirma
 
 ## Two-device checks
 
-1. On iPhone A, start with an existing synthetic local journal. Include a session with scores, notes, winner markers, an invented photo, and a saved player. Upgrade and open **Me → iCloud Sync**. Cancel the first confirmation and verify the local journal is still available and sync is off.
+1. On iPhone A, start with an existing synthetic local journal. Include a session with scores, notes, winner markers, an invented photo, and a saved player. Upgrade and open **Me → Settings → Sync → iCloud Sync**. Cancel the first confirmation and verify the local journal is still available and sync is off.
 2. Confirm opt-in on A. With sync off on B, open its journal, then opt in on B. Bring both apps to the foreground and wait for **Up to date**. Verify B receives exactly one copy of each session, the migrated photo, scores, notes, and player names. Verify Me stats on B include the transferred session. Relaunch both apps and verify the record counts again.
 3. Make different edits to the same session on both phones while offline, with each phone adding photos. Confirm each phone can still log another session. Reconnect both and reopen the app. Check that both devices converge on the same metadata edit, receive both new sessions, and show all photos once in the same order. Remove a photo, delete a saved player, and delete a session. Verify the other device receives each change and that the deleted player's remaining scores are still visible.
 4. Turn sync off on B and create another synthetic session there. Confirm its local journal still opens, A retains its copy, and A does not receive the new session. Re-enable B on the same Apple Account and verify the new session arrives on A.

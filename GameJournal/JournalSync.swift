@@ -78,8 +78,8 @@ enum JournalCloudError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .signedOut: "Sign in to iCloud in Settings and try again."
-        case .accountChanged: "The Apple Account changed. Check iCloud in Settings and try again."
+        case .signedOut: "Sign in to iCloud in the iPhone Settings app and try again."
+        case .accountChanged: "The Apple Account changed. Check iCloud in the iPhone Settings app and try again."
         case .offline: "Check your connection and try again."
         case .unavailable, .conflict, .invalidRecord, .diagnostic: "iCloud Sync is temporarily unavailable. Try again later."
         }
@@ -115,7 +115,7 @@ enum JournalSyncStatus: Equatable {
         case .syncing: "You can keep logging games while your journal syncs."
         case .upToDate: "Your journal is in sync across your devices."
         case .offline: "Keep logging on this iPhone. Sync resumes when you’re back online."
-        case .signedOut: "Keep logging on this iPhone. To turn on sync, sign in to iCloud in Settings."
+        case .signedOut: "Keep logging on this iPhone. To turn on sync, sign in to iCloud in the iPhone Settings app."
         case .accountChanged: "Sync is paused. Your journal stays on this iPhone. Return to the previous Apple Account to resume sync."
         case .photoLimit: "Photos added on different devices exceed the \(SessionPhoto.limit)-photo limit for a session. Each device keeps its photos. Remove an attachment from that session to resume sync."
         case .unavailable: "Keep logging on this iPhone. Sync will try again while the app is open."

@@ -234,6 +234,24 @@ version ran the full suite. All 45 tests passed in 854.379 s from start to
 finish in the Xcode result bundle, including 42.751 s for this case.
 Combined app coverage was 92.79%. These local runs had no Actions queue time.
 
+### Share-sheet cancellation (GH-132)
+
+`testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal` seeds a saved
+session and a synthetic board photo. It opens the real recap preview, verifies
+that the photo starts excluded, opts in, and presents and cancels the native
+iOS share sheet. The test checks that the photo stays selected after
+cancellation, resets when the preview is reopened, and that the original
+session details and notes are visible after closing it. Relaunching verifies
+the entire saved journal byte for byte before checking that History loads the
+seeded session and the declined analytics prompt stays dismissed.
+
+`ApplicationTests.testRecapExportsThePreviewAsPNG` compares rendered output
+with and without the photo and verifies the PNG export. The cancellation test
+checks the rendered preview's accessibility label in both photo states.
+`ApplicationTests.testRecapShareRecordsOnlySuccessfulCompletionsWithConsent`
+checks that the native activity controller's cancellation callback emits no
+completion event, using an in-memory recorder.
+
 ## Play Again and manual save navigation (GH-136)
 
 `SessionRecapUITests.testPlayAgainAndManualSaveOpenNewDetailsAndReturnToHistory`

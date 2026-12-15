@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   check:
-    if: github.repository == 'luisaugusto/tabletop-ledger' && github.ref == 'refs/heads/main'
+    if: github.repository_id == '1457903488' && github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 10
     environment: app-store-version-check
@@ -48,7 +48,7 @@ jobs:
           persist-credentials: false
       - name: Mint a repository-scoped PR token
         id: app
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ vars.VERSION_PR_APP_ID }}
           private-key: ${{ secrets.VERSION_PR_APP_PRIVATE_KEY }}

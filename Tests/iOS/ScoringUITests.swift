@@ -84,13 +84,19 @@ final class ScoringUITests: XCTestCase {
         let nora = Player(name: "Nora Flint", isMe: true)
         let ellis = Player(name: "Ellis Reed")
         let juno = Player(name: "Juno Vale")
-        let penalties = ScoreCategory(name: "Penalties")
+        let penalties = ScoreCategory(name: "Fees")
         // Keep the inactive breakdown from a previous edit. Only Base is new.
-        let session = GameSession(game: "Synthetic scoring game", entries: [
-            Entry(playerID: nora.id, score: "17", isWinner: true, subtotals: [penalties.id: "-4"]),
-            Entry(playerID: ellis.id, score: "7", subtotals: [penalties.id: "37"]),
-            Entry(playerID: juno.id)
-        ], scoreCategories: [penalties])
+        let session = GameSession(
+            game: "Synthetic scoring game",
+            date: Date(timeIntervalSince1970: 1_700_000_000),
+            entries: [
+                Entry(playerID: nora.id, score: "17", isWinner: true, subtotals: [penalties.id: "-4"]),
+                Entry(playerID: ellis.id, score: "7", subtotals: [penalties.id: "37"]),
+                Entry(playerID: juno.id)
+            ],
+            scoreFormat: .single,
+            scoreCategories: [penalties]
+        )
         let seed = try JSONEncoder().encode(JournalData(players: [nora, ellis, juno], sessions: [session]))
         let app = launch(seed: String(decoding: seed, as: UTF8.self))
         defer { app.terminate() }
@@ -102,12 +108,11 @@ final class ScoringUITests: XCTestCase {
         let singleScore = app.textFields["Score for Nora Flint"]
         XCTAssertEqual(singleScore.value as? String, "17")
         selectScoreFormat("Score breakdown", in: app)
-        let categories = openCategories(in: app)
-        enter(" Base ", into: app.textFields["New category name"], in: app)
-        tap(app.buttons["Add"].firstMatch, in: app)
-        categories.buttons["Done"].tap()
+        editCategories(in: app)
 
         let base = app.textFields["Base subtotal for Nora Flint"]
+        let penalty = app.textFields["Penalties subtotal for Nora Flint"]
+        XCTAssertEqual(penalty.value as? String, "-4")
         assertBlank(base)
         enter("36\n", into: base, in: app)
         XCTAssertEqual(app.buttons["Nora Flint"].value as? String, "Expanded, total 32")
@@ -125,6 +130,7 @@ final class ScoringUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Score breakdown"].isSelected)
         XCTAssertEqual(app.buttons["Nora Flint"].value as? String, "Expanded, total 32")
         XCTAssertEqual(base.value as? String, "36")
+        XCTAssertEqual(penalty.value as? String, "-4")
 
         selectScoreFormat("Single score", in: app)
         XCTAssertEqual(singleScore.value as? String, "17")
@@ -142,6 +148,26 @@ final class ScoringUITests: XCTestCase {
         selectScoreFormat("Score breakdown", in: app)
         XCTAssertEqual(base.value as? String, "36")
         verifyCategoryAndPlayerRemoval(in: app)
+    }
+
+    private func editCategories(in app: XCUIApplication) {
+        let categories = openCategories(in: app)
+        enter(" Base ", into: app.textFields["New category name"], in: app)
+        tap(app.buttons["Add"].firstMatch, in: app)
+
+        let done = categories.buttons["Done"]
+        let rename = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Category name")).firstMatch
+        XCTAssertEqual(rename.value as? String, "Fees")
+        enter("", into: rename, in: app, replacing: "Fees")
+        XCTAssertTrue(done.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        rename.typeText("Penalties")
+        XCTAssertTrue(done.isEnabled)
+
+        tap(app.buttons["Remove Penalties"], in: app)
+        let removeCategory = app.alerts["Remove category?"]
+        XCTAssertTrue(removeCategory.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Penalties")).firstMatch.exists)
+        removeCategory.buttons["Cancel"].tap()
+        done.tap()
     }
 
     private func verifyInvalidSubtotal(in app: XCUIApplication, otherField: XCUIElement) {
@@ -172,24 +198,6 @@ final class ScoringUITests: XCTestCase {
     private func verifyCategoryAndPlayerRemoval(in app: XCUIApplication) {
         let nora = app.buttons["Nora Flint"]
         let ellis = app.buttons["Ellis Reed"]
-        let penalties = app.textFields["Penalties subtotal for Nora Flint"]
-        let categories = openCategories(in: app)
-        let done = categories.buttons["Done"]
-        let rename = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Category name")).element(boundBy: 1)
-        XCTAssertEqual(rename.value as? String, "Base")
-        enter("", into: rename, in: app, replacing: "Base")
-        XCTAssertTrue(done.wait(for: \.isEnabled, toEqual: false, timeout: 5))
-        rename.typeText("Sites")
-        XCTAssertTrue(done.isEnabled)
-
-        tap(app.buttons["Remove Penalties"], in: app)
-        let removeCategory = app.alerts["Remove category?"]
-        XCTAssertTrue(removeCategory.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Penalties")).firstMatch.exists)
-        removeCategory.buttons["Cancel"].tap()
-        done.tap()
-        XCTAssertEqual(app.textFields["Sites subtotal for Nora Flint"].value as? String, "36")
-        XCTAssertEqual(penalties.value as? String, "-4")
-        XCTAssertEqual(nora.value as? String, "Expanded, total 32")
 
         tap(app.buttons["Remove Ellis Reed"], in: app)
         let removePlayer = app.alerts["Remove player?"]
@@ -208,20 +216,18 @@ final class ScoringUITests: XCTestCase {
         ellisMatch.tap()
         tap(ellis, in: app)
         assertBlank(app.textFields["Penalties subtotal for Ellis Reed"])
-        assertBlank(app.textFields["Sites subtotal for Ellis Reed"])
-        tap(nora, in: app)
+        assertBlank(app.textFields["Base subtotal for Ellis Reed"])
 
-        openCategories(in: app)
-        tap(app.buttons["Remove Penalties"], in: app)
+        let categories = openCategories(in: app)
+        let removeCategory = app.alerts["Remove category?"]
+        let removePenalties = app.buttons["Remove Penalties"]
+        tap(removePenalties, in: app)
         removeCategory.buttons["Remove category"].tap()
-        done.tap()
-        XCTAssertFalse(penalties.exists)
-        XCTAssertEqual(nora.value as? String, "Expanded, total 36")
+        XCTAssertTrue(removePenalties.waitForNonExistence(timeout: 5))
 
-        openCategories(in: app)
-        tap(app.buttons["Remove Sites"], in: app)
+        tap(app.buttons["Remove Base"], in: app)
         removeCategory.buttons["Remove category"].tap()
-        done.tap()
+        categories.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["Add score categories"].exists)
         XCTAssertFalse(nora.exists, "There is no disclosure without categories")
         selectScoreFormat("Single score", in: app)

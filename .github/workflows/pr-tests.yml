@@ -2,34 +2,80 @@ name: PR tests
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open same-repository PR number for an on-demand unsigned Simulator download
+        required: true
+        type: string
+      head_sha:
+        description: Full 40-character SHA of that PR's head
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-tests-${{ github.event.pull_request.number }}
+  group: pr-tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.run_id }}
   cancel-in-progress: true
 
 jobs:
-  simulator-build:
-    name: Unsigned iOS Simulator build
-    # Spend NoMac credit only on owner-authored, owner-triggered in-repo PRs.
-    # Bot and fork workloads stay on the standard GitHub-hosted runner.
-    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && 'nomac' || 'xcode-27' }}
-    timeout-minutes: 20
-    env:
-      PR_NUMBER: ${{ github.event.pull_request.number }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  fast-checks:
+    name: Fast Swift and CI regression checks
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: nomac
+    timeout-minutes: 15
     steps:
-      - name: Use Xcode 27.2 on GitHub-hosted runners
-        if: runner.environment == 'github-hosted'
-        run: echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Build the exact PR head for iOS Simulator
+      - name: CI regression tests
+        run: python3 -B -m unittest discover -s Tests -p 'test_*.py' -v
+      - name: Fast Swift regression suites
+        run: bash scripts/ci/foundation-tests.sh
+
+  preview-verify:
+    name: Verify on-demand Simulator preview source
+    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1457903488' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - run: python3 -B scripts/ci/iphone_preview.py verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_PR_NUMBER: ${{ inputs.pr_number }}
+          PREVIEW_HEAD_SHA: ${{ inputs.head_sha }}
+          PREVIEW_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+  simulator-build:
+    name: Build and package the unsigned iOS Simulator app
+    needs: preview-verify
+    if: >-
+      always() && !cancelled() &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id) ||
+       (github.event_name == 'workflow_dispatch' && needs.preview-verify.result == 'success'))
+    runs-on: nomac
+    timeout-minutes: 20
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+      - name: Build the selected commit for iOS Simulator
         run: |
           xcodebuild -version
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
@@ -43,33 +89,35 @@ jobs:
           ditto -c -k --keepParent \
             build/ci/PreviewSimulatorDerivedData/Build/Products/Release-iphonesimulator/GameJournal.app \
             build/ci/simulator-preview/GameJournal-simulator.zip
-          printf 'PR #%s\nHead SHA %s\nUnsigned iOS Simulator build. Cannot be installed on an iPhone.\n' \
-            "$PR_NUMBER" "$HEAD_SHA" > build/ci/simulator-preview/build-info.txt
+          if [[ -n "$PR_NUMBER" ]]; then printf 'PR #%s\n' "$PR_NUMBER"; fi > build/ci/simulator-preview/build-info.txt
+          printf 'Head SHA %s\nUnsigned iOS Simulator build. Cannot be installed on an iPhone.\n' \
+            "$HEAD_SHA" >> build/ci/simulator-preview/build-info.txt
           cat build/ci/simulator-preview/build-info.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Publish simulator-only artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: simulator-pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          name: ${{ format('simulator-pr-{0}-{1}', env.PR_NUMBER, env.HEAD_SHA) }}
           path: build/ci/simulator-preview/
           if-no-files-found: error
           retention-days: 14
 
-  tests:
-    name: Tests and 70% app coverage
-    # Spend NoMac credit only on owner-authored, owner-triggered in-repo PRs.
-    # Bot and fork workloads stay on the standard GitHub-hosted runner.
-    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && 'nomac' || 'xcode-27' }}
-    timeout-minutes: 30
+  full-tests:
+    name: Full iOS suite and 70% application coverage (merge queue)
+    if: github.event_name == 'merge_group'
+    runs-on: nomac
+    timeout-minutes: 40
     steps:
       - name: Start timing runner steps
         run: printf 'IOS_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
-      - name: Use Xcode 27.2 on GitHub-hosted runners
-        if: runner.environment == 'github-hosted'
-        run: echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: tests-checkout
         with:
+          ref: ${{ github.event.merge_group.head_sha }}
           persist-credentials: false
+      - name: Verify the exact queued commit
+        env:
+          EXPECTED_SHA: ${{ github.event.merge_group.head_sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - name: Allocate iOS test report directory
         id: ios-reports
         run: |
@@ -160,3 +208,63 @@ jobs:
             printf '## iOS CI timing\n\nTiming summary unavailable. See the job steps and any preserved reports.\n' \
               >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  required-tests:
+    # Preserve the existing required check across both events. Never skip this
+    # gate on a merge group, even if its dependency failed or was canceled.
+    name: Tests and 70% app coverage
+    needs: [fast-checks, full-tests]
+    if: always() && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify main is protected by the merge queue before deferring tests
+        if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.repository_id == '1457903488'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          queue_rule="$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq 'any(.[]; .type == "merge_queue")')"
+          if [[ "$queue_rule" != true ]]; then
+            echo '::error::Require a merge queue on main; fast PR checks cannot substitute for the full iOS gate.'
+            exit 1
+          fi
+      - name: Require the correct test lane to pass
+        env:
+          FAST: ${{ needs.fast-checks.result }}
+          FULL: ${{ needs.full-tests.result }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              test "$FAST" = success
+              echo 'Fast Swift and Python checks passed. Full iOS tests and the 70% gate run before merge, in the queue.' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            merge_group)
+              test "$FULL" = success
+              echo 'Full iOS suite and the 70% combined coverage gate passed on the queued commit.' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit 1 ;;
+          esac
+
+  required-simulator-build:
+    name: Unsigned iOS Simulator build
+    needs: [simulator-build, full-tests]
+    if: always() && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the build from the correct lane
+        env:
+          BUILD: ${{ needs.simulator-build.result }}
+          FULL: ${{ needs.full-tests.result }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              test "$BUILD" = success
+              echo 'Unsigned Simulator download built from the exact PR head.' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            merge_group)
+              test "$FULL" = success
+              echo 'The full queued test suite built the Simulator app on the merge-group commit. The downloadable preview is built on the PR.' >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit 1 ;;
+          esac

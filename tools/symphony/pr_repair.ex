@@ -5,7 +5,8 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
   @repo "luisaugusto/tabletop-ledger"
   @remote "https://github.com/" <> @repo <> ".git"
   @owner {"luisaugusto", 1530227, "User"}
-  @reviewers [@owner, {"chatgpt-codex-connector", 199175422, "Bot"}, {"claude", 209825114, "Bot"}]
+  @codex_reviewer {"chatgpt-codex-connector", 199175422, "Bot"}
+  @reviewers [@owner, @codex_reviewer, {"claude", 209825114, "Bot"}]
   @reply_marker "<!-- tabletop-symphony-pr-repair:v1 -->"
   @output "SYMPHONY_PR_REPAIR.json"
   @scheme "GameJournal.xcodeproj/xcshareddata/xcschemes/GameJournal.xcscheme"
@@ -266,12 +267,35 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     # Top-level comments (including Claude summary comments) have no commit association.
     # Their identity/body is deduped, and the repair prompt must evaluate against the current code.
     if verified and (owner or not scoped or get_in(node, ["commit", "oid"]) == head) and
-         String.trim(body) != "" and not String.starts_with?(body, @reply_marker) do
+         String.trim(body) != "" and not String.starts_with?(body, @reply_marker) and
+         not (not scoped and {login, uid, type} == @codex_reviewer and codex_no_findings?(body, head)) do
       key = :crypto.hash(:sha256, id <> "\0" <> body) |> Base.encode16(case: :lower)
       %{key: key, thread: thread, path: path, author: login, body: String.slice(body, 0, 3500), owner: owner}
     end
   end
   defp finding(_, _, _, _, _), do: nil
+
+  # Codex updates one top-level status comment. Only suppress the recognized
+  # machine summary when it explicitly reports a clean review of this head.
+  defp codex_no_findings?(body, head) do
+    with [_, json] <- Regex.run(~r/\A<!-- codex-pull-request-review-summary -->\r?\n<!-- codex-review-state:v1 ([^\r\n]+) -->/, body),
+         {:ok, %{"code_review" => code, "security_review" => security}} <- Jason.decode(json) do
+      clean_codex_review?(code, head) and
+        (codex_review_not_run?(security) or clean_codex_review?(security, head))
+    else
+      _ -> false
+    end
+  end
+
+  defp codex_review_not_run?(nil), do: true
+  defp codex_review_not_run?(%{"status" => nil, "commit_sha" => nil,
+    "has_any_findings" => nil, "has_unresolved_findings" => nil}), do: true
+  defp codex_review_not_run?(_), do: false
+
+  defp clean_codex_review?(review, head) do
+    match?(%{"status" => "completed", "commit_sha" => ^head,
+      "has_any_findings" => false, "has_unresolved_findings" => false}, review)
+  end
 
   def run(%Issue{} = issue, agent, on_board, handoff, progress) do
     requested = issue.native_ref["pr_repair"]
@@ -555,14 +579,15 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
     Do not require a booted Simulator or local coverage; GitHub Actions runs XCTest and enforces coverage.
     """
 
-  defp report(tmp, plan) do
+  @doc false
+  def report(tmp, plan) do
     f = Path.join(tmp, @output)
     with {:ok, %{type: :regular, size: bytes, links: 1}} when bytes in 1..4096 <- File.lstat(f),
          {:ok, raw} <- File.read(f),
          {:ok, %{"status" => status, "addressed" => ids, "ignored" => ignored, "summary" => summary}} <-
            Jason.decode(raw),
          true <- status in ["verified", "candidate", "input", "blocked"] and is_list(ids) and is_list(ignored) and is_binary(summary),
-         true <- Enum.all?(ids ++ ignored, fn id -> Enum.any?(plan.feedback, &(&1.key == id)) end),
+         :ok <- validate_feedback_ids(ids ++ ignored, plan.feedback),
          true <- Enum.all?(ignored, &(&1 not in ids)),
          :ok <- File.rm(f) do
       case status do
@@ -575,8 +600,14 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
         _ -> {:error, :tests}
       end
     else
+      {:error, :unknown_feedback_id} = error -> error
       _ -> {:error, :missing_report}
     end
+  end
+
+  defp validate_feedback_ids(ids, feedback) do
+    keys = MapSet.new(feedback, & &1.key)
+    if Enum.all?(ids, &MapSet.member?(keys, &1)), do: :ok, else: {:error, :unknown_feedback_id}
   end
 
   defp apply_report(tmp, %{conflict: false} = plan, %{ids: []} = report, _on_board, _progress) do
@@ -989,6 +1020,7 @@ defmodule SymphonyElixir.GitHubProjects.PRRepair do
       :repair_worker_start_failed -> "sandboxed Codex session did not start"
       :repair_turn_failed -> "Codex repair turn failed"
       :missing_report -> "verified handoff missing"
+      :unknown_feedback_id -> "verified handoff contains an unknown feedback ID"
       :publication_failed -> "could not inspect the repair checkout"
       :unmerged_index -> "unresolved entries remain in the Git index"
       :index_check_failed -> "could not inspect the Git index"

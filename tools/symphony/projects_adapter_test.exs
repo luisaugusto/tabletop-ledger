@@ -489,6 +489,46 @@ defmodule SymphonyElixir.GitHubProjects.PRRepairTest do
     assert %{owner: true} = hd(feedback)
   end
 
+  test "Codex clean summary does not dispatch repair but actionable feedback is retained" do
+    clean = %{"status" => "completed", "commit_sha" => @head,
+      "has_any_findings" => false, "has_unresolved_findings" => false}
+    unrun = Map.new(clean, fn {key, _} -> {key, nil} end)
+    summary = fn code, security ->
+      "<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 " <>
+        Jason.encode!(%{"code_review" => code, "security_review" => security}) <> " -->"
+    end
+    clean_summary = summary.(clean, unrun)
+    data = fn nodes -> %{"comments" => %{"nodes" => nodes}} end
+    assert PRRepair.feedback(data.([node("clean", @codex, clean_summary)]), @head, []) == []
+
+    actionable = %{clean | "has_any_findings" => true, "has_unresolved_findings" => true}
+    for {actor, body} <- [
+      {@owner, clean_summary},
+      {@codex, "Please fix the label"},
+      {@codex, summary.(actionable, unrun)},
+      {@codex, summary.(clean, actionable)},
+      {@codex, summary.(%{clean | "commit_sha" => @previous}, unrun)}
+    ] do
+      assert [%{body: ^body}] = PRRepair.feedback(data.([node("keep", actor, body)]), @head, [])
+    end
+  end
+
+  test "repair handoff distinguishes an unknown feedback ID from a missing file" do
+    root = Path.join(System.tmp_dir!(), "repair-report-#{System.unique_integer([:positive])}")
+    File.mkdir!(root)
+    on_exit(fn -> File.rm_rf!(root) end)
+    plan = %{feedback: [%{key: "correct-key"}]}
+    file = Path.join(root, "SYMPHONY_PR_REPAIR.json")
+    assert {:error, :missing_report} == PRRepair.report(root, plan)
+    report = %{"status" => "verified", "addressed" => [], "ignored" => ["typo"], "summary" => "Test"}
+    File.write!(file, Jason.encode!(report))
+    assert {:error, :unknown_feedback_id} == PRRepair.report(root, plan)
+    assert File.exists?(file)
+    File.write!(file, Jason.encode!(%{report | "ignored" => ["correct-key"]}))
+    assert {:ok, %{ids: [], ignored: ["correct-key"]}} = PRRepair.report(root, plan)
+    refute File.exists?(file)
+  end
+
   test "automated edits allow the one shared scheme but not automation, scripts, symlinks, or dot files" do
     root = Path.join(System.tmp_dir!(), "repair-paths-#{System.unique_integer([:positive])}")
     File.mkdir_p!(Path.join(root, "GameJournal"))

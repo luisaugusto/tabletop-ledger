@@ -128,19 +128,23 @@ final class SessionRecapUITests: XCTestCase {
         let app = try launch(journalWith: session, analytics: "consent")
         let decline = app.buttons["Not now"]
         XCTAssertTrue(decline.waitForExistence(timeout: 10))
-        for _ in 0..<6 where !decline.isHittable { app.swipeUp() }
+        for _ in 0..<6 {
+            if decline.isHittable { break }
+            app.swipeUp()
+        }
         XCTAssertTrue(decline.isHittable)
         decline.tap()
         XCTAssertTrue(decline.waitForNonExistence(timeout: 8))
         openSavedSession(session, in: app)
-        openPreview(in: app)
+        tapSessionAction("Share recap", in: app)
         let image = app.images["recap-preview-image"]
         let includePhoto = app.switches["include-session-photo"]
         let share = app.buttons["share-recap-image"]
         let summary = "Mosslight Routes. Arden Pike. 72. Co-winner. Wren Bramble-Northwind Hollowell. 72. Co-winner. Sorrel Lane. 65. Mika Flint. No score."
+        XCTAssertTrue(image.wait(for: \.label, toEqual: "\(summary) Session photo excluded", timeout: 12),
+                      "Expected the rendered recap with its complete photo-off summary")
+        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 12))
         XCTAssertEqual(includePhoto.value as? String, "0")
-        XCTAssertEqual(image.label, "\(summary) Session photo excluded")
-        attachPreview(app, named: "forest-photo-off")
 
         // SwiftUI may expose the native switch inside the accessibility row.
         let photoSwitch = includePhoto.switches.firstMatch
@@ -153,7 +157,6 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [photoEnabled], timeout: 8), .completed,
                        "The recap should include the photo only after explicit opt-in.")
         XCTAssertTrue(image.label.hasSuffix(". Session photo included"))
-        attachPreview(app, named: "forest-photo-on")
 
         share.tap()
         let shareSheet = app.otherElements["ShareSheet.RemoteContainerView"].firstMatch
@@ -173,8 +176,7 @@ final class SessionRecapUITests: XCTestCase {
         assertSessionDetail(session.game, in: app)
         XCTAssertTrue(app.staticTexts[session.notes].exists)
 
-        // Relaunch using the same fixture and require the saved bytes to match.
-        app.terminate()
+        // Launch replaces the running app and verifies the existing scratch file.
         app.launchEnvironment["TABLETOP_LEDGER_VERIFY_JOURNAL"] = "1"
         app.launch()
         XCTAssertTrue(historyRow(for: session, in: app).wait(for: \.isHittable, toEqual: true, timeout: 15),
@@ -299,13 +301,6 @@ final class SessionRecapUITests: XCTestCase {
         let action = app.buttons[title]
         XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected \(title) in session actions")
         action.tap()
-    }
-
-    private func attachPreview(_ app: XCUIApplication, named name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     private func boardPhoto() -> Data {

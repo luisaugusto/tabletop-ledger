@@ -15,7 +15,7 @@ from testflight import AppStore, GITHUB, MARKETING_VERSION, output, request
 from testflight_inputs import APP, PROJECT, SCHEME
 
 
-REPOSITORY = "luisaugusto/tabletop-ledger"
+REPOSITORY = "tabletop-ledger/tabletop-ledger"
 PROJECT_FILE = f"{PROJECT}/project.pbxproj"
 APPROVED_STATES = {
     "PENDING_DEVELOPER_RELEASE", "PENDING_APPLE_RELEASE",

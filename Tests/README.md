@@ -204,6 +204,28 @@ protocol above to measure the recap suite, UI bundle, and completed job elapsed
 for the baseline and candidate, together with combined application line
 coverage. A filtered local XCTest run has its own suite and command elapsed.
 
+## Player and Profile edit-return coverage (GH-135)
+
+`testEditingFromPlayerHistoryAndProfileReturnsToHistoryRoot` uses one launch with
+the shared synthetic journal fixture. The session starts with scores and no
+winner. The test opens the session through the companion’s history in Players,
+marks Me as winner, and saves. It opens the same session through See all sessions
+on Me, clears the winner, and saves again. After each save it checks the updated
+session detail on the selected History tab, then taps Back and verifies the
+History root and its one-session count.
+
+`testEditingFromRecentAndAllSessionsReturnsToHistoryRoot` still covers both
+History entry points and verifies score entry. `Tests/StoreTests.swift` verifies
+that the edited score and winner fields persist on the original record after
+reopening the journal.
+
+For a local comparison, run the trusted helper with
+`--only-testing GameJournalUITests/SessionRecapUITests/testEditingFromPlayerHistoryAndProfileReturnsToHistoryRoot`
+on the same Mac, Xcode build, and Simulator model and runtime. Record the XCTest
+case and filtered suite durations from each result. Use the GH-93 protocol for
+the full recap suite, UI bundle, job runtime, and Actions queue delay. The local
+attempts stopped during XCTest or app startup, so matched timings are pending.
+
 ## History overview navigation (GH-129)
 
 `HistoryOverviewUITests.testOverviewAndNavigation` seeds 12 synthetic sessions

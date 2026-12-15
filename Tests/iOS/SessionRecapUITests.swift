@@ -43,23 +43,16 @@ final class SessionRecapUITests: XCTestCase {
         let playersTab = app.tabBars.buttons["Players"]
         XCTAssertTrue(playersTab.wait(for: \.isHittable, toEqual: true, timeout: 15))
         playersTab.tap()
-        let player = app.staticTexts[players[1].name]
-        XCTAssertTrue(player.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        player.tap()
-        let saved = app.buttons["player-session-\(session.id.uuidString)"]
-        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        saved.tap()
+        app.staticTexts[players[1].name].tap()
+        app.buttons["player-session-\(session.id.uuidString)"].tap()
 
         editWinnerAndAssertReturnToHistory(session, isWinner: true, in: app)
 
-        let meTab = app.tabBars.buttons["Me"]
-        XCTAssertTrue(meTab.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        meTab.tap()
+        app.tabBars.buttons["Me"].tap()
         XCTAssertTrue(app.navigationBars[players[0].name].waitForExistence(timeout: 8))
 
         let allSessions = app.descendants(matching: .any).matching(identifier: "profile-all-sessions").firstMatch
-        for _ in 0..<6 where !allSessions.isHittable { app.swipeUp() }
-        XCTAssertTrue(allSessions.isHittable)
+        XCTAssertTrue(app.revealBySwipingUp(allSessions, maxSwipes: 6), "Expected the Profile session list link")
         allSessions.tap()
         openSessionFromAllSessions(session, in: app)
         editWinnerAndAssertReturnToHistory(session, isWinner: false, in: app)
@@ -282,9 +275,7 @@ final class SessionRecapUITests: XCTestCase {
 
     private func editWinnerAndAssertReturnToHistory(_ session: GameSession, isWinner: Bool, in app: XCUIApplication) {
         openEditor(in: app)
-        let winner = app.buttons["Winner for \(players[0].name)"]
-        XCTAssertTrue(winner.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        winner.tap()
+        app.buttons["Winner for \(players[0].name)"].tap()
         app.tapSaveSession()
 
         XCTAssertTrue(app.tabBars.buttons["History"].wait(for: \.isSelected, toEqual: true, timeout: 8))
@@ -295,10 +286,10 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func assertSessionDetail(_ game: String, in app: XCUIApplication) {
-        let detail = app.navigationBars[game]
-        XCTAssertTrue(detail.waitForExistence(timeout: 8))
-        XCTAssertTrue(detail.buttons["session-actions"].firstMatch.waitForExistence(timeout: 8))
-        XCTAssertTrue(detail.staticTexts[game].waitForExistence(timeout: 8))
+        let detail = app.navigationBars.matching(identifier: game)
+            .containing(.button, identifier: "session-actions").firstMatch
+        XCTAssertTrue(detail.staticTexts[game].waitForExistence(timeout: 8),
+                      "Expected the \(game) detail with session actions")
     }
 
     private func assertBackReturnsToHistory(sessionCount: Int, in app: XCUIApplication) {
@@ -367,6 +358,17 @@ final class SessionRecapUITests: XCTestCase {
 }
 
 @MainActor
+private extension XCUIElement {
+    func revealBySwipingUp(_ element: XCUIElement, maxSwipes: Int) -> Bool {
+        for _ in 0..<maxSwipes {
+            if element.isHittable { return true }
+            swipeUp()
+        }
+        return element.isHittable
+    }
+}
+
+@MainActor
 extension XCUIApplication {
     func openSessionActionsMenu(file: StaticString = #filePath, line: UInt = #line) {
         let bar = navigationBars.containing(.button, identifier: "session-actions").firstMatch
@@ -398,10 +400,8 @@ extension XCUIApplication {
         let editor = scrollViews["session-editor-scroll"]
         XCTAssertTrue(editor.wait(for: \.isHittable, toEqual: true, timeout: 8))
         let save = editor.buttons["Save session"]
-        for _ in 0..<4 where !save.isHittable {
-            editor.swipeUp()
-        }
-        XCTAssertTrue(save.isHittable, "Expected Save session to be reachable by scrolling the editor")
+        XCTAssertTrue(editor.revealBySwipingUp(save, maxSwipes: 4),
+                      "Expected Save session to be reachable by scrolling the editor")
         save.tap()
     }
 

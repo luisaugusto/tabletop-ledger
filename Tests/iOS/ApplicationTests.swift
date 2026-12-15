@@ -368,9 +368,12 @@ final class ApplicationTests: XCTestCase {
 
     #if DEBUG && targetEnvironment(simulator)
     func testPostHogSDKEventMappingKeepsTheProductionEventNames() {
-        let saved = ProductEvent.sessionCreated(source: .playAgain, scoreMode: .breakdown).sdkCapture
+        let saved = ProductEvent.sessionCreated(source: .playAgain, scoreMode: .breakdown,
+                                                gameName: .playAgain, catalogLinked: true).sdkCapture
         XCTAssertEqual(saved.name, "session_created")
-        XCTAssertEqual(Set(saved.properties.keys), ["source", "score_mode"])
+        XCTAssertEqual(Set(saved.properties.keys), ["source", "score_mode", "game_name_source", "catalog_linked"])
+        XCTAssertEqual(saved.properties["game_name_source"] as? String, "play_again")
+        XCTAssertEqual(saved.properties["catalog_linked"] as? Bool, true)
         XCTAssertEqual(saved.properties["source"] as? String, "play_again")
         XCTAssertEqual(saved.properties["score_mode"] as? String, "breakdown")
         let replay = ProductEvent.playAgainUsed.sdkCapture

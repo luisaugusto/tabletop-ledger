@@ -222,6 +222,45 @@ checks the rendered preview's accessibility label in both photo states.
 checks that the native activity controller's cancellation callback emits no
 completion event, using an in-memory recorder.
 
+## Play Again and manual save navigation (GH-136)
+
+`SessionRecapUITests.testPlayAgainAndManualSaveOpenNewDetailsAndReturnToHistory`
+seeds one original session and its players. It discards a replay and checks the
+original score, then uses Play Again, keeps editing after Cancel, and saves a new
+session. The test checks the replay detail's score display, opens its recap to
+check that the photo switch is hidden, and uses Back to reach History with two
+sessions. It also discards a manual draft, then opens a new draft from History,
+backgrounds and resumes it, enters a distinct title, and saves. It checks the
+manual detail and uses Back to reach History with three sessions. The relaunch
+verifies the event order and the source of each discard and save.
+
+| Behavior | Verification |
+| --- | --- |
+| Discarding edits returns to the original detail and preserves the saved title and score. Only the new draft contributes a discard event. | `SessionEditorUITests.testRecentTitlesAndManualEntry` changes the title and discards the edit. It checks the original detail before its existing relaunch and then verifies the original title and score and the event sequence for manual creation and new-draft discard. |
+| A replay prefills the game and roster, generates fresh identities, and resets scores, winners, rating, notes, and photo. | `Tests/main.swift` exercises the replay defaults directly. The navigation test checks the new detail's blank scores to distinguish it from the original with the same title. |
+| Creating a draft leaves the original record intact, and saving a replay creates a separate durable record. | `Tests/StoreTests.swift` compares the journal bytes around a discarded replay and reopens the journal to compare the original and saved records. It also checks that manual and replay saves capture their creation sources. |
+
+### Timing
+
+The issue reports a 97 s case on PR #37. The local Symphony helper runs used
+the same arm64 Mac and Xcode 27.2 (27B52), with iPhone 17 simulators on iOS 27.2
+(24B8117). Each run selected only the target test and seeded the same original
+session and players. The device-matched runs used the dedicated test iPhone.
+
+| Version | Simulator | XCTest case | Filtered suite wall time | First History tap to app termination |
+| --- | --- | ---: | ---: | ---: |
+| Before | Temporary iPhone 17 | 179.677 s | 179.808 s | 114.81 s |
+| After | Dedicated iPhone 17 | 154.720 s | 154.766 s | 109.86 s |
+| Before | Dedicated iPhone 17 | 146.179 s | 146.222 s | 115.83 s |
+| After | Dedicated iPhone 17 | 103.597 s | 103.605 s | 79.48 s |
+
+Both revised runs on the dedicated iPhone spent less time between the first
+History row tap and the termination before the analytics verification relaunch.
+Whole-case timings include the initial launch and verification relaunch and give
+mixed results for an end-to-end speedup. Full Simulator suite duration, full job
+elapsed time, and queue delay are pending in GitHub Actions. An earlier baseline
+attempt timed out loading Simulator accessibility before the case started.
+
 ## Player and Profile edit-return coverage (GH-135)
 
 `testEditingFromPlayerHistoryAndProfileReturnsToHistoryRoot` uses one launch with

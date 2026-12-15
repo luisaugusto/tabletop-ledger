@@ -194,8 +194,13 @@ struct HistoryView: View {
                                 }
                         }
                         TimelineView(.everyMinute) { context in
+                            #if DEBUG && targetEnvironment(simulator)
+                            let now = UITestJournal.historyReferenceDate ?? context.date
+                            #else
+                            let now = context.date
+                            #endif
                             let summary = HistorySummary(playerID: store.me.id, sessions: store.data.sessions,
-                                                         now: context.date, calendar: calendar)
+                                                         now: now, calendar: calendar)
                             HistorySummaryCard(summary: summary, openMe: openMe)
                         }
                         recentSessions

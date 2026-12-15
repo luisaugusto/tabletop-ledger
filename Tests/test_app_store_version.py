@@ -175,7 +175,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.writes(), [])
 
     def test_repeat_with_automation_pr_open_writes_nothing(self):
-        self.gets["pulls"] = [{"head": {"label": f"luisaugusto:{BRANCH}", "sha": BRANCH_HEAD}, "number": 61}]
+        self.gets["pulls"] = [{"head": {"label": f"{version.REPOSITORY.split('/')[0]}:{BRANCH}", "sha": BRANCH_HEAD}, "number": 61}]
         self.assertEqual(self.check(), "")
         version.propose(self.write_repo, CURRENT)
         self.assertEqual(self.writes(), [])

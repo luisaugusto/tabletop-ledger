@@ -20,6 +20,7 @@ final class SessionEditorUITests: XCTestCase {
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"] = String(decoding: seed, as: UTF8.self)
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "record"
         app.launch()
         defer { app.terminate() }
 
@@ -28,13 +29,19 @@ final class SessionEditorUITests: XCTestCase {
         let score = app.textFields["Score for Me"]
         let recentGames = app.staticTexts["Recent games"]
         let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(logGame.waitForExistence(timeout: 10))
 
-        logGame.tap()
-        XCTAssertFalse(recentGames.exists)
-        title.tap()
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-        XCTAssertTrue(recentGames.waitForExistence(timeout: 5))
+        func focusNewGameTitle() {
+            // History can be visible while the previous sheet is still dismissing.
+            XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            logGame.tap()
+            XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertFalse(recentGames.exists)
+            title.tap()
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            XCTAssertTrue(recentGames.waitForExistence(timeout: 5))
+        }
+
+        focusNewGameTitle()
         title.typeText("gLaSs")
         XCTAssertTrue(app.buttons[riverglass].exists)
         XCTAssertTrue(app.buttons[glasswind].exists)
@@ -44,11 +51,7 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertFalse(recentGames.exists)
         discardChanges(in: app)
 
-        logGame.tap()
-        XCTAssertFalse(recentGames.exists)
-        title.tap()
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-        XCTAssertTrue(recentGames.waitForExistence(timeout: 5))
+        focusNewGameTitle()
         title.typeText(manualTitle)
         XCTAssertFalse(recentGames.exists, "An unmatched title should hide suggestions")
         let done = keyboard.buttons["Done"]
@@ -70,7 +73,8 @@ final class SessionEditorUITests: XCTestCase {
         let edit = app.buttons["Edit"]
         XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
         edit.tap()
-        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Edit session"].waitForExistence(timeout: 8))
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertEqual(title.value as? String, manualTitle)
         XCTAssertEqual(score.value as? String, "18")
         title.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
@@ -81,10 +85,18 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Selecting a title should dismiss the keyboard")
         XCTAssertFalse(recentGames.exists)
         discardChanges(in: app)
+
+        XCTAssertTrue(detail.staticTexts[manualTitle].waitForExistence(timeout: 8),
+                      "Expected the original session detail after discarding the edit")
+        XCTAssertTrue(detail.buttons["session-actions"].firstMatch.exists)
         app.returnToHistoryFromSession()
 
         app.terminate()
         app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_JOURNAL_JSON")
+        // The seeded sessions and the discarded edit emit no events.
+        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] = [
+            "session_editor_discarded/manual", "session_created/manual"
+        ].joined(separator: ",")
         app.launch()
         XCTAssertTrue(app.buttons["See all 3 sessions"].waitForExistence(timeout: 10))
         for name in [manualTitle, riverglass, glasswind] {

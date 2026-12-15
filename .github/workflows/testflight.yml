@@ -5,6 +5,21 @@ on:
     - cron: '23 17 * * *'
   workflow_dispatch:
   workflow_call:
+    # The caller must name each secret. The upload job's protected environment
+    # supplies the production values and takes precedence over caller values.
+    secrets:
+      ASC_KEY_ID:
+        required: true
+      ASC_ISSUER_ID:
+        required: true
+      ASC_PRIVATE_KEY:
+        required: true
+      APPLE_DISTRIBUTION_P12_BASE64:
+        required: true
+      APPLE_DISTRIBUTION_P12_PASSWORD:
+        required: true
+      APPLE_PROVISIONING_PROFILE_BASE64:
+        required: true
     inputs:
       release_candidate:
         description: Prepare the Pacific week's App Store release candidate

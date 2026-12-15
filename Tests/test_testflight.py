@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import plistlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -31,6 +32,46 @@ def scratch_directory():
     parent = REPO / "build/ci"
     parent.mkdir(parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(prefix="testflight-fixtures-", dir=parent)
+
+
+def load_workflow(filename):
+    # Use the macOS runner's bundled Ruby YAML parser without installing PyYAML.
+    workflow = json.loads(subprocess.check_output(
+        ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
+        input=(REPO / ".github/workflows" / filename).read_bytes(),
+    ))
+    # YAML 1.1 parses the unquoted Actions key "on" as boolean true.
+    if "true" in workflow:
+        workflow["on"] = workflow.pop("true")
+    return workflow
+
+
+class TestFlightWorkflowTests(unittest.TestCase):
+    def test_monday_candidate_passes_only_the_declared_production_secrets(self):
+        candidate = load_workflow("monday-release.yml")["jobs"]["candidate"]
+        delivery = load_workflow("testflight.yml")
+        self.assertEqual(candidate["uses"], "./.github/workflows/testflight.yml")
+        self.assertIs(candidate["with"]["release_candidate"], True)
+        self.assertNotIn("environment", candidate)
+        upload = delivery["jobs"]["upload"]
+        self.assertEqual(upload["environment"], "testflight-production")
+
+        api = {"ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_PRIVATE_KEY"}
+        signing = {
+            "APPLE_DISTRIBUTION_P12_BASE64", "APPLE_DISTRIBUTION_P12_PASSWORD",
+            "APPLE_PROVISIONING_PROFILE_BASE64",
+        }
+        expected = {name: "${{ secrets." + name + " }}" for name in api | signing}
+        self.assertEqual(candidate.get("secrets"), expected)
+        declarations = delivery["on"]["workflow_call"].get("secrets", {})
+        self.assertEqual(set(declarations), set(expected))
+        for name in expected:
+            self.assertIs(declarations[name]["required"], True, name)
+
+        plan = next(step for step in upload["steps"] if step.get("id") == "plan")
+        for name in api:
+            self.assertEqual(plan["env"][name], expected[name])
+        self.assertTrue(signing.isdisjoint(plan["env"]))
 
 
 class AppLookupTests(unittest.TestCase):

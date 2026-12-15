@@ -375,17 +375,23 @@ provided no matched baseline.
 `SessionEditorUITests.testPhotoGallerySaveDiscardAndPaging` opens seeded
 single and empty details. It checks the single tile ID, missing strip,
 one-page browser without paging buttons, absent empty gallery and Optional
-editor label. It attaches synthetic library and camera photos, saves, opens
-the last photo and taps Previous to page once. Removing the middle photo and
-discarding must restore the original detail, count and photo ID.
+editor label. It uses synthetic library and camera photos, selects the main
+image from the photo menu, saves, opens the last photo and taps Previous to
+page once. After relaunch, it reopens the session through All Sessions and
+checks that the selection survived. Discarding a change and a removal must
+restore the original detail, count, photo ID and selection. The main image’s
+menu disables reselection and allows deletion, which selects the first
+remaining photo.
 
 `testGalleryPaging` in `Tests/main.swift` checks the browser's page numbers,
 controls and previous/next destinations at zero, one, first, middle and last.
 `StoreTests.testGalleryEdits` checks bytes on discard, attachment IDs and
 order, merging a concurrent append and reopening after saving down to one
 and zero photos. `SyncStorageScenarios.gallerySync` still checks offline
-merge and legacy attachments. Cover selection and list thumbnails are
-independent of these tests.
+merge and legacy attachments. `SyncStorageScenarios.coverPhotoSync` checks
+selection and fallback during sync. The app-hosted
+`ApplicationTests.testSessionListsRenderCoverAfterSyncAndReopen` checks
+thumbnails in History, All Sessions and player history.
 
 ## Analytics consent (GH-162)
 

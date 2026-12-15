@@ -40,15 +40,35 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "Optional", timeout: 8))
         editor.buttons["Choose photos"].tap()
         XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
-        let first = editor.buttons["Photo 1"].identifier
-        let second = editor.buttons["Photo 2"].identifier
+        let firstPhoto = editor.buttons["Photo 1"]
+        let secondPhoto = editor.buttons["Photo 2"]
+        let first = firstPhoto.identifier
+        let second = secondPhoto.identifier
         XCTAssertNotEqual(first, second)
+        XCTAssertTrue(firstPhoto.isSelected)
+        XCTAssertFalse(secondPhoto.isSelected)
+
+        let firstActions = editor.buttons["Actions for photo 1"]
+        let secondActions = editor.buttons["Actions for photo 2"]
+        let setMain = app.buttons["Set as Main Image"]
+        let delete = app.buttons["Delete Image"]
+        secondActions.tap()
+        XCTAssertTrue(setMain.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(delete.isEnabled)
+        attachScreenshot(of: app, named: "GH123-Set-Main")
+        setMain.tap()
+        XCTAssertTrue(secondPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(firstPhoto.isSelected)
+        XCTAssertEqual(secondActions.value as? String, "Main image")
         let camera = editor.buttons["Take photo"]
         XCTAssertTrue(camera.wait(for: \.isEnabled, toEqual: true, timeout: 8))
         camera.tap()
         XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
         let third = editor.buttons["Photo 3"].identifier
         XCTAssertNotEqual(third, second)
+        XCTAssertTrue(secondPhoto.isSelected)
+        XCTAssertEqual(firstPhoto.identifier, first)
+        XCTAssertEqual(secondPhoto.identifier, second)
         attachScreenshot(of: app, named: "GH122-Session-Photo-Editor")
 
         app.tapSaveSession()
@@ -58,6 +78,7 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertEqual(detail.buttons["Photo 1"].identifier, first)
         XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
         XCTAssertEqual(detail.buttons["Photo 3"].identifier, third)
+        XCTAssertFalse(detail.buttons["Actions for photo 1"].exists)
         attachScreenshot(of: app, named: "GH122-Saved-Session-Gallery")
         detail.buttons["Photo 3"].tap()
         XCTAssertTrue(app.navigationBars["3 of 3"].waitForExistence(timeout: 8))
@@ -70,15 +91,53 @@ final class SessionEditorUITests: XCTestCase {
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars[empty.game].waitForExistence(timeout: 8))
 
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_JOURNAL_JSON")
+        app.launch()
+        let recent = recentSession(empty.game, in: app)
+        XCTAssertTrue(recent.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        let rowID = "all-sessions-session-\(empty.id.uuidString)"
+        attachScreenshot(of: app, named: "GH123-History")
+        let seeAll = app.buttons["See all 2 sessions"]
+        reveal(seeAll, in: app)
+        seeAll.tap()
+        let row = app.descendants(matching: .any).matching(identifier: rowID).firstMatch
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        attachScreenshot(of: app, named: "GH123-All-Sessions")
+        row.tap()
+
         editSession(in: app)
-        editor.buttons["Remove photo 2"].tap()
+        XCTAssertTrue(secondPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertEqual(secondPhoto.identifier, second)
+        firstActions.tap()
+        XCTAssertTrue(setMain.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        setMain.tap()
+        XCTAssertTrue(firstPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        secondActions.tap()
+        XCTAssertTrue(delete.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        delete.tap()
         XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
-        XCTAssertEqual(editor.buttons["Photo 2"].identifier, third)
+        XCTAssertEqual(secondPhoto.identifier, third)
         discardChanges(in: app)
         XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.navigationBars[empty.game].buttons["session-actions"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
         XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
+
+        editSession(in: app)
+        XCTAssertTrue(secondPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5), "Discard keeps the saved cover")
+        secondActions.tap()
+        let current = app.buttons["Currently the Main Image"]
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        XCTAssertFalse(current.isEnabled)
+        XCTAssertFalse(setMain.exists)
+        XCTAssertTrue(delete.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        attachScreenshot(of: app, named: "GH123-Current-Main")
+        delete.tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
+        XCTAssertTrue(firstPhoto.isSelected)
+        XCTAssertEqual(firstPhoto.identifier, first)
+        XCTAssertEqual(secondPhoto.identifier, third)
     }
 
     func testCatalogSelectionAndLinkedRecent() {
@@ -243,7 +302,9 @@ final class SessionEditorUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment = environment
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = try JSONEncoder().encode(journal).base64EncodedString()
+        // Seed once so relaunches exercise the journal saved by the editor.
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"] = String(decoding: try JSONEncoder().encode(journal), as: UTF8.self)
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
         app.launch()
         addTeardownBlock { app.terminate() }

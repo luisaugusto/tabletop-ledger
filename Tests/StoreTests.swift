@@ -191,6 +191,7 @@ struct StoreTests {
             ("migration and idempotent retry", SyncStorageScenarios.migrationAndRetry),
             ("deterministic conflicts and deletions", SyncStorageScenarios.conflictsAndDeletions),
             ("ordered gallery, older clients and offline edits", SyncStorageScenarios.gallerySync),
+            ("cover selection, partial downloads and removal", SyncStorageScenarios.coverPhotoSync),
             ("photo limit conflict and recovery", SyncStorageScenarios.galleryCapacityConflict),
             ("sign-out, account switching, disconnection and in-flight cancellation", SyncStorageScenarios.accountIsolation)
         ]
@@ -261,7 +262,7 @@ struct StoreTests {
         let original = session.photos
         try store.save(session, players: [])
         let saved = try Data(contentsOf: url)
-        let baseline = Set(original.map(\.id))
+        let baseline = SessionPhotoBaseline(session)
         let reopened = JournalStore(url: url)
         try check(reopened.data.sessions == [session], "Attachment order, identities and bytes survive reopening")
         var draft = reopened.data.sessions[0]
@@ -286,10 +287,11 @@ struct StoreTests {
 
         var reduced = merged
         reduced.photos = [original[0]]
-        try store.save(reduced, players: [], photoBaseline: Set(merged.photos.map(\.id)))
+        try store.save(reduced, players: [], photoBaseline: SessionPhotoBaseline(merged))
         try check(JournalStore(url: url).data.sessions == [reduced], "Saving one photo keeps the original first photo")
+        let singlePhotoBaseline = SessionPhotoBaseline(reduced)
         reduced.photos = []
-        try store.save(reduced, players: [], photoBaseline: [original[0].id])
+        try store.save(reduced, players: [], photoBaseline: singlePhotoBaseline)
         try check(JournalStore(url: url).data.sessions == [reduced], "Saving the last removal persists an empty gallery")
         print("PASS: gallery discard, concurrent append, saved order, removal to one and zero photos on disk")
     }

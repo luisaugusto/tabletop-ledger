@@ -21,6 +21,7 @@ let url = URL(fileURLWithPath: scratchPath, isDirectory: true).appendingPathComp
 try data.write(to: url, options: .atomic)
 let disk = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url))
 assert(disk.sessions[0].photos == withPhoto.photos)
+assert(disk.sessions[0].coverPhotoID == nil && disk.sessions[0].coverPhoto == withPhoto.photos.first)
 try FileManager.default.removeItem(at: url)
 var fullGallery = withPhoto
 for index in fullGallery.photos.count..<SessionPhoto.limit { try fullGallery.appendPhoto(Data([UInt8(index)])) }
@@ -31,6 +32,16 @@ do {
     assertionFailure("An over-capacity append should fail")
 } catch SessionPhotoError.limit {}
 assert(fullGallery.photos.count == SessionPhoto.limit)
+let orderedPhotos = fullGallery.photos
+for photo in orderedPhotos {
+    fullGallery.coverPhotoID = photo.id
+    assert(fullGallery.coverPhoto == photo && fullGallery.primaryPhoto == photo.data)
+    assert(fullGallery.photos == orderedPhotos)
+}
+assert(fullGallery.playAgainDraft().coverPhotoID == nil)
+fullGallery.coverPhotoID = UUID()
+assert(fullGallery.coverPhoto == orderedPhotos.first)
+assert(fullGallery.withoutPhotos.primaryPhoto == nil)
 do {
     var empty = GameSession()
     try empty.appendPhoto(Data(repeating: 0, count: SessionPhoto.maxBytes + 1))

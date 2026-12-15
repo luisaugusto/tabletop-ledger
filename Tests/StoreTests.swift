@@ -129,6 +129,8 @@ struct StoreTests {
         let expectedWithBreakdown = expectedCreations + [.sessionCreated(source: .manual, scoreMode: .breakdown)]
         try check(events == expectedWithBreakdown, "A new manual save captures Score breakdown when selected")
 
+        try testManualSessionAndDiscard(at: root.appendingPathComponent("manual.json"))
+        try testGalleryEdits(at: root.appendingPathComponent("gallery.json"))
         try await testAnalyticsConsent(in: root)
         try await testGameCatalog(in: root)
         try testScoringPersistence(at: root.appendingPathComponent("scoring.json"))
@@ -200,13 +202,96 @@ struct StoreTests {
         }
     }
 
-    private final class ConsentDefaults: UserDefaults {
-        private var values: [String: Any] = [:]
+    @MainActor
+    private static func testManualSessionAndDiscard(at url: URL) throws {
+        let me = Player(name: "Me", isMe: true)
+        let guest = Player(name: "Calla Moss")
+        let contact = Player(name: "Callum Alder")
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let history = ["Riverglass Relay", "Glasswind Orchard"].enumerated().map { index, title in
+            GameSession(game: title, date: date.addingTimeInterval(Double(index)), entries: [Entry(playerID: me.id)])
+        }
+        let seed = try JSONEncoder().encode(JournalData(players: [me, guest], sessions: history))
+        try seed.write(to: url)
+        var events: [ProductEvent] = []
+        let analytics = ProductAnalytics { events.append($0) }
+        let store = JournalStore(url: url, analytics: analytics)
+        let matches = GameSession.recentTitles(in: store.data.sessions, matching: "gLaSs")
+        try check(matches == [GameTitleSuggestion(name: "Glasswind Orchard", bgdb: nil),
+                              GameTitleSuggestion(name: "Riverglass Relay", bgdb: nil)],
+                  "Newest substring match comes first and manual games stay unlinked")
+        var draft = GameSession()
+        draft.selectGame(matches[1])
+        store.recordDiscard(of: draft, creationSource: .manual)
+        let afterDiscard = try Data(contentsOf: url)
+        try check(afterDiscard == seed && store.data.sessions == history, "Discarding a suggestion leaves history unchanged")
 
-        override func string(forKey defaultName: String) -> String? { values[defaultName] as? String }
-        override func bool(forKey defaultName: String) -> Bool { values[defaultName] as? Bool ?? false }
-        override func set(_ value: Bool, forKey defaultName: String) { values[defaultName] = value }
-        override func set(_ value: Any?, forKey defaultName: String) { values[defaultName] = value }
+        let manual = GameSession(game: "Atlas of Glass", date: date.addingTimeInterval(60),
+                                 entries: [Entry(playerID: me.id, score: "18"),
+                                           Entry(playerID: contact.id), Entry(playerID: guest.id)])
+        try check(GameSession.recentTitles(in: history, matching: manual.game).isEmpty, "Manual title has no matches")
+        try store.save(manual, players: [contact, guest])
+        let saved = try Data(contentsOf: url)
+        try check(store.data.sessions == history + [manual], "Saving appends the manual session to the seed")
+        var edit = manual
+        edit.selectGame(matches[0])
+        edit.entries[0].score = "99"
+        store.recordDiscard(of: edit, creationSource: .manual)
+        let afterEdit = try Data(contentsOf: url)
+        try check(afterEdit == saved && store.data.sessions == history + [manual], "Discarding an edit preserves title and score")
+
+        let reopened = JournalStore(url: url, analytics: analytics)
+        try check(reopened.data.sessions == history + [manual] && reopened.data.players == [me, guest, contact],
+                  "Both previous titles, the manual title, score and blank guest scores survive reopening without Contacts")
+        let suggestions = GameSession.recentTitles(in: reopened.data.sessions, matching: manual.game)
+        try check(suggestions == [GameTitleSuggestion(name: manual.game, bgdb: nil)],
+                  "Focusing an existing title can suggest that saved title")
+        try check(SessionHistoryCount.accessibilityLabel(for: reopened.data.sessions.count) == "3 logged sessions",
+                  "The profile counts only saved sessions")
+        try check(events == [.sessionEditorDiscarded(source: .manual), .sessionCreated(source: .manual, scoreMode: .single)],
+                  "Seeding, discarded edits and reopening emit nothing beyond the new draft discard and manual creation")
+        print("PASS: manual title, score, roster, draft and edit discard isolation, exact analytics on reload")
+    }
+
+    @MainActor
+    private static func testGalleryEdits(at url: URL) throws {
+        let store = JournalStore(url: url)
+        var session = GameSession(game: "Synthetic gallery", entries: [Entry(playerID: store.me.id)])
+        for byte: UInt8 in [1, 2, 3, 4] { try session.appendPhoto(Data([byte])) }
+        let original = session.photos
+        try store.save(session, players: [])
+        let saved = try Data(contentsOf: url)
+        let baseline = Set(original.map(\.id))
+        let reopened = JournalStore(url: url)
+        try check(reopened.data.sessions == [session], "Attachment order, identities and bytes survive reopening")
+        var draft = reopened.data.sessions[0]
+        draft.photos.remove(at: 1)
+        try draft.appendPhoto(Data([5]))
+        try check(draft.photos[1] == original[2], "Removing a middle attachment shifts its successor into place")
+        store.recordDiscard(of: draft, creationSource: .manual)
+        let discarded = try Data(contentsOf: url)
+        try check(saved == discarded && store.data.sessions == [session], "Discard isolates both removal and append")
+
+        // An attachment added since the editor opened is outside its removal baseline.
+        try session.appendPhoto(Data([6]))
+        try store.save(session, players: [], photoBaseline: baseline)
+        try store.save(draft, players: [], photoBaseline: baseline)
+        guard let merged = JournalStore(url: url).data.sessions.first else {
+            throw Failure(description: "Missing session after concurrent photo edits")
+        }
+        let expected = [original[0], original[2], original[3], session.photos[4], draft.photos[3]]
+        try check(merged.photos.map(\.id) == expected.map(\.id) && merged.photos.map(\.data) == expected.map(\.data),
+                  "Save removes only the chosen ID and appends behind the concurrent photo")
+        try check(merged.photos.map(\.position) == [1, 3, 4, 5, 6], "Appends receive distinct positions at save time")
+
+        var reduced = merged
+        reduced.photos = [original[0]]
+        try store.save(reduced, players: [], photoBaseline: Set(merged.photos.map(\.id)))
+        try check(JournalStore(url: url).data.sessions == [reduced], "Saving one photo keeps the original first photo")
+        reduced.photos = []
+        try store.save(reduced, players: [], photoBaseline: [original[0].id])
+        try check(JournalStore(url: url).data.sessions == [reduced], "Saving the last removal persists an empty gallery")
+        print("PASS: gallery discard, concurrent append, saved order, removal to one and zero photos on disk")
     }
 
     private final class BufferedAnalyticsSink: AnalyticsSink {
@@ -241,22 +326,49 @@ struct StoreTests {
             return sink
         }
 
-        let freshDefaults = ConsentDefaults()
+        let freshSuite = "ledger-consent-fresh-\(UUID())"
+        let legacySuite = "ledger-consent-legacy-\(UUID())"
+        guard let freshDefaults = UserDefaults(suiteName: freshSuite),
+              let legacyDefaults = UserDefaults(suiteName: legacySuite) else {
+            throw Failure(description: "Cannot open isolated consent preferences")
+        }
+        defer {
+            freshDefaults.removePersistentDomain(forName: freshSuite)
+            legacyDefaults.removePersistentDomain(forName: legacySuite)
+        }
+        func reopen(_ suite: String) throws -> AnalyticsConsent {
+            guard let defaults = UserDefaults(suiteName: suite) else {
+                throw Failure(description: "Cannot reopen isolated consent preferences")
+            }
+            return AnalyticsConsent(defaults: defaults, makeSink: makeSink)
+        }
+
         let fresh = AnalyticsConsent(defaults: freshDefaults, makeSink: makeSink)
         try check(fresh.choice == .unprompted && !fresh.isSharing, "New installs start off and can show the prompt")
+        fresh.capture(.playAgainUsed)
         try check(fresh.recordPromptShown(), "A first presentation records the prompt")
-        let quitWithoutChoice = AnalyticsConsent(defaults: freshDefaults, makeSink: makeSink)
+        fresh.capture(.playAgainUsed)
+        fresh.captureWriteFailure(.saveSession)
+        let quitWithoutChoice = try reopen(freshSuite)
         try check(quitWithoutChoice.choice == .shown && !quitWithoutChoice.isSharing,
                   "Leaving or quitting at the prompt keeps sharing off and remembers the presentation")
         try check(!quitWithoutChoice.recordPromptShown(), "The prompt can be shown only once")
 
-        let legacyDefaults = ConsentDefaults()
+        quitWithoutChoice.capture(.playAgainUsed)
+        try check(sinks.isEmpty, "Neither showing nor leaving the prompt starts a sender")
+        legacyDefaults.set(false, forKey: ProductAnalytics.preferenceKey)
+        let legacyOff = try reopen(legacySuite)
+        try check(legacyOff.choice == .unprompted && !legacyOff.isSharing, "Legacy opt-out starts off")
+        legacyDefaults.set("unknown", forKey: AnalyticsConsent.preferenceKey)
+        let unknown = try reopen(legacySuite)
+        try check(unknown.choice == .unprompted && !unknown.isSharing, "Unknown consent fails closed")
+        legacyDefaults.removeObject(forKey: AnalyticsConsent.preferenceKey)
         legacyDefaults.set(true, forKey: ProductAnalytics.preferenceKey)
         let upgrade = AnalyticsConsent(defaults: legacyDefaults, makeSink: makeSink)
         try check(upgrade.choice == .unprompted && !upgrade.isSharing, "Legacy opt-in cannot grant expanded consent")
         try check(upgrade.recordPromptShown(), "Legacy opt-in still gets the prompt")
         upgrade.setSharing(false)
-        let consent = AnalyticsConsent(defaults: legacyDefaults, makeSink: makeSink)
+        let consent = try reopen(legacySuite)
         try check(consent.choice == .declined && !consent.recordPromptShown(), "A decline survives relaunch")
 
         let analytics = ProductAnalytics(consent: consent)
@@ -318,15 +430,19 @@ struct StoreTests {
         try check(sink.stops == 1 && sink.events.isEmpty && sink.writeFailures.isEmpty && sink.syncFailures.isEmpty,
                   "Withdrawal discards buffered captures and stops both product and diagnostic capture")
 
-        let relaunch = AnalyticsConsent(defaults: legacyDefaults, makeSink: makeSink)
-        try check(!relaunch.isSharing && sinks.count == 1, "Withdrawal prevents startup on relaunch")
+        let relaunch = try reopen(legacySuite)
+        relaunch.capture(.playAgainUsed)
+        try check(relaunch.choice == .declined && !relaunch.isSharing && !relaunch.recordPromptShown() && sinks.count == 1,
+                  "Withdrawal persists, suppresses the prompt and prevents startup on relaunch")
         relaunch.setSharing(true)
         try check(sinks.count == 2 && sinks[1].events.isEmpty && sinks[1].writeFailures.isEmpty,
                   "Re-enabling starts a fresh sink without withdrawn captures")
-        let returnWhileSharing = AnalyticsConsent(defaults: legacyDefaults, makeSink: makeSink)
+        let returnWhileSharing = try reopen(legacySuite)
         try check(returnWhileSharing.isSharing && sinks.count == 3 && !returnWhileSharing.recordPromptShown(),
                   "Returning with expanded consent starts the sink without a prompt")
-        print("PASS: expanded consent, legacy migration, one-time presentation, mock withdrawal and sanitized write failures")
+        returnWhileSharing.capture(.playAgainUsed)
+        try check(sinks[2].events == [.playAgainUsed], "Only new events reach the sender after relaunch")
+        print("PASS: isolated consent preferences, migration, one-time prompt, withdrawal, re-grant and sanitized failures")
     }
 
     @MainActor
@@ -389,13 +505,26 @@ struct StoreTests {
         session.removeScoreCategory(penalties.id)
         try check(session.entries.allSatisfy { $0.subtotals[penalties.id] == nil }, "Removal clears the category for every player")
         try check(session.entries.map { session.finalScore(for: $0) } == ["36", "41", nil], "Removal recomputes only the affected totals")
-        let removedEntry = session.entries.remove(at: 1)
+        let removedEntry = session.entries[1]
+        session.removeEntry(removedEntry.id)
         try singleStore.save(session, players: [])
         let afterRemoval = JournalStore(url: url)
         try check(afterRemoval.data.sessions == [session], "Reopen the remaining scores after removing a category and player")
         try check(afterRemoval.data.players == store.data.players, "Removing an entry leaves the player in the roster")
         try check(afterRemoval.data.sessions[0].entries.allSatisfy { $0.playerID != removedEntry.playerID }, "The removed player and both scores stay out of the session")
         try check(afterRemoval.data.sessions[0].entries.map(\.score) == ["71", ""], "Removing scores preserves other players' single scores")
-        print("PASS: legacy decoding, both scoring formats, manual winners, and score removal survive reopening")
+
+        var restored = afterRemoval.data.sessions[0]
+        try check(restored.addPlayer(removedEntry.playerID), "A removed player can rejoin")
+        try check(!restored.addPlayer(removedEntry.playerID), "A player cannot be added twice")
+        guard let fresh = restored.entries.last else { throw Failure(description: "Missing re-added player") }
+        try check(fresh.playerID == removedEntry.playerID && fresh.id != removedEntry.id && !fresh.isWinner,
+                  "Re-adding creates a fresh entry without the previous win")
+        try check(fresh.subtotals.isEmpty && restored.finalScore(for: fresh) == nil, "All subtotal fields start blank")
+        restored.scoreFormat = .single
+        try check(fresh.score.isEmpty && restored.finalScore(for: fresh) == nil, "The removed single score stays blank")
+        try afterRemoval.save(restored, players: [])
+        try check(JournalStore(url: url).data.sessions == [restored], "Re-adding cannot revive either saved score")
+        print("PASS: legacy decoding, both formats, winners, removing and re-adding a player survive reopening")
     }
 }

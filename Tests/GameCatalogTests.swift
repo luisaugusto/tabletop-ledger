@@ -50,6 +50,7 @@ extension StoreTests {
 
     static func testGameCatalog(in root: URL) async throws {
         let matches = try await testTitleSearch()
+        try await testShortTitle(in: root)
         try await testCachingAndRateLimits()
         try await testFailuresAndManualEntry(in: root)
         try await testCatalogPersistence(matches, in: root)
@@ -74,8 +75,6 @@ extension StoreTests {
             return response(request, sample)
         }
 
-        search.update("  Du\n", catalog: client)
-        try check(search.pending == nil, "Trim before enforcing the three-character minimum")
         search.update("Dun", catalog: client)
         let cancelled = search.pending
         await clock.waitUntilPaused()
@@ -124,6 +123,33 @@ extension StoreTests {
         return games
     }
 
+    private static func testShortTitle(in root: URL) async throws {
+        var queries: [String] = []
+        let client = BGDBClient(report: { _ in }) { request in
+            let parts = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+            queries.append(parts.queryItems?.first { $0.name == "q" }?.value ?? "")
+            return response(request, #"{"data":[{"kind":"game","id":"go-1","name":"Go","yearPublished":null}]}"#)
+        }
+        let search = GameTitleSearch { _ in }
+        search.update("  G\n", catalog: client)
+        await search.pending?.value
+        try check(search.pending == nil && queries.isEmpty, "One trimmed character schedules no lookup")
+        search.update("  Go\n", catalog: client)
+        await search.pending?.value
+        try check(queries == ["Go"], "Two trimmed characters trigger one catalog query")
+        try check(search.matches.map(\.label) == ["Go"], "A result without a year shows just the title")
+
+        let url = root.appendingPathComponent("short-title.json")
+        let store = JournalStore(url: url)
+        var session = GameSession(entries: [Entry(playerID: store.me.id)])
+        session.selectGame(search.matches[0])
+        try store.save(session, players: [])
+        let saved = JournalStore(url: url).data.sessions.first
+        try check(saved?.game == "Go" && saved?.bgdb == BGDBReference(id: "go-1", yearPublished: nil),
+                  "Reopening preserves the selected ID without a publication year")
+        print("PASS: one-character skip, trimmed two-character search and linked yearless save")
+    }
+
     private static func testCachingAndRateLimits() async throws {
         var now = Date(timeIntervalSince1970: 0)
         var headers = ["Cache-Control": "public, max-age=10", "Age": "2"]
@@ -134,7 +160,7 @@ extension StoreTests {
             calls += 1
             return response(request, sample, status: status, headers: headers)
         }
-        _ = await client.suggestions(for: "  Du  ")
+        _ = await client.suggestions(for: "  D  ")
         try check(calls == 0, "The client also rejects short queries")
         let games = await client.suggestions(for: " Dune ")
         now.addTimeInterval(7)

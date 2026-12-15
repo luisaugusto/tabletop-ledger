@@ -2,7 +2,7 @@
 
 Tabletop Ledger stores game titles, session dates, player names, scores, ratings, notes and photos in your journal on your device. No account is required. Your iOS backup settings control whether the journal is included in device backups. The app does not send journal content to its analytics provider.
 
-Recent game suggestions come from your journal on this device. When you type at least three characters in the game name field and pause, Ledger sends the trimmed search text to [The Board Game Database](https://theboardgamedb.com/) for suggestions. The service can see your IP address. Selecting a catalog game saves its ID and publication year, when available, with the title in your journal. Selecting a recent game requires no online lookup. You can always save a typed title offline.
+Recent game suggestions come from your journal on this device. When you pause while typing a game name, Ledger trims the search text. If at least two characters remain, Ledger sends that text to [The Board Game Database](https://theboardgamedb.com/) for suggestions. The service can see your IP address. Selecting a catalog game saves its ID and publication year, when available, with the title in your journal. Selecting a recent game requires no online lookup. You can always save a typed title offline.
 
 You can attach a photo you select from the system photo picker or grant camera permission to take one. You can remove an attached photo by editing the session. If you share a recap, you choose where to send it and whether it includes the photo.
 

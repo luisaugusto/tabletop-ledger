@@ -71,7 +71,7 @@ final class BGDBClient {
 
     static func query(from text: String) -> String? {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.count >= 3 ? query : nil
+        return query.count >= 2 ? query : nil
     }
 
     func suggestions(for text: String) async -> [GameTitleSuggestion] {

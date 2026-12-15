@@ -27,6 +27,11 @@ struct ScoreCategory: Identifiable, Codable, Hashable {
     var name: String
 }
 
+struct SubtotalField: Hashable {
+    let entryID: UUID
+    let categoryID: UUID
+}
+
 enum ScoreSubtotal: Equatable {
     case blank
     case points(Int)
@@ -74,6 +79,21 @@ struct SessionPhoto: Identifiable, Codable, Hashable {
         guard photos.count <= limit else { throw SessionPhotoError.limit }
         guard Set(photos.map(\.id)).count == photos.count,
               photos.allSatisfy({ $0.isValid(for: sessionID) }) else { throw SessionPhotoError.invalid }
+    }
+}
+
+struct SessionPhotoPage {
+    let number: Int
+    let previousID: UUID?
+    let nextID: UUID?
+
+    var showsControls: Bool { previousID != nil || nextID != nil }
+
+    init(photos: [SessionPhoto], selected: UUID) {
+        let index = photos.firstIndex { $0.id == selected } ?? 0
+        number = photos.isEmpty ? 0 : index + 1
+        previousID = photos.indices.contains(index - 1) ? photos[index - 1].id : nil
+        nextID = photos.indices.contains(index + 1) ? photos[index + 1].id : nil
     }
 }
 
@@ -142,6 +162,27 @@ struct GameSession: Identifiable, Codable, Hashable {
         let photo = SessionPhoto(position: (photos.last?.position ?? 0) + 1, data: data)
         try SessionPhoto.validate(photos + [photo], for: id)
         photos.append(photo)
+    }
+
+    mutating func addPlayer(_ playerID: UUID) -> Bool {
+        guard !entries.contains(where: { $0.playerID == playerID }) else { return false }
+        entries.append(Entry(playerID: playerID))
+        return true
+    }
+
+    mutating func removeEntry(_ id: UUID) {
+        entries.removeAll { $0.id == id }
+    }
+
+    // Saving and switching formats must reveal the same field in editor order.
+    var blockingSubtotal: SubtotalField? {
+        guard scoreFormat == .breakdown else { return nil }
+        for entry in entries {
+            if let category = scoreCategories.first(where: { entry.subtotal(for: $0.id) == .invalid }) {
+                return SubtotalField(entryID: entry.id, categoryID: category.id)
+            }
+        }
+        return nil
     }
 
     func breakdownTotal(for entry: Entry) -> Decimal? {

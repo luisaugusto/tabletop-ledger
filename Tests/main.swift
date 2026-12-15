@@ -38,6 +38,23 @@ do {
 } catch SessionPhotoError.invalid {}
 print("PASS: photo bytes, order, IDs and limits, atomic disk read/write, player statistics, JSON round-trip")
 
+func testGalleryPaging() {
+    let photos = (1...3).map { SessionPhoto(position: $0, data: Data([UInt8($0)])) }
+    let empty = SessionPhotoPage(photos: [], selected: photos[0].id)
+    assert(empty.number == 0 && !empty.showsControls && empty.previousID == nil && empty.nextID == nil)
+    let single = SessionPhotoPage(photos: [photos[0]], selected: photos[0].id)
+    assert(single.number == 1 && !single.showsControls && single.previousID == nil && single.nextID == nil)
+
+    let first = SessionPhotoPage(photos: photos, selected: photos[0].id)
+    let middle = SessionPhotoPage(photos: photos, selected: photos[1].id)
+    let last = SessionPhotoPage(photos: photos, selected: photos[2].id)
+    assert(first.showsControls && first.number == 1 && first.previousID == nil && first.nextID == photos[1].id)
+    assert(middle.showsControls && middle.number == 2 && middle.previousID == photos[0].id && middle.nextID == photos[2].id)
+    assert(last.showsControls && last.number == 3 && last.previousID == photos[1].id && last.nextID == nil)
+}
+testGalleryPaging()
+print("PASS: gallery controls, page numbers and adjacent photo IDs for zero, one and many photos")
+
 func testGameTitleGroups() {
     let recent = Date(timeIntervalSince1970: 1_700_000_000)
     let earlier = recent.addingTimeInterval(-86_400)
@@ -96,6 +113,7 @@ for invalid in ["-", "1.5", "text", "\(Int.max)0"] {
     breakdown.entries[0].subtotals[penalties.id] = invalid
     assert(breakdown.entries[0].subtotal(for: penalties.id) == .invalid)
     assert(breakdown.finalScore(for: breakdown.entries[0]) == nil, "Invalid subtotal masks the total")
+    assert(breakdown.blockingSubtotal == SubtotalField(entryID: breakdown.entries[0].id, categoryID: penalties.id))
 }
 breakdown.entries[0].subtotals = [buildings.id: String(Int.max), milestones.id: "1", penalties.id: "-1"]
 assert(breakdown.breakdownTotal(for: breakdown.entries[0]) == Decimal(Int.max), "Totals avoid intermediate overflow")
@@ -110,6 +128,29 @@ assert(breakdown.entries[0].subtotals[penalties.id] == nil)
 assert(breakdown.finalScore(for: breakdown.entries[0]) == "36", "Removal recomputes the total")
 assert(breakdown.entries[0].isWinner, "Score changes keep the selected winner")
 print("PASS: score parsing, blank and zero totals, signed sums, overflow, format switching, category rename and removal")
+
+func testSubtotalValidationOrder() {
+    var draft = GameSession(entries: [
+        Entry(playerID: me.id, score: "17", subtotals: [penalties.id: "-"]),
+        Entry(playerID: friend.id, subtotals: [buildings.id: "1.5", penalties.id: "text"])
+    ], scoreCategories: [buildings, penalties])
+    assert(draft.blockingSubtotal == nil, "Inactive subtotals do not block a single score")
+    draft.scoreFormat = .breakdown
+    assert(draft.blockingSubtotal == SubtotalField(entryID: draft.entries[0].id, categoryID: penalties.id))
+    draft.entries[0].subtotals[penalties.id] = "-4"
+    assert(draft.blockingSubtotal == SubtotalField(entryID: draft.entries[1].id, categoryID: buildings.id))
+    draft.removeScoreCategory(buildings.id)
+    assert(draft.blockingSubtotal == SubtotalField(entryID: draft.entries[1].id, categoryID: penalties.id))
+    draft.entries[1].subtotals[penalties.id] = nil
+    assert(draft.blockingSubtotal == nil && draft.finalScore(for: draft.entries[1]) == nil)
+    draft.removeScoreCategory(penalties.id)
+    assert(draft.scoreCategories.isEmpty && draft.entries.allSatisfy { $0.subtotals.isEmpty })
+    assert(draft.entries.allSatisfy { draft.finalScore(for: $0) == nil })
+    draft.scoreFormat = .single
+    assert(draft.finalScore(for: draft.entries[0]) == "17")
+}
+testSubtotalValidationOrder()
+print("PASS: invalid fields follow player and category order, correction, clearing and last-category removal")
 
 let scoringReplay = breakdown.playAgainDraft()
 assert(scoringReplay.scoreFormat == .single && scoringReplay.scoreCategories.isEmpty, "Replay starts with the default scoring format")

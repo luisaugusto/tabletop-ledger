@@ -2,6 +2,95 @@ import XCTest
 
 @MainActor
 final class SessionEditorUITests: XCTestCase {
+    func testPhotoGallerySaveDiscardAndPaging() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_PHOTOS"] = "1"
+        app.launch()
+        defer { app.terminate() }
+
+        let game = "Synthetic Photo Session"
+        let editor = app.scrollViews["session-editor-scroll"]
+        let editorCount = editor.staticTexts["session-photo-count"]
+        let detail = app.scrollViews["session-detail-scroll"]
+        let savedCount = detail.staticTexts["session-photo-count"]
+        let log = app.buttons["Log game"]
+        XCTAssertTrue(log.waitForExistence(timeout: 10))
+        log.tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "Optional", timeout: 8))
+        let title = app.textFields["Game name"]
+        title.tap()
+        title.typeText(game + "\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+
+        editor.buttons["Choose photos"].tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
+        let first = editor.buttons["Photo 1"].identifier
+        let second = editor.buttons["Photo 2"].identifier
+        XCTAssertNotEqual(first, second)
+        let camera = editor.buttons["Take photo"]
+        camera.tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
+        let third = editor.buttons["Photo 3"].identifier
+        XCTAssertNotEqual(third, second)
+        camera.tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "4 attached", timeout: 8))
+        XCTAssertEqual(editor.buttons["Photo 1"].identifier, first)
+        XCTAssertEqual(editor.buttons["Photo 2"].identifier, second)
+        XCTAssertEqual(editor.buttons["Photo 3"].identifier, third)
+        attachScreenshot(of: app, named: "GH122-Session-Photo-Editor")
+
+        app.tapSaveSession()
+        XCTAssertTrue(app.navigationBars[game].waitForExistence(timeout: 8))
+        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "4 attached", timeout: 8))
+        attachScreenshot(of: app, named: "GH122-Saved-Session-Gallery")
+        detail.buttons["Photo 3"].tap()
+        XCTAssertTrue(app.navigationBars["3 of 4"].waitForExistence(timeout: 8))
+        app.swipeLeft()
+        XCTAssertTrue(app.navigationBars["4 of 4"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Next photo"].isEnabled)
+        app.buttons["Previous photo"].tap()
+        XCTAssertTrue(app.navigationBars["3 of 4"].waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars[game].waitForExistence(timeout: 8))
+
+        editSession(in: app)
+        editor.buttons["Remove photo 2"].tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
+        XCTAssertEqual(editor.buttons["Photo 2"].identifier, third)
+        discardChanges(in: app)
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "4 attached", timeout: 8))
+        XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
+
+        editSession(in: app)
+        for remaining in stride(from: 3, through: 1, by: -1) {
+            editor.buttons["Remove photo 2"].tap()
+            XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "\(remaining) attached", timeout: 8))
+        }
+        app.tapSaveSession()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "1 attached", timeout: 8))
+        XCTAssertFalse(detail.scrollViews["session-photo-strip"].exists)
+        XCTAssertEqual(detail.buttons["Photo 1"].identifier, first)
+        detail.buttons["Photo 1"].tap()
+        XCTAssertTrue(app.navigationBars["1 of 1"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Previous photo"].exists)
+        XCTAssertFalse(app.buttons["Next photo"].exists)
+        app.buttons["Done"].tap()
+
+        editSession(in: app)
+        editor.buttons["Remove photo 1"].tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "Optional", timeout: 8))
+        app.tapSaveSession()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars[game].waitForExistence(timeout: 8))
+        XCTAssertTrue(savedCount.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(detail.staticTexts["Session photos"].exists)
+    }
+
     func testRecentTitlesAndManualEntry() throws {
         continueAfterFailure = false
         let manualTitle = "Atlas of Glass"
@@ -174,5 +263,20 @@ final class SessionEditorUITests: XCTestCase {
     private func discardChanges(in app: XCUIApplication) {
         app.buttons["Cancel"].tap()
         app.buttons["Discard changes"].tap()
+    }
+
+    private func editSession(in app: XCUIApplication) {
+        app.openSessionActionsMenu()
+        let edit = app.buttons["Edit"]
+        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        edit.tap()
+        XCTAssertTrue(app.navigationBars["Edit session"].waitForExistence(timeout: 8))
+    }
+
+    private func attachScreenshot(of app: XCUIApplication, named name: String) {
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = name
+        capture.lifetime = .keepAlways
+        add(capture)
     }
 }

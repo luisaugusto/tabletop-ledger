@@ -583,7 +583,7 @@ struct SessionCard: View {
     var session: GameSession
     var body: some View {
         HStack(spacing: 13) {
-            PhotoTile(data: session.photo).frame(width: 82, height: 100).clipShape(RoundedRectangle(cornerRadius: 14))
+            PhotoTile(data: session.primaryPhoto).frame(width: 82, height: 100).clipShape(RoundedRectangle(cornerRadius: 14))
             VStack(alignment: .leading, spacing: 6) {
                 Text(session.game).font(.headline).foregroundStyle(Theme.forest)
                 Text(session.date, format: Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: timeZone))
@@ -627,13 +627,11 @@ struct SessionDetail: View {
             if let session {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
-                        if let photo = session.photo {
-                            PhotoTile(data: photo).frame(height: 230).clipShape(RoundedRectangle(cornerRadius: 22))
-                        }
                         VStack(alignment: .leading, spacing: 9) {
                             Label(session.date.formatted(date: .long, time: .omitted), systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
                             Label("\(session.entries.count) players", systemImage: "person.2").font(.subheadline).foregroundStyle(.secondary)
                         }
+                        if !session.photos.isEmpty { SessionGallery(photos: session.photos) }
                         VStack(alignment: .leading, spacing: 14) {
                             Text("Players & scores").font(.headline)
                             ForEach(session.entries) { entry in
@@ -670,6 +668,7 @@ struct SessionDetail: View {
                         }
                     }.padding(22)
                 }
+                .accessibilityIdentifier("session-detail-scroll")
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
@@ -680,7 +679,7 @@ struct SessionDetail: View {
                             .accessibilityHint("Opens a new session with the same game and players")
 
                             Button("Share recap", systemImage: "square.and.arrow.up") {
-                                PostHogSDK.shared.capture("session_recap_opened", properties: ["has_photo": session.photo != nil])
+                                PostHogSDK.shared.capture("session_recap_opened", properties: ["has_photo": !session.photos.isEmpty])
                                 sheet = .recap(SessionRecap(session: session, store: store))
                             }
 
@@ -714,7 +713,7 @@ struct SessionDetail: View {
                     catch { deletionError = error.localizedDescription }
                 }
             } message: {
-                Text("This removes the session and its attached photo from your journal.")
+                Text("This removes the session and its attached photos from your journal.")
             }
             .alert("Couldn’t delete session", isPresented: Binding(get: { deletionError != nil }, set: { if !$0 { deletionError = nil } })) {
                 Button("OK") { deletionError = nil }

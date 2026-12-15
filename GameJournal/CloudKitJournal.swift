@@ -188,7 +188,20 @@ import Foundation
         guard let asset = record["contents"] as? CKAsset, let url = asset.fileURL else {
             throw JournalCloudError.invalidRecord
         }
-        let value = try JSONDecoder().decode(JournalRecordValue.self, from: Data(contentsOf: url))
+        if case .photo(let sessionID, let photoID) = key {
+            let imageLimit = sessionID == photoID ? SessionPhoto.maxLegacyBytes : SessionPhoto.maxBytes
+            let base64Limit = ((imageLimit + 2) / 3) * 4
+            // Older writers escaped each "/" in Base64 as two bytes. Allow for that plus the record envelope.
+            let assetLimit = 2 * base64Limit + 1_024
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard let size, size <= assetLimit else { throw JournalCloudError.invalidRecord }
+        }
+        let value = try JSONDecoder().decode(JournalRecordValue.self, from: Data(contentsOf: url, options: .mappedIfSafe))
+        if case .photo(let sessionID, let photoID) = key {
+            guard case .photo(let photo) = value, photo.id == photoID, photo.isValid(for: sessionID) else {
+                throw JournalCloudError.invalidRecord
+            }
+        }
         return JournalChange(key: key, version: version, value: value)
     }
 
@@ -197,7 +210,19 @@ import Foundation
         record["edit"] = change.version.edit.uuidString
         record["deleted"] = NSNumber(value: change.version.deleted)
         if let value = change.value {
-            try JSONEncoder().encode(value).write(to: staging, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            let encoder = JSONEncoder()
+            switch (change.key, value) {
+            case (.photo(let sessionID, let photoID), .photo(let photo)):
+                guard photo.id == photoID, photo.isValid(for: sessionID) else { throw JournalCloudError.invalidRecord }
+                encoder.outputFormatting = .withoutEscapingSlashes
+            case (.session(let sessionID), .session(let session)):
+                guard session.id == sessionID, session.photos.isEmpty else { throw JournalCloudError.invalidRecord }
+            case (.profile, .player), (.player, .player):
+                break
+            default:
+                throw JournalCloudError.invalidRecord
+            }
+            try encoder.encode(value).write(to: staging, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             record["contents"] = CKAsset(fileURL: staging)
         } else {
             record["contents"] = nil

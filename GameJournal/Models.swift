@@ -44,6 +44,50 @@ enum ScoreSubtotal: Equatable {
     }
 }
 
+struct SessionPhoto: Identifiable, Codable, Hashable {
+    static let limit = 8
+    static let maxBytes = 1_048_576
+    static let maxLegacyBytes = 8 * maxBytes
+
+    var id = UUID()
+    var position = 1
+    let data: Data
+
+    static func legacy(_ data: Data, sessionID: UUID) -> Self {
+        // The session ID reserves one slot for the pre-gallery attachment on every device.
+        Self(id: sessionID, position: 0, data: data)
+    }
+
+    func isValid(for sessionID: UUID) -> Bool {
+        let isLegacy = id == sessionID
+        guard !data.isEmpty, data.count <= (isLegacy ? Self.maxLegacyBytes : Self.maxBytes) else { return false }
+        return isLegacy ? position == 0 : (1..<Int.max).contains(position)
+    }
+
+    static func precedes(_ first: Self, _ second: Self) -> Bool {
+        if first.position != second.position { return first.position < second.position }
+        // Offline devices can independently append to the same position.
+        return first.id.uuidString < second.id.uuidString
+    }
+
+    static func validate(_ photos: [Self], for sessionID: UUID) throws {
+        guard photos.count <= limit else { throw SessionPhotoError.limit }
+        guard Set(photos.map(\.id)).count == photos.count,
+              photos.allSatisfy({ $0.isValid(for: sessionID) }) else { throw SessionPhotoError.invalid }
+    }
+}
+
+enum SessionPhotoError: LocalizedError {
+    case limit, invalid
+
+    var errorDescription: String? {
+        switch self {
+        case .limit: "A session can have up to \(SessionPhoto.limit) photos. Remove a photo to make room."
+        case .invalid: "An attached photo couldn’t be saved."
+        }
+    }
+}
+
 struct GameSession: Identifiable, Codable, Hashable {
     var id = UUID()
     var game: String = ""
@@ -51,9 +95,23 @@ struct GameSession: Identifiable, Codable, Hashable {
     var entries: [Entry] = []
     var rating = 0
     var notes = ""
-    var photo: Data? = nil
+    var photos: [SessionPhoto] = []
     var scoreFormat: ScoreFormat = .single
     var scoreCategories: [ScoreCategory] = []
+
+    var primaryPhoto: Data? { photos.first?.data }
+
+    var withoutPhotos: Self {
+        var session = self
+        session.photos = []
+        return session
+    }
+
+    mutating func appendPhoto(_ data: Data) throws {
+        let photo = SessionPhoto(position: (photos.last?.position ?? 0) + 1, data: data)
+        try SessionPhoto.validate(photos + [photo], for: id)
+        photos.append(photo)
+    }
 
     func breakdownTotal(for entry: Entry) -> Decimal? {
         var total = Decimal.zero
@@ -123,6 +181,8 @@ extension Entry {
 }
 
 extension GameSession {
+    private enum LegacyPhotoKey: String, CodingKey { case photo }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -131,7 +191,15 @@ extension GameSession {
         entries = try container.decode([Entry].self, forKey: .entries)
         rating = try container.decode(Int.self, forKey: .rating)
         notes = try container.decode(String.self, forKey: .notes)
-        photo = try container.decodeIfPresent(Data.self, forKey: .photo)
+        if let gallery = try container.decodeIfPresent([SessionPhoto].self, forKey: .photos) {
+            photos = gallery.sorted(by: SessionPhoto.precedes)
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyPhotoKey.self)
+            if let photo = try legacy.decodeIfPresent(Data.self, forKey: .photo) {
+                photos = [.legacy(photo, sessionID: id)]
+            }
+        }
+        try SessionPhoto.validate(photos, for: id)
         scoreFormat = try container.decodeIfPresent(ScoreFormat.self, forKey: .scoreFormat) ?? .single
         scoreCategories = try container.decodeIfPresent([ScoreCategory].self, forKey: .scoreCategories) ?? []
     }

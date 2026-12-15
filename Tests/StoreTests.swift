@@ -46,7 +46,7 @@ struct StoreTests {
             game: "Synthetic game", date: Date(timeIntervalSince1970: 1_700_000_000),
             entries: [Entry(playerID: me.id, isWinner: true),
                       Entry(playerID: friend.id, score: "37", subtotals: [retainedCategory.id: "10"])],
-            rating: 4, notes: "Synthetic notes", photo: Data([0x01, 0x02, 0x03]),
+            rating: 4, notes: "Synthetic notes", photos: [SessionPhoto(data: Data([0x01, 0x02, 0x03]))],
             scoreCategories: [retainedCategory]
         )
         try store.save(session, players: [me, friend, friend])
@@ -62,7 +62,7 @@ struct StoreTests {
         session.game = "Synthetic edited game"
         session.entries[0].score = "81"
         session.entries[1].isWinner = true
-        session.photo = nil
+        session.photos = []
         session.scoreFormat = .breakdown
         try store.save(session, players: [friend])
         try check(JournalStore(url: url).data.sessions == [session],
@@ -187,6 +187,8 @@ struct StoreTests {
         let cases: [(String, (URL) async throws -> Void)] = [
             ("migration and idempotent retry", SyncStorageScenarios.migrationAndRetry),
             ("deterministic conflicts and deletions", SyncStorageScenarios.conflictsAndDeletions),
+            ("ordered gallery, older clients and offline edits", SyncStorageScenarios.gallerySync),
+            ("photo limit conflict and recovery", SyncStorageScenarios.galleryCapacityConflict),
             ("sign-out, account switching, disconnection and in-flight cancellation", SyncStorageScenarios.accountIsolation)
         ]
         for (name, test) in cases {

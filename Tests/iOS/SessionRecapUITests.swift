@@ -225,7 +225,8 @@ final class SessionRecapUITests: XCTestCase {
         }
         let date = Date(timeIntervalSince1970: 1_700_000_000 - TimeInterval(daysEarlier * 86_400))
         return GameSession(game: game, date: date, entries: entries,
-                           rating: 4, notes: "Synthetic private rematch notes", photo: photo)
+                           rating: 4, notes: "Synthetic private rematch notes",
+                           photos: photo.map { [SessionPhoto(data: $0)] } ?? [])
     }
 
     private func launch(journalWith sessions: [GameSession], analytics: String? = nil) throws -> XCUIApplication {

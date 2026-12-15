@@ -60,6 +60,11 @@ import Observation
         }
     }
 
+    func recordDiscard(of draft: GameSession, creationSource: SessionCreationSource) {
+        guard !data.sessions.contains(where: { $0.id == draft.id }) else { return }
+        analytics.capture(.sessionEditorDiscarded(source: creationSource))
+    }
+
     func renameMe(_ name: String) throws {
         var next = data
         if let index = next.players.firstIndex(where: \.isMe), next.players[index].name != name {

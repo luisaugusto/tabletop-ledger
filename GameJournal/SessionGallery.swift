@@ -156,9 +156,8 @@ private struct SessionPhotoBrowser: View {
         _selected = State(initialValue: firstID)
     }
 
-    private var index: Int { photos.firstIndex { $0.id == selected } ?? 0 }
-
     var body: some View {
+        let page = SessionPhotoPage(photos: photos, selected: selected)
         NavigationStack {
             VStack(spacing: 0) {
                 TabView(selection: $selected) {
@@ -176,18 +175,18 @@ private struct SessionPhotoBrowser: View {
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .accessibilityIdentifier("session-photo-pages")
 
-                if photos.count > 1 {
+                if page.showsControls {
                     HStack {
-                        pageButton("Previous photo", symbol: "chevron.left", target: index - 1)
+                        pageButton("Previous photo", symbol: "chevron.left", target: page.previousID)
                         Spacer()
-                        pageButton("Next photo", symbol: "chevron.right", target: index + 1)
+                        pageButton("Next photo", symbol: "chevron.right", target: page.nextID)
                     }
                     .padding(.horizontal, 22)
                     .padding(.bottom, 8)
                 }
             }
             .background(Color.black.ignoresSafeArea())
-            .navigationTitle("\(index + 1) of \(photos.count)")
+            .navigationTitle("\(page.number) of \(photos.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -200,11 +199,10 @@ private struct SessionPhotoBrowser: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func pageButton(_ title: LocalizedStringKey, symbol: String, target: Int) -> some View {
-        let enabled = photos.indices.contains(target)
-        return Button {
-            guard enabled else { return }
-            withAnimation { selected = photos[target].id }
+    private func pageButton(_ title: LocalizedStringKey, symbol: String, target: UUID?) -> some View {
+        Button {
+            guard let target else { return }
+            withAnimation { selected = target }
         } label: {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)
@@ -214,7 +212,7 @@ private struct SessionPhotoBrowser: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.4)
+        .disabled(target == nil)
+        .opacity(target == nil ? 0.4 : 1)
     }
 }

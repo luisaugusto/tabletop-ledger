@@ -75,9 +75,9 @@ class FingerprintTests(unittest.TestCase):
         self.assertEqual(configuration, "Release")
         return value
 
-    def test_excludes_documentation_sym_workflow_and_test_edits(self):
+    def test_excludes_documentation_non_app_sources_ci_and_test_edits(self):
         before = self.digest()
-        for name in ("README.md", "docs/testflight.md", ".symphony-design/mock.swift", "WORKFLOW.md",
+        for name in ("README.md", "docs/testflight.md", "Examples/Mock.swift", "CONTRIBUTING.md",
                      ".github/workflows/testflight.yml", "scripts/ci/foundation-tests.sh", "Tests/iOS/NewTests.swift",
                      "GameJournal/README.md"):
             self.put(name, "unshipped edit")

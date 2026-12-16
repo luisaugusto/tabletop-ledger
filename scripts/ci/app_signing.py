@@ -14,6 +14,7 @@ import uuid
 PROJECT = "GameJournal.xcodeproj"
 TARGET = "GameJournal"
 APP_TYPE = "com.apple.product-type.application"
+PREVIEW_BUNDLE = "app.luis.GameJournal.preview"
 
 
 def scoped_settings(project, configuration, values, resource=None):
@@ -33,6 +34,9 @@ def scoped_settings(project, configuration, values, resource=None):
             del settings[name]
     settings.update(values)
 
+    if "LEDGER_FIREBASE_APP_DIR" in values:
+        require_preview_client(objects, targets[0])
+
     if resource:
         # Copy the CI-only file through Xcode's resource phase before signing.
         phases = [objects[key] for key in targets[0]["buildPhases"]]
@@ -43,6 +47,21 @@ def scoped_settings(project, configuration, values, resource=None):
         objects[build] = {"isa": "PBXBuildFile", "fileRef": reference}
         objects[root["mainGroup"]]["children"].append(reference)
         resources["files"].append(build)
+
+
+def require_preview_client(objects, target):
+    """Preview must enable the existing Firebase resource exactly once."""
+    products = {objects[key].get("productName") for key in target.get("packageProductDependencies", [])}
+    if "FirebaseAppCheck" not in products:
+        raise ValueError("The reviewed PR must include the authenticated Firebase App Check catalog client.")
+    phases = [objects[key] for key in target["buildPhases"] if objects[key]["isa"] == "PBXResourcesBuildPhase"]
+    if len(phases) != 1:
+        raise ValueError("Expected one Copy Bundle Resources phase on the Preview app.")
+    files = [objects[key] for key in phases[0]["files"]]
+    refs = [objects[file["fileRef"]] for file in files if "fileRef" in file]
+    sources = [ref.get("sourceTree") for ref in refs if ref.get("path") == "GoogleService-Info.plist"]
+    if sources != ["LEDGER_FIREBASE_APP_DIR"]:
+        raise ValueError("Expected the client's single Firebase resource for the Preview app.")
 
 
 def signing_values(team, profile, build):
@@ -85,9 +104,24 @@ def temporary_app_settings(source, configuration, values, *, resource=None):
         replace_project(path, original, mode)
 
 
-def archive_preview(source, team, profile, build, bundle, archive, derived):
+def archive_preview(source, team, profile, build, bundle, archive, derived, catalog_dir=None):
     settings = dict(signing_values(team, profile, build), PRODUCT_BUNDLE_IDENTIFIER=bundle,
                     INFOPLIST_KEY_CFBundleDisplayName="Ledger Preview")
+    catalog = Path(catalog_dir) if catalog_dir else None
+    if catalog:
+        if bundle != PREVIEW_BUNDLE:
+            raise ValueError("The authenticated Preview catalog requires the dedicated Preview bundle.")
+        resource = catalog / "GoogleService-Info.plist"
+        if not resource.is_file() or resource.is_symlink():
+            raise ValueError("Missing protected Preview Firebase configuration.")
+        settings.update(
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS="$(inherited) LEDGER_ATTESTED_CATALOG",
+            CODE_SIGN_ENTITLEMENTS=str(catalog / "Preview.entitlements"),
+            ICLOUD_CONTAINER_IDENTIFIER="iCloud." + bundle,
+            INFOPLIST_FILE=str(catalog / "PreviewInfo.plist"),
+            LEDGER_FIREBASE_APP_DIR=str(catalog.resolve()),
+            INCLUDED_SOURCE_FILE_NAMES="$(inherited) GoogleService-Info.plist",
+        )
     with temporary_app_settings(source, "Release", settings):
         subprocess.run([
             "xcodebuild", "-quiet", "-project", str(Path(source) / PROJECT), "-scheme", TARGET,

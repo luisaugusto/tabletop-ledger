@@ -441,7 +441,13 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(count.wait(for: \.isHittable, toEqual: true, timeout: 8))
         count.tap()
         XCTAssertTrue(app.buttons["stop-counting"].waitForExistence(timeout: 5))
-        app.tabBars.buttons["Me"].tap()
+
+        let detail = app.navigationBars["Shared session"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        detail.buttons["Back"].tap()
+        let me = app.tabBars.buttons["Me"]
+        XCTAssertTrue(me.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        me.tap()
         let played = app.buttons["profile.games-played"]
         XCTAssertTrue(played.waitForExistence(timeout: 8))
         XCTAssertEqual(played.value as? String, "1")
@@ -451,14 +457,20 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue((weekly.value as? String)?.hasPrefix("1 session over 12 weeks") == true)
         XCTAssertTrue(game.label.contains("Lantern Grove"))
         capture("confirmed-profile")
+
         app.tabBars.buttons["History"].tap()
-        let menu = app.buttons["shared-session-actions"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        let recent = app.buttons["history-shared-session"]
+        XCTAssertTrue(recent.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        recent.tap()
+        let menu = detail.buttons["shared-session-actions"]
+        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 8))
         menu.tap()
         app.buttons["Remove from my view"].tap()
         app.alerts["Remove shared session?"].buttons["Remove"].tap()
         XCTAssertTrue(menu.waitForNonExistence(timeout: 8))
-        app.tabBars.buttons["Me"].tap()
+
+        XCTAssertTrue(me.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        me.tap()
         XCTAssertTrue(played.waitForExistence(timeout: 8))
         XCTAssertEqual(played.value as? String, "0")
         XCTAssertTrue((weekly.value as? String)?.hasPrefix("0 sessions over 12 weeks") == true)

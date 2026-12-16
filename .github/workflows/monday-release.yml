@@ -29,6 +29,7 @@ jobs:
       id-token: write
     env:
       TESTFLIGHT_RELEASE_CANDIDATE: 'true'
+      LEDGER_CATALOG_APPROVED_SHA256: ${{ vars.LEDGER_CATALOG_APPROVED_SHA256 }}
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
     outputs:
       planner: ${{ steps.plan.outputs.planner }}
@@ -44,6 +45,10 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          LEDGER_FIREBASE_PROJECT_ID: ${{ vars.LEDGER_FIREBASE_PROJECT_ID }}
+          LEDGER_FIREBASE_PROJECT_NUMBER: ${{ vars.LEDGER_FIREBASE_PROJECT_NUMBER }}
+          LEDGER_FIREBASE_PRODUCTION_APP_ID: ${{ vars.LEDGER_FIREBASE_PRODUCTION_APP_ID }}
+          LEDGER_PRODUCTION_FIREBASE_PLIST_BASE64: ${{ vars.LEDGER_CATALOG_APPROVED_SHA256 && secrets.LEDGER_PRODUCTION_FIREBASE_PLIST_BASE64 || '' }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
@@ -119,6 +124,7 @@ jobs:
       - name: Wait for Apple and select the exact processed iOS build
         env:
           TESTFLIGHT_RELEASE_CANDIDATE: 'true'
+          LEDGER_CATALOG_APPROVED_SHA256: ${{ vars.LEDGER_CATALOG_APPROVED_SHA256 }}
           RELEASE_INTENT: ${{ needs.candidate.outputs.intent }}
           RELEASE_DRAFT: ${{ needs.candidate.outputs.draft }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}

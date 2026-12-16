@@ -10,6 +10,7 @@ import sys
 import tempfile
 import zipfile
 
+import production_catalog as catalog
 from app_signing import temporary_app_settings
 from testflight import (INTENT, output, report, require_monday_runner, run_archive_command,
                         validate_candidate, verify_app, verify_archive)
@@ -46,7 +47,17 @@ def verify_ipa(ipa, intent):
         apps = [name for name in bundle.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", name)]
         if len(apps) != 1:
             raise ValueError("Expected one application in the exported production IPA.")
-        verify_app(plistlib.loads(bundle.read(apps[0])), intent)
+        info = plistlib.loads(bundle.read(apps[0]))
+        verify_app(info, intent)
+        if intent.get("catalog"):
+            # Export can re-sign the app. Check the actual IPA before returning
+            # its path to the NoMac sender.
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(apps[0]).parent
+                for name in (catalog.PLIST, info["CFBundleExecutable"]):
+                    bundle.extract(str(root / name), directory)
+                app = Path(directory) / root
+                catalog.verify_catalog(app, app / info["CFBundleExecutable"], intent)
 
 
 def archive(intent, scratch):
@@ -61,7 +72,9 @@ def archive(intent, scratch):
     options.write_bytes(plistlib.dumps(export_options(team)))
     archive_path = scratch / "GameJournal.xcarchive"
     config = intent["configuration"]
-    with temporary_app_settings(Path.cwd(), config, managed_settings(intent, team)):
+    settings = managed_settings(intent, team)
+    resource = catalog.prepare_archive(intent, settings, scratch)
+    with temporary_app_settings(Path.cwd(), config, settings, resource=resource):
         run_archive_command([
             "xcodebuild", "-quiet", *archive_arguments(config), "-archivePath", str(archive_path),
             "-derivedDataPath", str(scratch / "DerivedData"), "archive",

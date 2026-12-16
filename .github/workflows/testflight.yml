@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '23 17 * * *'
   workflow_dispatch:
+    inputs:
+      attested_catalog_internal_only:
+        description: Test authenticated catalog on iPhone (TestFlight Internal Only)
+        type: boolean
+        default: false
   workflow_call:
     # The caller must name each secret. The upload job's protected environment
     # supplies the production values and takes precedence over caller values.
@@ -54,6 +59,8 @@ jobs:
       build_number: ${{ steps.publish.outputs.build_number || steps.plan.outputs.build_number }}
     env:
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      LEDGER_CATALOG_APPROVED_SHA256: ${{ vars.LEDGER_CATALOG_APPROVED_SHA256 }}
+      LEDGER_CATALOG_INTERNAL_ONLY: ${{ inputs.attested_catalog_internal_only && 'true' || 'false' }}
       ASC_INTERNAL_GROUP_ID: ${{ vars.ASC_INTERNAL_GROUP_ID }}
       TESTFLIGHT_RELEASE_CANDIDATE: ${{ inputs.release_candidate && 'true' || 'false' }}
     steps:
@@ -66,6 +73,10 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          LEDGER_FIREBASE_PROJECT_ID: ${{ vars.LEDGER_FIREBASE_PROJECT_ID }}
+          LEDGER_FIREBASE_PROJECT_NUMBER: ${{ vars.LEDGER_FIREBASE_PROJECT_NUMBER }}
+          LEDGER_FIREBASE_PRODUCTION_APP_ID: ${{ vars.LEDGER_FIREBASE_PRODUCTION_APP_ID }}
+          LEDGER_PRODUCTION_FIREBASE_PLIST_BASE64: ${{ (inputs.attested_catalog_internal_only || vars.LEDGER_CATALOG_APPROVED_SHA256) && secrets.LEDGER_PRODUCTION_FIREBASE_PLIST_BASE64 || '' }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}

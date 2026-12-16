@@ -30,7 +30,8 @@ struct StoreTests {
         var events: [ProductEvent] = []
         var analyticsEnabled = true
         let analytics = ProductAnalytics { events.append($0) }.gated { analyticsEnabled }
-        let manualCreation = ProductEvent.sessionCreated(source: .manual, scoreMode: .single)
+        let manualCreation = ProductEvent.sessionCreated(source: .manual, scoreMode: .single,
+                                                         gameName: .manual(.notSearched), catalogLinked: false)
         let url = root.appendingPathComponent("synthetic.json")
         let store = JournalStore(url: url, analytics: analytics)
         try check(store.error == nil && store.data.sessions.isEmpty, "New journal starts empty")
@@ -109,7 +110,10 @@ struct StoreTests {
         try check(unwritable.data.players == originalPlayers && unwritable.data.sessions.isEmpty,
                   "Disk write failures do not commit in-memory changes")
         try check(!FileManager.default.fileExists(atPath: missingParentURL.path), "Failed write creates no journal")
-        let expectedCreations: [ProductEvent] = [manualCreation, .sessionCreated(source: .playAgain, scoreMode: .single)]
+        let expectedCreations: [ProductEvent] = [
+            manualCreation,
+            .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .playAgain, catalogLinked: false)
+        ]
         try check(events == expectedCreations,
                   "Only successful creations capture events, with their original source and Single score")
 
@@ -126,7 +130,9 @@ struct StoreTests {
         try scoring.save(scored, players: [me, friend])
         let breakdown = JournalStore(url: scoringURL)
         try check(breakdown.data.sessions == [scored], "Breakdown format and both sets of scores survive reopening")
-        let expectedWithBreakdown = expectedCreations + [.sessionCreated(source: .manual, scoreMode: .breakdown)]
+        let expectedWithBreakdown = expectedCreations + [
+            .sessionCreated(source: .manual, scoreMode: .breakdown, gameName: .manual(.notSearched), catalogLinked: false)
+        ]
         try check(events == expectedWithBreakdown, "A new manual save captures Score breakdown when selected")
 
         try testManualSessionAndDiscard(at: root.appendingPathComponent("manual.json"))
@@ -249,7 +255,10 @@ struct StoreTests {
                   "Focusing an existing title can suggest that saved title")
         try check(SessionHistoryCount.accessibilityLabel(for: reopened.data.sessions.count) == "3 logged sessions",
                   "The profile counts only saved sessions")
-        try check(events == [.sessionEditorDiscarded(source: .manual), .sessionCreated(source: .manual, scoreMode: .single)],
+        try check(events == [
+            .sessionEditorDiscarded(source: .manual),
+            .sessionCreated(source: .manual, scoreMode: .single, gameName: .manual(.notSearched), catalogLinked: false)
+        ],
                   "Seeding, discarded edits and reopening emit nothing beyond the new draft discard and manual creation")
         print("PASS: manual title, score, roster, draft and edit discard isolation, exact analytics on reload")
     }
@@ -400,7 +409,10 @@ struct StoreTests {
         try store.save(replay, players: [], creationSource: .playAgain)
         try expectFailure { try unwritable.save(session, players: []) }
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
-        try check(sink.events == [.playAgainUsed, .sessionCreated(source: .playAgain, scoreMode: .single)],
+        try check(sink.events == [
+            .playAgainUsed,
+            .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .playAgain, catalogLinked: false)
+        ],
                   "The sink gets one event per action and one creation per successful insert")
         try check(consent.captureSyncFailure(.creatorMissing, step: .listChanges), "Consent enables handled sync errors")
         try check(sink.syncFailures == ["CK-CREATOR-MISSING:list_changes"], "Sync error uses only allowlisted diagnostic and step")
@@ -432,6 +444,7 @@ struct StoreTests {
 
         consent.setSharing(false)
         consent.setSharing(false)
+        try store.save(session.playAgainDraft(), players: [], gameName: .manual(.resultsShown))
         analytics.capture(.playAgainUsed)
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
         try check(!consent.captureSyncFailure(.creatorMismatch, step: .listChanges), "Withdrawal blocks sync errors")

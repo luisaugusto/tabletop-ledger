@@ -39,18 +39,11 @@ Every selected winner receives one win. Win-rate denominators include only sessi
 - [ ] Confirm that Ledger’s intended distribution qualifies for keyless noncommercial use under the current [BGDB API terms](https://theboardgamedb.com/api-terms). Check attribution, quotas and [caching requirements](https://docs.theboardgamedb.com/guides/limits-and-caching/) before shipping.
 - [ ] In an authorized live check, paste `Dune` and `Parks Europe` once each into the editor. Compare the [suggest response](https://docs.theboardgamedb.com/reference/operations/suggest_games/) with the displayed games and years. Check that expansion-only matches stay out of the list. Stop on a rate limit. Automated tests use synthetic responses.
 
-### Authenticated game suggestions (disabled)
+### Authenticated game suggestions (off by default)
 
-Debug and Release use keyless suggestions. Only the Swift compilation condition `LEDGER_ATTESTED_CATALOG` selects the backend. That route sends a JSON search to `POST https://api.luis.app/api/board-games` with a current Firebase App Check token. Searches require at least two trimmed characters, at most 100 UTF-16 code units and no control characters. The backend owns caching and provider key rotation.
+Shared Simulator downloads and standard builds use keyless suggestions. The Swift compilation condition `LEDGER_ATTESTED_CATALOG` selects `POST https://api.luis.app/api/board-games` for production, Ledger Preview TestFlight and a separately enabled local Debug Simulator. The [setup and live verification guide](docs/authenticated-catalog.md) covers the two Firebase registrations, private Simulator setup, backend requirements and rollout checks.
 
-App Attest requires a supported physical device, the production bundle and a non-Debug build. Without proof, local titles and manual saving remain available. The app never retries through another endpoint. A 401 requests fresh proof on the next edit. A 429 pauses searches across editors for `Retry-After`.
-
-Before distribution, complete these checks in a separately authorized rollout.
-
-- [ ] Confirm the [BGDB plan](https://theboardgamedb.com/pricing) permits Ledger’s use. Verify attribution, caching, shared quota, timeouts, a scoped abuse limit and a short token lifetime.
-- [ ] Verify the redeployed backend uses its secret manager and checks the exact Firebase project and iOS app. Check that staging rejects missing proof with 401. Resolve any `503 catalog_not_configured` before device testing.
-- [ ] Supply the public Firebase registration (`GoogleService-Info.plist`) outside source control and verify App Attest. In an isolated device build, check one Dune search, publication years, linked selection and offline saving. Confirm the provider key never appears in the app or its requests. Stop on rate limit. Expansion reads await [#164](https://github.com/tabletop-ledger/tabletop-ledger/issues/164).
-- [ ] Update the privacy disclosure for Ledger’s server and App Check. Keep queries, credentials, identifiers and headers out of logs. Monitor upstream 429s per actual BGDB attempt by operation using `board_game_provider_request`, excluding authentication failures, cache hits and cooldowns. Keep [app diagnostics](docs/product-analytics.md) separate.
+The app sends a JSON search and a current Firebase App Check token. Searches require at least two trimmed characters, at most 100 UTF-16 code units and no control characters. When proof or search fails, recent titles and manual saves still work. The app never retries through another endpoint. A 401 requests fresh proof on the next edit. A 429 pauses searches across editors for `Retry-After`. Expansion reads await [#164](https://github.com/tabletop-ledger/tabletop-ledger/issues/164).
 
 ## TestFlight
 

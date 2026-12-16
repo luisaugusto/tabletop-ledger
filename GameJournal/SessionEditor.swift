@@ -229,7 +229,7 @@ struct SessionEditor: View {
                 // Only typing starts a search. Focusing or choosing a saved title stays local.
                 guard session.game != value else { return }
                 session.game = value
-                if gameNameFocused { titleSearch.update(value, catalog: gameCatalog) }
+                titleSearch.update(value, catalog: gameNameFocused ? gameCatalog : nil)
             }))
                 .accessibilityLabel("Game name")
                 .textInputAutocapitalization(.words)
@@ -256,7 +256,7 @@ struct SessionEditor: View {
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Theme.forest)
                         .accessibilityAddTraits(.isHeader)
-                    GameTitleSuggestions(titles: titles, select: selectTitle)
+                    GameTitleSuggestions(titles: titles) { selectTitle($0, from: .recent) }
                 }
                 if !titleSearch.matches.isEmpty {
                     Link(destination: URL(string: "https://theboardgamedb.com/")!) {
@@ -264,7 +264,8 @@ struct SessionEditor: View {
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(Theme.forest)
                     }
-                    GameTitleSuggestions(titles: titleSearch.matches, select: selectTitle)
+                    GameTitleSuggestions(titles: titleSearch.matches) { selectTitle($0, from: .catalog) }
+                        .onAppear { titleSearch.didShowMatches() }
                 } else if let gameCatalog {
                     Group {
                         if gameCatalog.usesBackend {
@@ -280,9 +281,9 @@ struct SessionEditor: View {
         }
     }
 
-    private func selectTitle(_ suggestion: GameTitleSuggestion) {
-        finishTitleEntry()
-        session.selectGame(suggestion)
+    private func selectTitle(_ suggestion: GameTitleSuggestion, from list: GameTitleSearch.Selection) {
+        titleSearch.select(suggestion, from: list, in: &session)
+        gameNameFocused = false
     }
 
     private func finishTitleEntry() {
@@ -591,6 +592,7 @@ struct SessionEditor: View {
         do {
             let sessionPlayers = players.filter { player in session.entries.contains { $0.playerID == player.id } }
             try store.save(session, players: sessionPlayers, creationSource: creationSource,
+                           gameName: titleSearch.gameNameEntry(for: session.game),
                            photoBaseline: isEdit ? photoBaseline : nil)
             if isEdit { PostHogSDK.shared.capture("session_saved", properties: [
                 "is_edit": isEdit,

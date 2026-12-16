@@ -6,25 +6,66 @@ import Foundation
 /// Initialized only for an eligible search in a build that explicitly selects the backend.
 @MainActor
 enum CatalogAppCheck {
-    private static var eligibleBuild: Bool {
-        #if LEDGER_ATTESTED_CATALOG && !DEBUG && !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
-        return Bundle.main.bundleIdentifier == ProductAnalytics.productionBundleID
+    enum Provider { case appAttest, simulatorDebug }
+
+    static var configuration: (provider: Provider, factory: AppCheckProviderFactory)? {
+        #if LEDGER_ATTESTED_CATALOG && DEBUG && targetEnvironment(simulator) && LEDGER_LOCAL_CATALOG_DEBUG
+        return (.simulatorDebug, AppCheckDebugProviderFactory())
+        #elseif LEDGER_ATTESTED_CATALOG && !DEBUG && !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
+        guard DCAppAttestService.shared.isSupported else { return nil }
+        return (.appAttest, AppAttestProviderFactory())
         #else
-        return false
+        return nil
         #endif
     }
 
-    private static let client: AppCheck? = {
-        // Never inherit a default, debug or DeviceCheck provider from another configuration.
-        guard eligibleBuild, DCAppAttestService.shared.isSupported,
-              FirebaseApp.allApps?.isEmpty != false,
-              let path = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
-              let options = FirebaseOptions(contentsOfFile: path),
-              options.bundleID == ProductAnalytics.productionBundleID,
-              options.googleAppID.wholeMatch(of: #/1:[0-9]+:ios:[0-9a-fA-F]+/#) != nil,
-              options.projectID?.isEmpty == false, options.apiKey?.isEmpty == false else { return nil }
+    // Read the required fields explicitly. Missing or mistyped values in a plist must
+    // fail before Firebase sees them, including fields its API assumes are non-null.
+    private struct Registration: Decodable {
+        let bundleID, appID, projectID, senderID, apiKey: String
 
-        AppCheck.setAppCheckProviderFactory(AppAttestProviderFactory())
+        enum CodingKeys: String, CodingKey {
+            case bundleID = "BUNDLE_ID"
+            case appID = "GOOGLE_APP_ID"
+            case projectID = "PROJECT_ID"
+            case senderID = "GCM_SENDER_ID"
+            case apiKey = "API_KEY"
+        }
+    }
+
+    static func options(for provider: Provider, bundleID: String?, pins: [String: String],
+                        plist: Data) -> FirebaseOptions? {
+        let previewBundle = "app.luis.GameJournal.preview"
+        guard let bundleID, bundleID == previewBundle || bundleID == ProductAnalytics.productionBundleID,
+              provider == .appAttest || bundleID == previewBundle,
+              let number = pins["ProjectNumber"], number.wholeMatch(of: #/[0-9]+/#) != nil,
+              let preview = pins["PreviewAppID"], let production = pins["ProductionAppID"],
+              preview != production, [preview, production].allSatisfy({
+                  $0.hasPrefix("1:\(number):ios:") && $0.wholeMatch(of: #/1:[0-9]+:ios:[0-9a-fA-F]+/#) != nil
+              }),
+              let registration = try? PropertyListDecoder().decode(Registration.self, from: plist),
+              registration.bundleID == bundleID, registration.senderID == number,
+              !registration.projectID.isEmpty, registration.projectID == pins["ProjectID"],
+              registration.appID == (bundleID == previewBundle ? preview : production),
+              !registration.apiKey.isEmpty else { return nil }
+
+        let options = FirebaseOptions(googleAppID: registration.appID, gcmSenderID: number)
+        options.bundleID = bundleID
+        options.projectID = registration.projectID
+        options.apiKey = registration.apiKey
+        return options
+    }
+
+    private static let client: AppCheck? = {
+        // Never inherit a provider or registration configured by another feature.
+        guard let configuration, FirebaseApp.allApps?.isEmpty != false,
+              let pins = Bundle.main.object(forInfoDictionaryKey: "LedgerCatalogFirebase") as? [String: String],
+              let url = Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist"),
+              let data = try? Data(contentsOf: url),
+              let options = options(for: configuration.provider, bundleID: Bundle.main.bundleIdentifier,
+                                    pins: pins, plist: data) else { return nil }
+
+        AppCheck.setAppCheckProviderFactory(configuration.factory)
         FirebaseApp.configure(options: options)
         guard let app = FirebaseApp.app() else { return nil }
         return AppCheck.appCheck(app: app)

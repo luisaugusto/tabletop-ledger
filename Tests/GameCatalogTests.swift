@@ -55,8 +55,11 @@ extension StoreTests {
         try await testBackendFailures(in: root)
         try await testBackendCooldownAndCancellation()
         try await testCachingAndRateLimits()
+        try await testEmptySearchAttribution()
         try await testFailuresAndManualEntry(in: root)
         try await testCatalogPersistence(matches, in: root)
+        try await testSavedGameNames(in: root)
+        try testGameNameProperties()
     }
 
     private static func testTitleSearch() async throws -> [GameTitleSuggestion] {
@@ -92,6 +95,7 @@ extension StoreTests {
         try check(calls.isEmpty, "No request before debounce expires")
         clock.resume()
         await late.waitUntilPaused()
+        try check(search.gameNameEntry(for: "Parks Europe") == .manual(.pending), "An in-flight request has no result")
         search.update("  Dun + & #\n", catalog: client)
         await clock.waitUntilPaused()
         try check(calls.count == 1 && first?.isCancelled == true, "Changing the query cancels the in-flight request")
@@ -110,8 +114,16 @@ extension StoreTests {
         try check(games.map(\.label) == ["Dune (2019)", "Dune (1979)", "Dune (1984)", "Standalone Cards", "Fifth"],
                   "Filter non-games before limiting, retain each edition and omit missing years")
         try check(games.compactMap(\.bgdb?.id) == ["a", "b", "42", "c", "d"], "Preserve stable IDs in provider order")
+        try check(search.gameNameEntry(for: "Dun + & #") == .manual(.pending),
+                  "Fetching matches alone does not mean they appeared")
+        search.didShowMatches()
+        search.update("Dun + & #", catalog: client)
         late.resume()
         await first?.value
+        try check(search.gameNameEntry(for: "Dun + & #") == .manual(.resultsShown),
+                  "Keep the displayed result for the final trimmed query despite stale completions")
+        try check(search.gameNameEntry(for: "Different") == .manual(.notSearched),
+                  "Never attribute another title's results at save time")
         try check(search.matches == games && failures.isEmpty, "A late response cannot replace results or cause a failure")
 
         search.update("Another", catalog: client)
@@ -122,6 +134,9 @@ extension StoreTests {
         clock.resume()
         await pending?.value
         try check(pending?.isCancelled == true && calls.count == 2, "Ending entry cancels pending work")
+        search.didShowMatches()
+        try check(search.gameNameEntry(for: "Another") == .manual(.pending),
+                  "A cancelled debounce cannot inherit an old list or become a no-match")
         print("PASS: deterministic title debounce, cancellation, stale response, request and BGDB filtering")
         return games
     }
@@ -137,6 +152,7 @@ extension StoreTests {
         search.update("  G\n", catalog: client)
         await search.pending?.value
         try check(search.pending == nil && queries.isEmpty, "One trimmed character schedules no lookup")
+        try check(search.gameNameEntry(for: "G") == .manual(.notSearched), "Below the threshold is not a search")
         search.update("  Go\n", catalog: client)
         await search.pending?.value
         try check(queries == ["Go"], "Two trimmed characters trigger one catalog query")
@@ -183,6 +199,8 @@ extension StoreTests {
         let search = GameTitleSearch { _ in }
         let query = #"Dune + "A&B" #1"#
         for attempt in 1...2 {
+            // Start a new edit. Repeating an active normalized query is coalesced.
+            if attempt > 1 { search.cancel() }
             search.update("  \(query)\n", catalog: client)
             await search.pending?.value
             try check(requests.count == attempt && proofs == attempt, "No client-side POST cache or extra requests")
@@ -240,13 +258,19 @@ extension StoreTests {
         let url = root.appendingPathComponent("backend-manual.json")
         let store = JournalStore(url: url)
         var session = GameSession(entries: [Entry(playerID: store.me.id)])
+        let search = GameTitleSearch { _ in }
         for index in 1...10 {
             session.game = "Synthetic title \(index)"
-            let matches = await client.suggestions(for: session.game)
-            try check(matches.isEmpty && sent == max(0, index - 3), "Proof required, no retry, redirect or fallback")
-            try store.save(session, players: [])
-            try check(JournalStore(url: url).data.sessions == [session] && session.bgdb == nil,
-                      "Manual saves survive proof, backend and transport failures")
+            search.update(session.game, catalog: client)
+            await search.pending?.value
+            let entry = search.gameNameEntry(for: session.game)
+            try check(entry == .manual(index == 10 ? .noResults : .unavailable) && search.matches.isEmpty
+                      && sent == max(0, index - 3), "Proof required, no retry, redirect or fallback, distinct empty result")
+            try store.save(session, players: [], gameName: entry)
+            let reopened = JournalStore(url: url).data.sessions
+            let recent = GameSession.recentTitles(in: reopened, matching: "Synthetic title")
+            try check(reopened == [session] && session.bgdb == nil && recent.first?.name == session.game,
+                      "Manual saves and local recents survive proof, backend and transport failures")
         }
         try check(refreshes.count == 10 && refreshes.indices.filter { refreshes[$0] } == [4],
                   "Only the next query after 401 forces refresh")
@@ -291,11 +315,14 @@ extension StoreTests {
 
         editor.update("Awaiting proof", catalog: client)
         await proof.waitUntilPaused()
-        _ = await client.suggestions(for: "Another editor")
+        let rejected = await client.suggestions(for: "Another editor")
         proof.resume()
         await editor.pending?.value
         now.addTimeInterval(4)
-        _ = await client.suggestions(for: "Still limited")
+        let limited = await client.suggestions(for: "Still limited")
+        try check(rejected == .rateLimited && limited == .rateLimited
+                  && editor.gameNameEntry(for: "Awaiting proof") == .manual(.rateLimited),
+                  "A 429 and cooldown during proof acquisition both preserve rate-limit attribution")
         try check(sent == 1 && proofs == 3 && failures == [.init(.rateLimited, status: 429)],
                   "Cooldown blocks pending requests and new proof acquisition across editors")
         now.addTimeInterval(1)
@@ -316,10 +343,12 @@ extension StoreTests {
         }
         _ = await client.suggestions(for: "  D  ")
         try check(calls == 0, "The client also rejects short queries")
-        let games = await client.suggestions(for: " Dune ")
+        guard case let .games(games, false) = await client.suggestions(for: " Dune ") else {
+            throw Failure(description: "Expected fresh games")
+        }
         now.addTimeInterval(7)
         let cached = await client.suggestions(for: "Dune")
-        try check(!games.isEmpty && cached == games && calls == 1, "Reuse explicitly fresh suggestions")
+        try check(!games.isEmpty && cached == .games(games, cached: true) && calls == 1, "Reuse explicitly fresh suggestions")
         now.addTimeInterval(1)
         headers = ["Cache-Control": "max-age=30, NO-STORE"]
         _ = await client.suggestions(for: "Dune")
@@ -328,9 +357,13 @@ extension StoreTests {
 
         status = 429
         headers = ["Retry-After": "7"]
-        _ = await client.suggestions(for: "Dune")
+        let rejected = await client.suggestions(for: "Dune")
         now.addTimeInterval(6)
-        _ = await client.suggestions(for: "Parks Europe")
+        let search = GameTitleSearch { _ in }
+        search.update("Parks Europe", catalog: client)
+        await search.pending?.value
+        try check(rejected == .rateLimited && search.gameNameEntry(for: "Parks Europe") == .manual(.rateLimited),
+                  "Both 429 and cooldown are rate limited")
         let limited = CatalogFailure(.rateLimited, status: 429)
         try check(calls == 4 && failures == [limited], "One failure per cooldown across different titles")
         now.addTimeInterval(1)
@@ -343,8 +376,44 @@ extension StoreTests {
         status = 200
         headers = [:]
         let recovered = await client.suggestions(for: "Dune")
-        try check(calls == 6 && recovered == games, "Requests resume at Retry-After")
+        try check(calls == 6 && recovered == .games(games), "Requests resume at Retry-After")
         print("PASS: BGDB cache freshness, no-store and both Retry-After formats")
+    }
+
+    private static func testEmptySearchAttribution() async throws {
+        let late = Gate()
+        var calls = 0
+        let client = BGDBClient(now: { Date(timeIntervalSince1970: 0) }, report: { _ in }) { request in
+            calls += 1
+            switch calls {
+            case 2: await late.pause()
+            case 3: throw URLError(.timedOut)
+            default: break
+            }
+            return response(request, #"{"data":[{"kind":"family"}]}"#, headers: ["Cache-Control": "max-age=30"])
+        }
+        let search = GameTitleSearch { _ in }
+        search.update("Empty", catalog: client)
+        await search.pending?.value
+        search.cancel()
+        try check(search.gameNameEntry(for: " Empty ") == .manual(.noResults), "A filtered live response can be empty")
+        search.update("Empty", catalog: client)
+        await search.pending?.value
+        try check(search.gameNameEntry(for: "Empty") == .manual(.noResults, cached: true) && calls == 1,
+                  "An empty cache hit stays out of the live denominator")
+
+        search.update("Late", catalog: client)
+        let first = search.pending
+        await late.waitUntilPaused()
+        try check(search.gameNameEntry(for: "Late") == .manual(.pending), "New input invalidates the last empty result")
+        search.update("Final", catalog: client)
+        await search.pending?.value
+        late.resume()
+        await first?.value
+        search.cancel()
+        try check(search.gameNameEntry(for: "Final") == .manual(.unavailable),
+                  "A stale empty response cannot overwrite the latest failure")
+        print("PASS: empty catalog responses, cache hits and stale results after a failure")
     }
 
     private static func testFailuresAndManualEntry(in root: URL) async throws {
@@ -358,17 +427,26 @@ extension StoreTests {
             case 3: return response(request, #"{"data":[{"kind":"game","name":"Missing ID"}]}"#)
             case 4: throw URLError(.cancelled)
             case 5: return response(request, #"{"data":[]}"#)
+            case 6: return response(request, "", status: 204)
             default: return response(request, #"{"data":[{"kind":"expansion","name":"Parks Europe"}]}"#)
             }
         }
         let url = root.appendingPathComponent("manual-titles.json")
         let store = JournalStore(url: url)
         var manual = GameSession(entries: [Entry(playerID: store.me.id)])
-        for index in 1...6 {
+        let search = GameTitleSearch { _ in }
+        let outcomes: [GameNameEntry.Outcome] = [
+            .unavailable, .unavailable, .unavailable, .pending, .noResults, .noResults, .noResults
+        ]
+        for (index, outcome) in outcomes.enumerated() {
             manual.game = "Synthetic typed name \(index)"
-            let results = await client.suggestions(for: manual.game)
-            try check(results.isEmpty, "Failures and empty results leave the field available")
-            try store.save(manual, players: [])
+            search.update(manual.game, catalog: client)
+            await search.pending?.value
+            try check(search.matches.isEmpty, "Failures and empty results leave the field available")
+            search.cancel()
+            let entry = search.gameNameEntry(for: manual.game)
+            try check(entry == .manual(outcome), "Keep failures, cancelled searches and filtered empty results distinct")
+            try store.save(manual, players: [], gameName: entry)
             try check(JournalStore(url: url).data.sessions == [manual] && manual.bgdb == nil,
                       "Unlinked text survives saving and reopening after every lookup outcome")
         }
@@ -385,6 +463,105 @@ extension StoreTests {
         try check(CatalogFailure.sanitizedProperties(properties).isEmpty && failures[0].properties.count == 3,
                   "Reject arbitrary diagnostics and omit unavailable status")
         print("PASS: offline, HTTP, decoding, cancellation, empty results, sanitized diagnostics and free-text saves")
+    }
+
+    private static func testSavedGameNames(in root: URL) async throws {
+        var events: [ProductEvent] = []
+        let store = JournalStore(url: root.appendingPathComponent("titles.json"),
+                                 analytics: ProductAnalytics { events.append($0) })
+        let search = GameTitleSearch { _ in }
+        let client = BGDBClient(now: { Date(timeIntervalSince1970: 0) }, report: { _ in }) { request in
+            response(request, sample, headers: ["Cache-Control": "max-age=30"])
+        }
+        var draft = GameSession(entries: [Entry(playerID: store.me.id)])
+        func save(_ session: GameSession, using editor: GameTitleSearch, source: SessionCreationSource = .manual) throws {
+            try store.save(session, players: [], creationSource: source, gameName: editor.gameNameEntry(for: session.game))
+        }
+
+        search.update("Dun", catalog: client)
+        await search.pending?.value
+        search.didShowMatches()
+        let game = search.matches[0]
+        search.select(game, from: .catalog, in: &draft)
+        try check(events.isEmpty, "Typing, responses, display and selection emit no creation")
+        try save(draft, using: search)
+        let replay = draft.playAgainDraft()
+        try save(replay, using: GameTitleSearch(), source: .playAgain)
+
+        // The very same suggestion can appear in both lists.
+        var reused = draft.playAgainDraft()
+        search.select(game, from: .recent, in: &reused)
+        try save(reused, using: search, source: .playAgain)
+        var local = GameSession()
+        search.select(GameTitleSuggestion(name: game.name, bgdb: nil), from: .recent, in: &local)
+        try save(local, using: search)
+
+        var changed = draft.playAgainDraft()
+        changed.game = "Dun"
+        search.update(changed.game, catalog: client)
+        await search.pending?.value
+        search.didShowMatches()
+        search.cancel()
+        try save(changed, using: search, source: .playAgain)
+
+        var selected = draft.playAgainDraft()
+        search.update("Dun", catalog: client)
+        await search.pending?.value
+        search.select(search.matches[1], from: .catalog, in: &selected)
+        try save(selected, using: search, source: .playAgain)
+        selected.game = "Manual edit"
+        search.update(selected.game, catalog: nil)
+        try save(selected, using: search)
+        try check(events == [
+            .sessionCreated(source: .manual, scoreMode: .single, gameName: .catalogSearch(cached: false), catalogLinked: true),
+            .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .playAgain, catalogLinked: true),
+            .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .recent, catalogLinked: true),
+            .sessionCreated(source: .manual, scoreMode: .single, gameName: .recent, catalogLinked: false),
+            .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .manual(.resultsShown, cached: true), catalogLinked: false),
+            .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .catalogSearch(cached: true), catalogLinked: true)
+        ], "One creation per insert with independent launch source, final choice and saved reference, none for edits")
+        print("PASS: saved catalog, recent, inherited and changed Play Again names, cache and edit isolation")
+    }
+
+    private static func testGameNameProperties() throws {
+        let cases: [(GameNameEntry, Bool, String, String?, Bool?)] = [
+            (.recent, true, "linked_recent", nil, nil),
+            (.recent, false, "unlinked_recent", nil, nil),
+            (.playAgain, true, "play_again", nil, nil),
+            (.playAgain, false, "play_again", nil, nil),
+            (.catalogSearch(cached: false), true, "catalog_search", nil, false),
+            (.manual(.notSearched), false, "manual", "not_searched", nil),
+            (.manual(.pending), false, "manual", "pending", nil),
+            (.manual(.unavailable), false, "manual", "unavailable", nil),
+            (.manual(.rateLimited), false, "manual", "rate_limited", nil),
+            (.manual(.noResults), false, "manual", "no_results", false),
+            (.manual(.resultsShown, cached: true), false, "manual", "results_shown", true)
+        ]
+        for (entry, linked, source, outcome, cached) in cases {
+            let event = ProductEvent.sessionCreated(source: .manual, scoreMode: .single, gameName: entry,
+                                                    catalogLinked: linked).sdkCapture
+            var expected: [String: Any] = ["game_name_source": source, "catalog_linked": linked]
+            if source == "catalog_search" || (outcome != nil && outcome != "not_searched") {
+                expected["catalog_provider"] = "bgdb"
+            }
+            expected["catalog_search_outcome"] = outcome
+            expected["catalog_search_cached"] = cached
+            var input = event.properties
+            input["query"] = "Synthetic private text"
+            input["id"] = "private"
+            try check(NSDictionary(dictionary: expected).isEqual(to: GameNameEntry.sanitizedProperties(input)),
+                      "Only bounded title attribution survives the SDK filter")
+            expected["source"] = "manual"
+            expected["score_mode"] = "single"
+            try check(event.name == "session_created" && NSDictionary(dictionary: expected).isEqual(to: event.properties),
+                      "Exact creation properties, with no search strings or identities")
+        }
+        for key in ["game_name_source", "catalog_linked", "catalog_provider", "catalog_search_outcome", "catalog_search_cached"] {
+            var input = GameNameEntry.manual(.noResults).properties(linked: false)
+            input[key] = "Synthetic private text"
+            try check(GameNameEntry.sanitizedProperties(input).isEmpty, "Reject non-allowlisted values")
+        }
+        print("PASS: bounded game-name properties and SDK filtering")
     }
 
     private static func testCatalogPersistence(_ games: [GameTitleSuggestion], in root: URL) async throws {

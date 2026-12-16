@@ -4,7 +4,12 @@ import Observation
 /// Each editor owns its pending query. Editors share the catalog's cache and rate limit.
 @MainActor @Observable
 final class GameTitleSearch {
+    enum Selection { case recent, catalog }
+
     private(set) var matches: [GameTitleSuggestion] = []
+    @ObservationIgnored private var cached = false
+    @ObservationIgnored private var query: String?
+    @ObservationIgnored private var entry: GameNameEntry?
     @ObservationIgnored private(set) var pending: Task<Void, Never>?
     private let sleep: (Duration) async throws -> Void
 
@@ -13,19 +18,55 @@ final class GameTitleSearch {
     }
 
     func update(_ text: String, catalog: BGDBClient?) {
+        let normalized = BGDBClient.query(from: text)
+        // Whitespace around the same query doesn't invalidate its visible results.
+        if pending != nil, query == normalized, catalog != nil { return }
         cancel()
-        guard let catalog, let query = BGDBClient.query(from: text) else { return }
+        query = normalized
+        entry = .manual(.notSearched)
+        guard let catalog, let query else { return }
+        entry = .manual(.pending)
         pending = Task { [weak self, sleep] in
             do { try await sleep(.milliseconds(300)) }
             catch { return }
             guard !Task.isCancelled else { return }
             let results = await catalog.suggestions(for: query)
             // Even a transport that ignores cancellation cannot replace a newer result.
-            guard !Task.isCancelled else { return }
-            self?.matches = results
+            guard !Task.isCancelled, let self else { return }
+            switch results {
+            case let .games(games, cached):
+                self.cached = cached
+                self.matches = games
+                if games.isEmpty { self.entry = .manual(.noResults, cached: cached) }
+            case .unavailable:
+                self.entry = .manual(.unavailable)
+            case .rateLimited:
+                self.entry = .manual(.rateLimited)
+            case .cancelled:
+                break // No settled response for this query.
+            }
         }
     }
 
+    func didShowMatches() {
+        guard !matches.isEmpty else { return }
+        entry = .manual(.resultsShown, cached: cached)
+    }
+
+    func select(_ suggestion: GameTitleSuggestion, from list: Selection, in session: inout GameSession) {
+        entry = list == .recent ? .recent : .catalogSearch(cached: cached)
+        query = BGDBClient.query(from: suggestion.name)
+        session.selectGame(suggestion)
+        cancel()
+    }
+
+    // An untouched draft inherits the editor's creation source. Never forward the query.
+    func gameNameEntry(for title: String) -> GameNameEntry? {
+        guard let entry else { return nil }
+        return query == BGDBClient.query(from: title) ? entry : .manual(.notSearched)
+    }
+
+    // Blur and Done dismiss the choices, but the save still needs the final outcome.
     func cancel() {
         pending?.cancel()
         pending = nil
@@ -95,7 +136,7 @@ final class BGDBClient {
         return query.count >= 2 ? query : nil
     }
 
-    private func request(for query: String) async -> URLRequest? {
+    private func request(for query: String) async throws -> URLRequest? {
         switch route {
         case .keyless:
             var components = URLComponents(string: "https://api.theboardgamedb.com/v1/suggest")!
@@ -106,41 +147,52 @@ final class BGDBClient {
             return URLRequest(url: url)
         case let .backend(token):
             guard query.utf16.count <= 100, query.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
-            do {
-                let forceRefresh = refreshProof
-                let proof = try await token(forceRefresh)
-                guard !proof.isEmpty, proof.utf8.allSatisfy({ (33...126).contains($0) }) else {
-                    throw URLError(.userAuthenticationRequired)
-                }
-                if forceRefresh { refreshProof = false }
-                let url = URL(string: "https://api.luis.app/api/board-games")!
-                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.setValue(proof, forHTTPHeaderField: "X-Firebase-AppCheck")
-                request.httpBody = try JSONEncoder().encode(["operation": "search", "query": query])
-                return request
-            } catch {
-                reportUnlessCancelled(error, as: .unavailable)
-                return nil
+            let forceRefresh = refreshProof
+            let proof = try await token(forceRefresh)
+            guard !proof.isEmpty, proof.utf8.allSatisfy({ (33...126).contains($0) }) else {
+                throw URLError(.userAuthenticationRequired)
             }
+            if forceRefresh { refreshProof = false }
+            let url = URL(string: "https://api.luis.app/api/board-games")!
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(proof, forHTTPHeaderField: "X-Firebase-AppCheck")
+            request.httpBody = try JSONEncoder().encode(["operation": "search", "query": query])
+            return request
         }
     }
 
-    private func reportUnlessCancelled(_ error: Error, as category: CatalogFailure.Category) {
-        if !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled {
-            report(.init(category))
+    private func failure(_ error: Error, as category: CatalogFailure.Category) -> Suggestions {
+        guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else {
+            return .cancelled
         }
+        report(.init(category))
+        return .unavailable
     }
 
-    func suggestions(for text: String) async -> [GameTitleSuggestion] {
-        guard let query = Self.query(from: text), !Task.isCancelled else { return [] }
+    enum Suggestions: Equatable {
+        case games([GameTitleSuggestion], cached: Bool = false)
+        case rateLimited, unavailable, cancelled
+    }
+
+    func suggestions(for text: String) async -> Suggestions {
+        guard let query = Self.query(from: text), !Task.isCancelled else { return .cancelled }
         let start = now()
         cache = cache.filter { $0.value.expires > start }
-        if let cached = cache[query] { return cached.matches }
-        // Another editor can enter cooldown, or this query can be cancelled, while App Check runs.
-        guard start >= retryAt, let request = await request(for: query),
-              !Task.isCancelled, now() >= retryAt else { return [] }
+        if let cached = cache[query] { return .games(cached.matches, cached: true) }
+        guard start >= retryAt else { return .rateLimited }
+
+        let request: URLRequest
+        do {
+            guard let prepared = try await self.request(for: query) else { return .unavailable }
+            request = prepared
+        } catch {
+            return failure(error, as: .unavailable)
+        }
+        // Proof acquisition can outlive the query or overlap another editor's 429.
+        guard !Task.isCancelled else { return .cancelled }
+        guard now() >= retryAt else { return .rateLimited }
         do {
             let (data, response) = try await send(request)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
@@ -156,18 +208,18 @@ final class BGDBClient {
                     ?? retry.flatMap(Self.httpDate) ?? received.addingTimeInterval(60)
                 retryAt = max(retryAt, deadline)
                 if !alreadyLimited && !Task.isCancelled { report(.init(.rateLimited, status: status)) }
-                return []
+                return .rateLimited
             }
-            guard !Task.isCancelled else { return [] }
+            guard !Task.isCancelled else { return .cancelled }
             guard (200...299).contains(status) else {
                 report(.init(.http, status: status))
-                return []
+                return .unavailable
             }
-            guard status != 204 else { return [] }
+            guard status != 204 else { return .games([]) }
             guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
                   !usesBackend || envelope.isBackendSearch else {
                 report(.init(.decoding, status: status))
-                return []
+                return .unavailable
             }
             var seen = Set<GameTitleSuggestion.ID>()
             let matches = Array(envelope.data.compactMap(\.game).filter { seen.insert($0.id).inserted }.prefix(5))
@@ -178,10 +230,9 @@ final class BGDBClient {
                 }
                 cache[query] = (expires, matches)
             }
-            return matches
+            return .games(matches)
         } catch {
-            reportUnlessCancelled(error, as: .transport)
-            return []
+            return failure(error, as: .transport)
         }
     }
 

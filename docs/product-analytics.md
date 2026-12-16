@@ -38,6 +38,65 @@ Use `play_again_used` in place of `session_play_again_started`. Other
 wizard events use the original names. Player suggestions now come from the
 new search field, so the source label reflects that UI.
 
+## Game names on saved sessions
+
+After a successful new save, the existing consent gate sends one
+`session_created`. Its `source` still records where the draft started
+(`manual` for Log Game or `play_again`). The following event properties
+describe the final title. Typing, receiving suggestions, selecting a title,
+discarding, failing to save and editing add no creation events.
+
+| Property | Meaning |
+| --- | --- |
+| `catalog_linked` | Boolean indicating whether the saved game has a catalog reference. |
+| `game_name_source` | `catalog_search` for a catalog selection, `linked_recent` or `unlinked_recent` for a recent selection, `play_again` for an inherited title, or `manual` for typed text. Changing a reused title replaces its attribution. |
+| `catalog_provider` | `bgdb` for catalog selections and manual searches, including pending and failed lookups. Absent for reuse and `not_searched`. |
+| `catalog_search_cached` | Boolean on completed searches only. True for a fresh in-memory cache hit, false for a live response. |
+| `catalog_search_outcome` | Manual titles only, as defined below. |
+
+Only the final trimmed query in the editor matters. Leaving the field keeps
+the outcome and cancels unfinished work. No query, title, result text, game
+identifier, URL, player or journal content enters these properties.
+
+| Manual outcome | Interpretation |
+| --- | --- |
+| `results_shown` | The catalog list appeared and the user saved typed text. The reason is unknown. |
+| `no_results` | A successful response left zero eligible games after filtering, including responses containing only excluded kinds. |
+| `not_searched` | No lookup was scheduled for this title, for example below the length threshold. |
+| `pending` | No settled outcome before save or cancellation, including time spent debouncing. |
+| `unavailable` | A transport, HTTP or decoding failure prevented results. |
+| `rate_limited` | The provider returned 429 or its retry cooldown was active. |
+
+## PostHog Trends for consented new saves
+
+Wait for real, consented saves from an instrumented build. Label these
+insights **Saved sessions**. They measure final choices on saved sessions
+and cannot estimate all search attempts or identify missing-game requests.
+Use **Total count** of `session_created` with **both** `catalog_linked` and
+`game_name_source` set on every series. This excludes legacy events. Opt-outs
+contribute no observations. Use identical time ranges and intervals across
+series and leave rates undefined when the denominator is zero.
+
+| Saved sessions insight | Series and calculation |
+| --- | --- |
+| Catalog-linked share | A filters to `catalog_linked = true`. B includes all qualifying saves. Use `100 * A / B`. |
+| Title source | Break down all qualifying saves by `game_name_source`. |
+| Manual entry | Filter to `game_name_source = manual` and break down by `catalog_search_outcome`. Include all six outcomes. |
+
+For provider quality, filter to `catalog_provider = bgdb` and use three
+mutually exclusive series with the same baseline filters.
+
+- **A** counts `game_name_source = catalog_search`.
+- **B** counts `game_name_source = manual` with `catalog_search_outcome = results_shown`.
+- **C** counts `game_name_source = manual` with `catalog_search_outcome = no_results`.
+
+**Manual save rate after suggestions appeared** uses `100 * B / (A + B)`.
+This includes displayed cache hits. **No-result rate among saved sessions
+with a completed live search** filters every series to
+`catalog_search_cached = false` and uses `100 * C / (A + B + C)`.
+Neither rate counts reuse, skipped searches, pending requests or errors.
+Keep the underlying counts visible when volume is low.
+
 ## Consent and verification
 
 App-level event properties are allowlisted. The SDK can associate events using

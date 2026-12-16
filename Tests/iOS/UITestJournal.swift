@@ -159,6 +159,8 @@ enum UITestJournal {
     private struct CapturedEvent: Codable {
         struct Properties: Codable {
             let source: String?
+            let gameNameSource: String?
+            let searchOutcome: String?
         }
         let event: String
         let properties: Properties
@@ -178,7 +180,10 @@ enum UITestJournal {
             let url = URL.temporaryDirectory.appending(path: "ui-test-analytics-\(id.uuidString).json")
             if let expected = environment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] {
                 let captured = try JSONDecoder().decode([CapturedEvent].self, from: Data(contentsOf: url))
-                let events = captured.map { [$0.event, $0.properties.source].compactMap { $0 }.joined(separator: "/") }
+                let events = captured.map { event in
+                    [event.event, event.properties.source, event.properties.gameNameSource, event.properties.searchOutcome]
+                        .compactMap { $0 }.joined(separator: "/")
+                }
                 precondition(events == expected.split(separator: ",").map(String.init), "Unexpected synthetic analytics events")
                 try FileManager.default.removeItem(at: url)
                 return .disabled
@@ -188,7 +193,11 @@ enum UITestJournal {
             try JSONEncoder().encode(captured).write(to: url, options: .atomic)
             return ProductAnalytics { event in
                 let value = event.sdkCapture
-                captured.append(CapturedEvent(event: value.name, properties: .init(source: value.properties["source"] as? String)))
+                captured.append(CapturedEvent(event: value.name, properties: .init(
+                    source: value.properties["source"] as? String,
+                    gameNameSource: value.properties["game_name_source"] as? String,
+                    searchOutcome: value.properties["catalog_search_outcome"] as? String
+                )))
                 do {
                     try JSONEncoder().encode(captured).write(to: url, options: .atomic)
                 } catch {

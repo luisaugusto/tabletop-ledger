@@ -193,11 +193,20 @@ def verify_catalog(app, info, intent, *, exported=False):
 
     # Both keyless and authenticated archives must retain the production
     # CloudKit container. Distribution export also pins its environment.
+    # codesign's default display format can be a human-readable dictionary
+    # rather than a plist. Request XML for both the archive and the export.
     try:
-        signed = plistlib.loads(subprocess.check_output(
-            ["codesign", "--display", "--entitlements", "-", str(executable)], stderr=subprocess.DEVNULL))
-    except (subprocess.CalledProcessError, plistlib.InvalidFileException, ExpatError, ValueError):
-        raise ValueError("Cannot verify signed production entitlements.") from None
+        payload = subprocess.check_output(
+            ["codesign", "--display", "--entitlements", "-", "--xml", str(executable)],
+            stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        raise ValueError("Cannot read signed production entitlements with codesign.") from None
+    try:
+        signed = plistlib.loads(payload)
+    except (plistlib.InvalidFileException, ExpatError, ValueError):
+        raise ValueError("Signed production entitlements are missing or not a readable plist.") from None
+    if not isinstance(signed, dict):
+        raise ValueError("Signed production entitlements must be a plist dictionary.")
     team = os.environ["APPLE_TEAM_ID"]
     if ((intent.get("catalog") and signed.get(ATTEST) != "production")
             or signed.get("get-task-allow", False) is not False

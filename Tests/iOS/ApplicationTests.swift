@@ -348,6 +348,73 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(newer.recap.day, draft.recap.day)
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    func testReceivedSessionLifecycleKeepsJournalAndStatsUnchanged() async throws {
+        let directory = try scratch()
+        let file = directory.appending(path: "viewer.json")
+        let (store, _, _) = try fixture(journalURL: file)
+        let saved = try Data(contentsOf: file)
+        let revision = store.localRevision
+        let original = store.data
+        let calendar = Calendar.current
+        let now = Date()
+        let removals = directory.appending(path: "removals.json")
+        let sharing = SessionSharing(journal: store, containerID: nil, removalsURL: removals)
+        let zone = CKRecordZone.ID(zoneName: "synthetic-zone", ownerName: "synthetic-owner")
+        func received(_ title: String, daysAgo: Int, score: String) -> ReceivedSession {
+            let date = calendar.date(byAdding: .day, value: -daysAgo, to: now)!
+            let owner = GameSession(game: title, date: date,
+                                    entries: [Entry(playerID: UUID(), score: score, isWinner: true)])
+            let recap = SharedSessionRecap(session: owner, playerName: { _ in store.me.name })
+            return ReceivedSession(id: "stable-share", zone: zone, recap: recap)
+        }
+        func rows() -> [SessionListItem] {
+            SessionFilters().listItems(in: store.data, shared: sharing.visibleRecaps, calendar: calendar)
+        }
+        func checkViewer() throws {
+            XCTAssertEqual(try Data(contentsOf: file), saved)
+            XCTAssertEqual(store.localRevision, revision)
+            XCTAssertEqual(store.data.players, original.players)
+            XCTAssertEqual(store.data.sessions, original.sessions)
+            let stats = PlayerStats.calculate(store.me.id, sessions: store.data.sessions)
+            XCTAssertEqual([stats.played, stats.decided, stats.wins], [3, 2, 1])
+            XCTAssertEqual(stats.rate, "50%")
+            let recent = HistorySummary(playerID: store.me.id, sessions: store.data.sessions, now: now, calendar: calendar)
+            XCTAssertEqual(recent.stats.played, 2)
+            XCTAssertEqual(recent.companionCount, 1)
+            let profile = MeProfileStats(journal: store.data, playerID: store.me.id, calendar: calendar, today: now)
+            XCTAssertEqual(profile.weeks.reduce(0) { $0 + $1.count }, 2)
+            XCTAssertEqual(profile.mostPlayedWith.count, 3)
+            XCTAssertEqual(profile.mostPlayedGame.count, 1)
+            XCTAssertEqual(GameTitleGroup.all(in: store.data.sessions, playerID: store.me.id).count, 3)
+        }
+
+        let initial = received("Lantern Grove", daysAgo: 1, score: "58")
+        let id = try await sharing.accept(.fixture(initial))
+        XCTAssertEqual(id, initial.id)
+        XCTAssertEqual(rows().count, 4)
+        XCTAssertEqual(rows()[2].route, .sharedSession(id))
+        try checkViewer()
+
+        let edited = received("New Grove", daysAgo: -1, score: "64")
+        sharing.simulateRefresh([edited])
+        XCTAssertEqual(rows().first?.route, .sharedSession(id))
+        XCTAssertEqual(rows().first?.game, edited.recap.game)
+        XCTAssertEqual(sharing.received.first?.recap.players.first?.score, "64")
+        XCTAssertFalse(rows().contains { $0.game == initial.recap.game })
+        try sharing.removeFromView(id)
+        sharing.simulateRefresh([edited])
+        XCTAssertTrue(sharing.receivedIDs.isEmpty)
+        XCTAssertEqual(rows().count, original.sessions.count)
+        _ = try await sharing.accept(.fixture(edited))
+        XCTAssertEqual(sharing.received, [edited])
+        sharing.simulateRefresh([])
+        XCTAssertFalse(sharing.receivedIDs.contains(id))
+        XCTAssertFalse(rows().contains { $0.route == .sharedSession(id) })
+        try checkViewer()
+    }
+    #endif
+
     func testSharedRecapTracksProfileRenameWithoutEditingSession() throws {
         let (store, _, session) = try fixture()
         let initial = SessionShareDraft(session: session, journal: store)

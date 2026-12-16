@@ -247,38 +247,21 @@ private struct SharingLabel: View {
     }
 }
 
-struct SharedWithMeView: View {
-    @Environment(SessionSharing.self) private var sharing: SessionSharing?
-
+struct SharedSessionBadge: View {
     var body: some View {
-        Group {
-            if let sessions = sharing?.received, !sessions.isEmpty {
-                ScrollView {
-                    VStack(spacing: 10) {
-                        ForEach(sessions) { session in
-                            NavigationLink(value: SessionRoute.sharedSession(session.id)) {
-                                SessionSharingRow(title: Text(session.recap.game), detail: Text(session.recap.dateLabel), icon: "eye")
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(20)
-                }
-            } else {
-                ContentUnavailableView("No shared sessions", systemImage: "person.2",
-                                       description: Text("Sessions appear here after you accept an invitation."))
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.cream)
-        .navigationTitle("Shared with Me")
-        .navigationBarTitleDisplayMode(.large)
-        .toolbar(.visible, for: .navigationBar)
+        Label("Shared", systemImage: "eye")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.forest)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Theme.sage, in: Capsule())
+            .accessibilityLabel("Shared, read-only")
     }
 }
 
 struct ReceivedSessionView: View {
     @Environment(SessionSharing.self) private var sharing: SessionSharing?
+    @Environment(\.dismiss) private var dismiss
     @State private var confirmsRemoval = false
     @State private var removalFailed = false
     let id: String
@@ -309,6 +292,9 @@ struct ReceivedSessionView: View {
         }
         .background(Theme.cream)
         .navigationTitle("Shared session")
+        .onChange(of: sharing?.receivedIDs.contains(id), initial: true) { _, available in
+            if available == false { dismiss() }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .alert("Remove shared session?", isPresented: $confirmsRemoval) {
             Button("Cancel", role: .cancel) { }
@@ -317,80 +303,12 @@ struct ReceivedSessionView: View {
                 catch { removalFailed = true }
             }
         } message: {
-            Text("This removes the session from your Shared with Me list.")
+            Text("This hides the session from your lists on this device. The owner’s session stays unchanged.")
         }
         .alert("Couldn’t remove shared session", isPresented: $removalFailed) {
             Button("OK", role: .cancel) { }
         } message: {
             Text("Try again.")
-        }
-    }
-}
-
-struct SessionInvitationView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var accepting = false
-    @State private var unavailable = false
-    let invitation: SessionInvitation
-    let sharing: SessionSharing
-    let didAccept: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Image(systemName: "lock")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(Theme.forest)
-                        .padding(14)
-                        .background(Theme.sage, in: .rect(cornerRadius: 14))
-                        .accessibilityHidden(true)
-                    Text("View a shared session")
-                        .font(.title2.bold()).foregroundStyle(Theme.forest).accessibilityAddTraits(.isHeader)
-                    Text("Accept to open the read-only session in Shared with Me.").foregroundStyle(Theme.ink)
-                    if unavailable { Text("This invitation is unavailable. Try again later.").foregroundStyle(Theme.ink) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(22)
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button {
-                    unavailable = false
-                    accepting = true
-                } label: {
-                    HStack(spacing: 8) {
-                        if accepting { ProgressView().tint(.white).accessibilityHidden(true) }
-                        Text(accepting ? "Accepting…" : "Accept invitation")
-                    }
-                    .modifier(PrimaryButton())
-                }
-                .buttonStyle(.plain)
-                .disabled(accepting)
-                .accessibilityIdentifier("accept-invitation")
-                .padding(20)
-                .background(Theme.cream)
-            }
-            .background(Theme.cream)
-            .navigationTitle("Session invitation")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Not now") { dismiss() }.disabled(accepting)
-                }
-            }
-        }
-        .presentationDetents([.large])
-        .interactiveDismissDisabled(accepting)
-        .task(id: accepting) {
-            guard accepting else { return }
-            defer { accepting = false }
-            do {
-                try await sharing.accept(invitation)
-                didAccept()
-                dismiss()
-            } catch where !Task.isCancelled {
-                unavailable = true
-            } catch { }
         }
     }
 }

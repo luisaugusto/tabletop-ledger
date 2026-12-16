@@ -3,16 +3,27 @@ import Network
 import Observation
 import UIKit
 
-struct SessionInvitation: Identifiable {
-    let metadata: CKShare.Metadata
-    var id: CKRecord.ID { metadata.share.recordID }
+enum SessionInvitation: Identifiable {
+    case cloud(CKShare.Metadata)
+    #if DEBUG && targetEnvironment(simulator)
+    case fixture(ReceivedSession)
+    #endif
+
+    var id: CKRecord.ID {
+        switch self {
+        case .cloud(let metadata): metadata.share.recordID
+        #if DEBUG && targetEnvironment(simulator)
+        case .fixture(let session): CKRecord.ID(recordName: session.id, zoneID: session.zone)
+        #endif
+        }
+    }
 }
 
 @MainActor @Observable final class SessionInvitationInbox {
     var invitation: SessionInvitation?
 
     func receive(_ metadata: CKShare.Metadata) {
-        let next = SessionInvitation(metadata: metadata)
+        let next = SessionInvitation.cloud(metadata)
         if invitation?.id != next.id { invitation = next }
     }
 }
@@ -63,6 +74,7 @@ struct SessionInvitation: Identifiable {
     }
 
     var receivedIDs: Set<String> { Set(received.map(\.id)) }
+    var visibleRecaps: [(id: String, recap: SharedSessionRecap)] { received.map { ($0.id, $0.recap) } }
     var isAvailable: Bool { cloud != nil }
 
     func accountChanged() {
@@ -107,17 +119,34 @@ struct SessionInvitation: Identifiable {
         }
     }
 
-    func accept(_ invitation: SessionInvitation) async throws {
-        guard let cloud else { throw JournalCloudError.signedOut }
-        let generation = accountGeneration
-        let account = try await verifiedAccount(cloud, generation: generation)
-        let session = try await cloud.accept(invitation.metadata, account: account)
-        try Task.checkCancellation()
-        guard matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
+    func accept(_ invitation: SessionInvitation) async throws -> String {
+        let session: ReceivedSession
+        switch invitation {
+        case .cloud(let metadata):
+            guard let cloud else { throw JournalCloudError.signedOut }
+            let generation = accountGeneration
+            let account = try await verifiedAccount(cloud, generation: generation)
+            session = try await cloud.accept(metadata, account: account)
+            try Task.checkCancellation()
+            guard matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
+        #if DEBUG && targetEnvironment(simulator)
+        case .fixture(let fixture):
+            precondition(cloud == nil)
+            session = fixture
+        #endif
+        }
         try removals?.restoreToView(session.id)
         receivedGeneration += 1
         setReceived(received.filter { $0.id != session.id } + [session])
+        return session.id
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    func simulateRefresh(_ sessions: [ReceivedSession]) {
+        precondition(cloud == nil)
+        setReceived(sessions)
+    }
+    #endif
 
     func removeFromView(_ id: String) throws {
         guard receivedIDs.contains(id), removals != nil else { throw JournalCloudError.unavailable }

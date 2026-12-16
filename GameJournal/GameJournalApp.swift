@@ -32,12 +32,13 @@ extension EnvironmentValues {
             #if targetEnvironment(simulator)
             let cloud = SimulatorJournalCloud()
             catalog = UITestJournal.gameCatalog
+            _sharing = State(initialValue: UITestJournal.sessionSharing(journal: store))
             #else
             catalog = nil
             let cloud = CloudKitJournal(containerID: nil)
+            _sharing = State(initialValue: SessionSharing(journal: store, containerID: nil))
             #endif
             _sync = State(initialValue: JournalSync(store: store, cloud: cloud))
-            _sharing = State(initialValue: SessionSharing(journal: store, containerID: nil))
             return
         }
         #endif
@@ -139,13 +140,16 @@ struct JournalTabs: View {
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [SessionRoute] = []
     @State private var profileNavigationID: UUID?
+    @State private var accepting: SessionInvitation?
+    @State private var invitationFailed = false
     let sync: JournalSync
     let sharing: SessionSharing
 
     var body: some View {
-        @Bindable var inbox = SessionSharingAppDelegate.inbox
+        let inbox = SessionSharingAppDelegate.inbox
+        let canPrompt = inbox.invitation == nil && accepting == nil && !invitationFailed
         TabView(selection: $selectedTab) {
-            HistoryView(path: $historyPath, isSelected: selectedTab == .history) {
+            HistoryView(path: $historyPath, isSelected: selectedTab == .history && canPrompt) {
                 profileNavigationID = UUID()
                 selectedTab = .profile
             }
@@ -168,23 +172,43 @@ struct JournalTabs: View {
             }
             selectedTab = .history
         }
-        .sheet(item: $inbox.invitation) { invitation in
-            SessionInvitationView(invitation: invitation, sharing: sharing) {
-                historyPath = [.sharedWithMe]
-                selectedTab = .history
+        .alert("Session invitation", isPresented: Binding(
+            get: { inbox.invitation != nil && accepting == nil },
+            set: { if !$0 { inbox.invitation = nil } }
+        ), presenting: inbox.invitation) { invitation in
+            Button("Accept invitation") { accepting = invitation }
+            Button("Not now", role: .cancel) { }
+        } message: { _ in
+            Text("Accept to add this read-only session to your sessions. It won’t affect your stats.")
+        }
+        .alert("Couldn’t open invitation", isPresented: $invitationFailed) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text("Check your connection and reopen the invitation to try again.")
+        }
+        .overlay {
+            if accepting != nil {
+                ProgressView("Accepting invitation…")
+                    .padding(24)
+                    .background(.regularMaterial, in: .rect(cornerRadius: 18))
             }
         }
-        .onChange(of: sharing.receivedIDs) { _, visible in
-            if case .sharedSession(let id) = historyPath.last, !visible.contains(id) {
-                historyPath.removeLast()
-            }
+        .task(id: accepting?.id) {
+            guard let accepting else { return }
+            defer { self.accepting = nil }
+            do {
+                let id = try await sharing.accept(accepting)
+                historyPath = [.sharedSession(id)]
+                selectedTab = .history
+            } catch where !Task.isCancelled {
+                invitationFailed = true
+            } catch { }
         }
     }
 }
 enum SessionRoute: Hashable {
     case session(UUID, keepsNavigationAfterEdit: Bool = false)
     case inviteToSession(UUID)
-    case sharedWithMe
     case sharedSession(String)
     case allSessions
     case gamesPlayed(window: Range<Date>? = nil)
@@ -198,12 +222,10 @@ enum SessionRoute: Hashable {
             SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit).postHogScreenView("Session Detail")
         case .inviteToSession(let id):
             InviteToSessionView(sessionID: id)
-        case .sharedWithMe:
-            SharedWithMeView()
         case .sharedSession(let id):
             ReceivedSessionView(id: id)
         case .allSessions:
-            AllSessionsView(sessionRoute: { .session($0) }).postHogScreenView("All Sessions")
+            AllSessionsView().postHogScreenView("All Sessions")
         case .gamesPlayed(let window):
             GamesPlayedView(window: window)
         case .gameHistory(let key, let window):
@@ -218,6 +240,7 @@ enum SessionRoute: Hashable {
 
 struct HistoryView: View {
     @Environment(JournalStore.self) private var store
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
     @Environment(\.calendar) private var calendar
     @Environment(\.launchHeaderVisible) private var launchFinished
     @Environment(\.scenePhase) private var scenePhase
@@ -255,11 +278,6 @@ struct HistoryView: View {
                             HistorySummaryCard(summary: summary, openMe: openMe)
                         }
                         recentSessions
-                        NavigationLink(value: SessionRoute.sharedWithMe) {
-                            SessionSharingRow(title: Text("Shared with Me"), icon: "eye")
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("open-shared-with-me")
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 20)
@@ -299,8 +317,8 @@ struct HistoryView: View {
     }
 
     private var recentSessions: some View {
-        let sessions = store.data.sessionsNewestFirst().prefix(3)
-        let count = store.data.sessions.count
+        let sessions = SessionFilters().listItems(in: store.data, shared: sharing?.visibleRecaps ?? [], calendar: calendar)
+        let count = sessions.count
         let footer: LocalizedStringKey = count == 1 ? "See all \(count) session" : "See all \(count) sessions"
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -317,10 +335,10 @@ struct HistoryView: View {
                         .padding(16)
                     rowSeparator
                 }
-                ForEach(sessions) { session in
-                    NavigationLink(value: SessionRoute.session(session.id)) { sessionRow(session) }
+                ForEach(sessions.prefix(3)) { session in
+                    NavigationLink(value: session.route) { sessionRow(session) }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("history-session-\(session.id.uuidString)")
+                        .accessibilityIdentifier(session.identifier(in: "history"))
                     rowSeparator
                 }
                 NavigationLink(value: SessionRoute.allSessions) {
@@ -350,13 +368,14 @@ struct HistoryView: View {
         }
     }
 
-    private func sessionRow(_ session: GameSession) -> some View {
-        let count = session.entries.count
+    private func sessionRow(_ session: SessionListItem) -> some View {
+        let count = session.playerCount
         let players: LocalizedStringKey = count == 1 ? "\(count) player" : "\(count) players"
         let date = session.date
+        let label = Text("\(session.game), \(date, format: .dateTime.month(.wide).day().year()), \(Text(players))")
 
         return HStack(spacing: 12) {
-            if let photo = session.primaryPhoto {
+            if let photo = session.loggedSession?.primaryPhoto {
                 PhotoTile(data: photo, maximumDimension: 160)
                     .frame(width: 44, height: 44)
                     .clipShape(RoundedRectangle(cornerRadius: 9))
@@ -369,6 +388,7 @@ struct HistoryView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if case .shared = session { SharedSessionBadge() }
             recentChevron
         }
         .padding(.horizontal, 16)
@@ -376,7 +396,7 @@ struct HistoryView: View {
         .frame(minHeight: 61)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(session.game), \(date, format: .dateTime.month(.wide).day().year()), \(Text(players))"))
+        .accessibilityLabel(session.loggedSession == nil ? Text("\(label), Shared, read-only") : label)
     }
 
     private var rowSeparator: some View {
@@ -640,18 +660,24 @@ struct SessionCard: View {
     @Environment(JournalStore.self) var store
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
-    var session: GameSession
+    let session: SessionListItem
+
     var body: some View {
         HStack(spacing: 13) {
-            PhotoTile(data: session.primaryPhoto).frame(width: 82, height: 100).clipShape(RoundedRectangle(cornerRadius: 14))
+            PhotoTile(data: session.loggedSession?.primaryPhoto).frame(width: 82, height: 100).clipShape(RoundedRectangle(cornerRadius: 14))
             VStack(alignment: .leading, spacing: 6) {
                 Text(session.game).font(.headline).foregroundStyle(Theme.forest)
                 Text(session.date, format: Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: timeZone))
                     .font(.caption).foregroundStyle(.secondary)
-                Label("\(session.entries.count) players", systemImage: "person.2").font(.caption)
-                if session.rating > 0 { Stars(rating: session.rating).font(.caption) }
-                let winners = session.entries.filter(\.isWinner)
-                if !winners.isEmpty { Label(winners.map { store.name($0.playerID) }.joined(separator: ", "), systemImage: "trophy.fill").font(.caption2.bold()).foregroundStyle(Theme.forest).lineLimit(2) }
+                Label(session.playerCount == 1 ? "1 player" : "\(session.playerCount) players", systemImage: "person.2").font(.caption)
+                switch session {
+                case .logged(let logged):
+                    if logged.rating > 0 { Stars(rating: logged.rating).font(.caption) }
+                    let winners = logged.entries.filter(\.isWinner)
+                    if !winners.isEmpty { Label(winners.map { store.name($0.playerID) }.joined(separator: ", "), systemImage: "trophy.fill").font(.caption2.bold()).foregroundStyle(Theme.forest).lineLimit(2) }
+                case .shared:
+                    SharedSessionBadge()
+                }
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
@@ -892,7 +918,7 @@ struct PlayerDetail: View {
                     .accessibilityIdentifier("session-history-heading")
                 ForEach(sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { session in
                     NavigationLink(value: SessionRoute.session(session.id, keepsNavigationAfterEdit: window != nil)) {
-                        SessionCard(session: session)
+                        SessionCard(session: .logged(session))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("player-session-\(session.id.uuidString)")

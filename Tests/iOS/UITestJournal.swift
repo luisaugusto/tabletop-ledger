@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 #if targetEnvironment(simulator)
+import CloudKit
 import UIKit
 #endif
 
@@ -8,6 +9,27 @@ import UIKit
 @MainActor
 enum UITestJournal {
     #if targetEnvironment(simulator)
+    static func sessionSharing(journal: JournalStore) -> SessionSharing {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil,
+              let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)),
+              environment["TABLETOP_LEDGER_TEST_INVITATION"] == "1" else {
+            return SessionSharing(journal: journal, containerID: nil)
+        }
+        let url = URL.temporaryDirectory.appending(path: "ui-test-removals-\(id.uuidString).json")
+        let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: url)
+        let date = Calendar.current.date(byAdding: .day, value: -1, to: historyReferenceDate ?? .now)!
+        let host = Player(name: "Briar Lake")
+        let guest = Player(name: "Finch Moss")
+        let session = GameSession(game: "Lantern Grove", date: date, entries: [
+            Entry(playerID: host.id, score: "58", isWinner: true), Entry(playerID: guest.id, score: "42")
+        ], notes: "Synthetic owner notes", photos: [SessionPhoto(data: Data([1, 2]))])
+        let recap = SharedSessionRecap(session: session, playerName: { $0 == host.id ? host.name : guest.name })
+        let zone = CKRecordZone.ID(zoneName: "synthetic-zone", ownerName: "synthetic-owner")
+        SessionSharingAppDelegate.inbox.invitation = .fixture(ReceivedSession(id: "synthetic-share", zone: zone, recap: recap))
+        return sharing
+    }
+
     // Scratch journals never use the public catalog, even while UI tests type.
     static var gameCatalog: BGDBClient? {
         let environment = ProcessInfo.processInfo.environment

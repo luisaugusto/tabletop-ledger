@@ -48,7 +48,7 @@ struct SyncSettingsView: View {
         var message: String {
             switch self {
             case .turnOn:
-                "Your existing sessions, attached photos, and saved players will sync to the private iCloud storage for this Apple Account."
+                "Your sessions, photos, saved players and player links will sync to private iCloud storage for this Apple Account."
             case .turnOff:
                 "Your journal stays on this device. The iCloud copy remains available on your other devices."
             }
@@ -132,7 +132,7 @@ struct SyncSettingsView: View {
             VStack(spacing: 0) {
                 scopeRow("Sessions", detail: "Scores, notes, and attached photos.", symbol: "calendar")
                 Divider().padding(.leading, 65)
-                scopeRow("Saved players", detail: "Player records in Tabletop Ledger.", symbol: "person.2")
+                scopeRow("Saved players", detail: "Players and your private links to shared sessions.", symbol: "person.2")
             }
             .background(.white.opacity(0.58), in: .rect(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Theme.ink.opacity(0.08)))

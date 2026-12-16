@@ -204,6 +204,8 @@ struct StoreTests {
 
         print("PASS: store initialization, lookup, append/edit, player deduplication, photo persistence/removal, rename, reopen, corrupt-file protection, failed-write rollback")
         print("PASS: analytics captures source and scoring format for opted-in new saves, excluding edits and failed saves")
+        try await testPlayerLinkSync(in: root)
+        print("PASS: private player link sync, repeated updates, unlink/relink, deleted players and atomic rollback")
         let cases: [(String, (URL) async throws -> Void)] = [
             ("migration and idempotent retry", SyncStorageScenarios.migrationAndRetry),
             ("deterministic conflicts and deletions", SyncStorageScenarios.conflictsAndDeletions),
@@ -218,6 +220,69 @@ struct StoreTests {
             try await test(directory)
             print("PASS: sync \(name)")
         }
+    }
+
+    @MainActor
+    private static func testPlayerLinkSync(in root: URL) async throws {
+        let first = JournalStore(url: root.appending(path: "first-links.json"))
+        let second = JournalStore(url: root.appending(path: "second-links.json"))
+        let cloud = SyntheticJournalCloud()
+        let sender = JournalSync(store: first, cloud: cloud)
+        let receiver = JournalSync(store: second, cloud: cloud)
+        let entries = [Entry(playerID: UUID()), Entry(playerID: UUID())]
+        var recap = SharedSessionRecap(session: GameSession(game: "Private fixture", entries: entries),
+                                       playerName: { _ in "Quinn" })
+        func links(_ store: JournalStore) -> SharedPlayerLinks {
+            SharedPlayerLinks(id: "recipient-share", recap: recap, journal: store.data)
+        }
+        try check(links(first).keys.isEmpty, "Legacy rows must never match by index")
+        recap.rowIDs = ["one", "one"]
+        try check(links(first).keys.isEmpty, "Duplicate tokens are ambiguous")
+        recap.rowIDs = ["one", "two"]
+        let key = links(first).keys[0]!
+        let secondKey = links(first).keys[1]!
+        let record = JournalRecordKey.playerLink(key)
+        try check(JournalRecordKey(name: record.name) == record, "Link keys survive the CloudKit name round trip")
+        try check(JournalRecordKey(name: "playerLink-plaintext") == nil, "Only opaque keys are recognized")
+        let failed = JournalStore(url: root.appending(path: "missing/player.json"))
+        try expectFailure { try failed.savePlayerLink(.create("Quinn"), for: key) }
+        try check(failed.data.players.count == 1 && failed.data.sharedPlayerLinks == nil && failed.syncKeys.isEmpty,
+                  "A failed write creates neither the new player nor the link")
+
+        try first.savePlayerLink(.create("Quinn"), for: key)
+        let saved = first.data.players.last!
+        await sender.refresh()
+        try check(cloud.records.isEmpty, "Link creation respects disabled journal sync")
+        try await sender.turnOn(expectedAccount: nil)
+        try await receiver.turnOn(expectedAccount: nil)
+        await sender.refresh()
+        await receiver.refresh()
+        await receiver.refresh()
+        try check(links(second).players == [0: saved.id] && second.data.players.count == 2,
+                  "Another device receives the exact saved identity once")
+        try check(second.data.sessions.isEmpty, "Syncing links does not import game history")
+        // Concurrent, independent row edits can select the same ID on two devices.
+        try second.savePlayerLink(.existing(saved), for: secondKey)
+        await receiver.refresh()
+        await sender.refresh()
+        try check(links(first).players.count == 2 && links(first).companions(in: first.data) == [saved.id],
+                  "A duplicated link contributes one co-player")
+        try first.savePlayerLink(.remove, for: key)
+        let change = try first.change(for: record)!
+        let decoded = try JSONDecoder().decode(JournalRecordValue.self, from: JSONEncoder().encode(change.value))
+        try check(decoded == .playerLink(nil) && !change.version.deleted, "Unlink is a reversible sync edit")
+        await sender.refresh()
+        await receiver.refresh()
+        try check(links(second).players == [1: saved.id] && second.data.players.contains(saved),
+                  "Removing one row keeps the other mapping and saved player")
+        try second.savePlayerLink(.existing(saved), for: key)
+        await receiver.refresh()
+        await sender.refresh()
+        try check(links(first).players[0] == saved.id, "The same row can be linked again")
+        try first.deletePlayer(saved.id)
+        await sender.refresh()
+        await receiver.refresh()
+        try check(links(second).companions(in: second.data).isEmpty, "A deleted player stops contributing")
     }
 
     @MainActor

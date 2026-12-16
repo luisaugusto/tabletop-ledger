@@ -820,7 +820,7 @@ final class ApplicationTests: XCTestCase {
             stamp.group = group
             stamp.gallery = grant
             return try await cloud.groupHierarchyChanges(canonical: canonical, stamp: stamp, session: session,
-                                                         preview: draft.recap, records: records,
+                                                         draft: draft, records: records,
                                                          additions: additions, staging: scratch())
         }
         let initial = try await changes()
@@ -833,6 +833,9 @@ final class ApplicationTests: XCTestCase {
         XCTAssertTrue(unchanged.saving.isEmpty)
         XCTAssertTrue(unchanged.deleting.isEmpty)
         let before = try roots.map(CloudKitSessionSharing.recap(from:))
+        let rowIDs = try before.flatMap { try XCTUnwrap($0.rowIDs) }
+        XCTAssertEqual(Set(rowIDs).count, roots.count * session.entries.count,
+                       "Each guest share must have its own set of linkable row IDs")
         try group.suggest(session.entries[3], to: group.guests[1], session: session, ownerID: owner.me.id)
         let corrected = try await changes()
         XCTAssertEqual(corrected.saving.map(\.recordID), [roots[1].recordID])
@@ -992,6 +995,183 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(try CloudKitSessionSharing.choice(from: record), choice)
         record.setParent(CKRecord.ID(recordName: "unexpected"))
         XCTAssertThrowsError(try CloudKitSessionSharing.choice(from: record))
+    }
+
+    func testRowTokensFollowOnlyTheSameEntryInTheSameShare() throws {
+        let (owner, alex, original) = try fixture()
+        let share = CKRecord.ID(recordName: "first")
+        let draft = SessionShareDraft(session: original, journal: owner)
+        let recap = draft.recap(for: share)
+        let tokens = try XCTUnwrap(recap.rowIDs)
+        XCTAssertEqual(Set(tokens).count, original.entries.count)
+        XCTAssertTrue(Set(tokens).isDisjoint(with: try XCTUnwrap(draft.recap(for: .init(recordName: "second")).rowIDs)))
+        let root = CKRecord(recordType: CloudKitSessionSharing.recapType, recordID: .init(recordName: "recap-synthetic",
+            zoneID: .init(zoneName: CloudKitSessionSharing.zonePrefix + "test", ownerName: CKCurrentUserDefaultName)))
+        try CloudKitSessionSharing.encode(recap, into: root)
+        XCTAssertEqual(try CloudKitSessionSharing.recap(from: root), recap)
+        let payload = try XCTUnwrap(root["recap"] as? Data)
+        let text = String(decoding: payload, as: UTF8.self)
+        for entry in original.entries {
+            XCTAssertFalse(text.contains(entry.id.uuidString))
+            XCTAssertFalse(text.contains(entry.playerID.uuidString))
+        }
+
+        var edited = original
+        edited.entries.swapAt(0, 2)
+        edited.entries[1].score = "75"
+        let reordered = SessionShareDraft(session: edited, journal: owner).recap(for: share)
+        XCTAssertEqual(reordered.rowIDs, [tokens[2], tokens[1], tokens[0]])
+        edited.entries[0].playerID = alex.id
+        edited.entries[1] = Entry(playerID: alex.id)
+        let replacement = try XCTUnwrap(SessionShareDraft(session: edited, journal: owner).recap(for: share).rowIDs)
+        XCTAssertNotEqual(replacement[0], tokens[2])
+        XCTAssertNotEqual(replacement[1], tokens[1])
+        let otherDevice = JournalStore(url: try scratch().appending(path: "owner.json"))
+        edited.entries[2].playerID = otherDevice.me.id
+        XCTAssertEqual(SessionShareDraft(session: edited, journal: otherDevice).recap(for: share).rowIDs, replacement)
+    }
+
+    func testPrivateLinkRecordRoundTripKeepsRecapDataOutOfJournalSync() throws {
+        let (owner, _, session) = try fixture()
+        let id = CKRecord.ID(recordName: "invitation")
+        let recap = SessionShareDraft(session: session, journal: owner).recap(for: id)
+        let root = try scratch()
+        let viewer = JournalStore(url: root.appending(path: "recipient.json"))
+        let links = SharedPlayerLinks(id: "synthetic-recipient", recap: recap, journal: viewer.data)
+        let key = try XCTUnwrap(links.keys[0])
+        let recordID = JournalRecordKey.playerLink(key)
+        let record = CKRecord(recordType: "LedgerRecord", recordID: CKRecord.ID(recordName: recordID.name))
+        let staging = root.appending(path: "link.json")
+        for action in [SharedPlayerSelection.create("Private player"), .remove] {
+            try viewer.savePlayerLink(action, for: key)
+            let change = try XCTUnwrap(viewer.change(for: recordID))
+            try CloudKitJournal.encode(change, in: record, staging: staging)
+            XCTAssertEqual(try CloudKitJournal.change(from: record, key: recordID), change)
+            let payload = try String(contentsOf: staging, encoding: .utf8)
+            for field in [session.game, session.notes, "Private player", "synthetic-recipient"] + (recap.rowIDs ?? []) {
+                XCTAssertFalse(payload.contains(field))
+            }
+            XCTAssertNil(record.share)
+            XCTAssertNil(record.parent)
+        }
+    }
+
+    func testSharedPlayerLinksFollowParticipationEditsAndAccess() async throws {
+        let directory = try scratch()
+        let (owner, guest, original) = try fixture()
+        var session = original
+        let extra = Player(name: owner.me.name)
+        session.entries.append(Entry(playerID: extra.id, score: "13"))
+        try owner.save(session, players: [extra])
+        let savedOwner = owner.data.sessions
+        let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: session.entries[1].id,
+                                                       playerID: guest.id, recipient: "synthetic-viewer")
+        let share = CKRecord.ID(recordName: "invitation")
+        func receive(_ session: GameSession, as id: String = "viewer-share") -> ReceivedSession {
+            let draft = SessionShareDraft(session: session, journal: owner, nomination: nomination)
+            return ReceivedSession(id: id, zone: share.zoneID, recap: draft.recap(for: share),
+                                   recipientKey: id == "viewer-share" ? nomination.recipient : nil)
+        }
+        let calendar = Calendar.current
+        let choices = SyntheticParticipationStore()
+        let file = directory.appending(path: "viewer.json")
+        let viewer = JournalStore(url: file)
+        let first = Player(name: "Rowan")
+        let second = Player(name: "Rowan")
+        let local = GameSession(game: "Private game", date: original.date,
+                                entries: [Entry(playerID: viewer.me.id), Entry(playerID: second.id)])
+        try viewer.save(local, players: [first, second])
+        let sharing = SessionSharing(journal: viewer, containerID: nil, removalsURL: directory.appending(path: "hidden"),
+                                     choiceStore: choices)
+        let initial = receive(session)
+        let id = try await sharing.accept(.fixture(initial))
+        func highlight() -> MeProfileStats.Highlight {
+            MeProfileStats(journal: viewer.data, playerID: viewer.me.id, calendar: calendar, today: .now,
+                           shared: sharing.confirmedPlays(calendar: calendar)).mostPlayedWith
+        }
+        XCTAssertEqual(initial.recap.players[0].displayName, initial.recap.players[3].displayName)
+        XCTAssertTrue(sharing.playerLinks(for: initial).players.isEmpty)
+        XCTAssertThrowsError(try sharing.saveLink(.existing(viewer.me), row: 0, in: initial, replacing: nil))
+        XCTAssertThrowsError(try sharing.saveLink(.create("Self"), row: 1, in: initial, replacing: nil))
+        XCTAssertThrowsError(try sharing.saveLink(.create("  "), row: 2, in: initial, replacing: nil))
+        try sharing.saveLink(.existing(second), row: 0, in: initial, replacing: nil)
+        XCTAssertThrowsError(try sharing.saveLink(.existing(second), row: 3, in: initial, replacing: nil))
+        try sharing.saveLink(.create("  River "), row: 3, in: initial, replacing: nil)
+        let created = try XCTUnwrap(viewer.data.players.last)
+        XCTAssertEqual(created.name, "River")
+        XCTAssertEqual(sharing.playerLinks(for: initial).players, [0: second.id, 3: created.id])
+        XCTAssertEqual(sharing.received, [initial])
+        XCTAssertEqual(viewer.data.sessions, [local])
+        XCTAssertEqual(highlight().count, 1)
+        let pending = try XCTUnwrap(sharing.participation(for: initial, calendar: calendar))
+        try await sharing.decide(pending, include: true, calendar: calendar)
+        _ = try await sharing.accept(.fixture(initial))
+        sharing.simulateRefresh([initial, initial])
+        XCTAssertEqual(highlight().names, ["Rowan (2)"])
+        XCTAssertEqual(highlight().count, 2)
+        XCTAssertEqual(highlight().sharedCount, 1)
+        XCTAssertEqual(sharing.confirmedPlays(calendar: calendar).first?.companionIDs, [second.id, created.id])
+
+        let restored = JournalStore(url: file)
+        XCTAssertEqual(restored.data.sharedPlayerLinks, viewer.data.sharedPlayerLinks)
+        let cloud = SyntheticJournalCloud()
+        let sync = JournalSync(store: restored, cloud: cloud)
+        try await sync.turnOn(expectedAccount: nil)
+        await sync.refresh()
+        let secondDevice = JournalStore(url: directory.appending(path: "second.json"))
+        let secondSync = JournalSync(store: secondDevice, cloud: cloud)
+        try await secondSync.turnOn(expectedAccount: nil)
+        await secondSync.refresh()
+        await secondSync.refresh()
+        XCTAssertEqual(secondSync.status, .upToDate)
+        XCTAssertNotEqual(secondDevice.me.id, viewer.me.id)
+        let other = SessionSharing(journal: secondDevice, containerID: nil, choiceStore: choices)
+        _ = try await other.accept(.fixture(initial))
+        XCTAssertEqual(other.confirmedPlays(calendar: calendar), sharing.confirmedPlays(calendar: calendar))
+        let viewOnly = receive(session, as: "other-viewer-share")
+        _ = try await other.accept(.fixture(viewOnly))
+        XCTAssertTrue(other.playerLinks(for: viewOnly).players.isEmpty)
+        try other.saveLink(.existing(first), row: 0, in: viewOnly, replacing: nil)
+        XCTAssertEqual(other.confirmedPlays(calendar: calendar).count, 1)
+        XCTAssertEqual(other.playerLinks(for: initial).players[0], second.id)
+        other.accountChanged()
+        XCTAssertTrue(other.confirmedPlays(calendar: calendar).isEmpty)
+
+        try sharing.saveLink(.existing(first), row: 0, in: initial, replacing: second.id)
+        XCTAssertEqual(highlight().count, 1)
+        XCTAssertThrowsError(try sharing.saveLink(.remove, row: 0, in: initial, replacing: second.id))
+        try sharing.saveLink(.remove, row: 3, in: initial, replacing: created.id)
+        XCTAssertEqual(sharing.confirmedPlays(calendar: calendar).first?.companionIDs, [first.id])
+        try sharing.saveLink(.existing(second), row: 0, in: initial, replacing: first.id)
+        session.entries.swapAt(0, 3)
+        session.entries[3].score = "91"
+        let corrected = receive(session)
+        sharing.simulateRefresh([corrected])
+        XCTAssertEqual(sharing.playerLinks(for: corrected).players, [3: second.id])
+        XCTAssertEqual(highlight().count, 2)
+        XCTAssertThrowsError(try sharing.saveLink(.create("Stale"), row: 2, in: initial, replacing: nil))
+        session.entries.removeLast()
+        sharing.simulateRefresh([receive(session)])
+        XCTAssertEqual(highlight().count, 1)
+        sharing.simulateRefresh([initial])
+        XCTAssertEqual(highlight().count, 2)
+        let duplicate = GameSession(game: original.game, date: original.date, entries: [Entry(playerID: viewer.me.id)])
+        try viewer.save(duplicate, players: [])
+        XCTAssertEqual(highlight().count, 1)
+        let review = try XCTUnwrap(sharing.participation(for: initial, calendar: calendar))
+        try await sharing.decide(review, include: true, calendar: calendar)
+        XCTAssertEqual(highlight().count, 2)
+        sharing.simulateRefresh([])
+        XCTAssertEqual(highlight().count, 1)
+        _ = try await sharing.accept(.fixture(initial))
+        XCTAssertEqual(highlight().count, 2)
+        try await sharing.removeFromView(id)
+        XCTAssertEqual(highlight().count, 1)
+        _ = try await sharing.accept(.fixture(initial))
+        XCTAssertTrue(sharing.confirmedPlays(calendar: calendar).isEmpty)
+        XCTAssertEqual(viewer.data.sessions, [local, duplicate])
+        XCTAssertEqual(viewer.data.players, [viewer.me, first, second, created])
+        XCTAssertEqual(owner.data.sessions, savedOwner)
     }
 
     func testSharedParticipationAcrossDevicesCorrectionsAndRemoval() async throws {

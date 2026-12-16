@@ -217,7 +217,7 @@ import Foundation
                 encoder.outputFormatting = .withoutEscapingSlashes
             case (.session(let sessionID), .session(let session)):
                 guard session.id == sessionID, session.photos.isEmpty else { throw JournalCloudError.invalidRecord }
-            case (.profile, .player), (.player, .player):
+            case (.profile, .player), (.player, .player), (.playerLink, .playerLink):
                 break
             default:
                 throw JournalCloudError.invalidRecord

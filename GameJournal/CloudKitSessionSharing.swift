@@ -79,12 +79,25 @@ struct SessionShareDraft {
     let recap: SharedSessionRecap
     let source: Source
     let gallery: SessionGallerySnapshot?
+    private let rowSeeds: [String]
+
+    func recap(for shareID: CKRecord.ID) -> SharedSessionRecap {
+        var result = recap
+        result.rowIDs = rowSeeds.map { CloudKitSessionSharing.opaqueKey([shareID.recordName, $0]) }
+        return result
+    }
 
     @MainActor init(session: GameSession, journal: JournalStore, keepingDay: Date? = nil,
                     nomination: Nomination? = nil, includePhotos: Bool = false) {
         gallery = includePhotos && !session.photos.isEmpty ? SessionGallerySnapshot(session: session, journal: journal) : nil
         sessionID = session.id
         let profileID = journal.me.id
+        // An owner’s Me ID is local to each device. Use the same canonical ID
+        // as journal sync so corrections from another device retain the link.
+        rowSeeds = session.entries.map { entry in
+            let player = entry.playerID == profileID ? JournalRecordValue.profileID : entry.playerID
+            return "\(entry.id.uuidString):\(player.uuidString)"
+        }
         var playerVersions: [String: JournalVersion?] = [:]
         for entry in session.entries {
             let key: JournalRecordKey = entry.playerID == profileID ? .profile : .player(entry.playerID)
@@ -192,7 +205,8 @@ struct SessionShareDraft {
                 var existing = try Self.recap(from: root)
                 let includesPhotos = existing.photoIDs != nil
                 existing.photoIDs = nil
-                guard existing == draft.recap, includesPhotos == (draft.gallery != nil) else {
+                let expected = existing.rowIDs == nil ? draft.recap : draft.recap(for: share.recordID)
+                guard existing == expected, includesPhotos == (draft.gallery != nil) else {
                     throw JournalCloudError.conflict
                 }
                 try await requireAccount(account)
@@ -214,7 +228,7 @@ struct SessionShareDraft {
         let records = existingRoot == nil ? [:] : try await records(in: zone, database: database)
         var stamp = draft.source
         stamp.gallery = draft.gallery.map { SharedGalleryGrant(shareName: share.recordID.recordName, snapshot: $0) }
-        let saved = try await saveHierarchy(root: root, source: source, recap: draft.recap, stamp: stamp,
+        let saved = try await saveHierarchy(root: root, source: source, recap: draft.recap(for: share.recordID), stamp: stamp,
                                             photos: draft.gallery?.photos ?? [], records: records,
                                             newShare: share, account: account)
         guard let savedShare = saved[share.recordID] as? CKShare else { throw JournalCloudError.invalidRecord }
@@ -433,6 +447,11 @@ struct SessionShareDraft {
                     nomination: nomination, player: player, account: account, marker: marker, link: link)
             }
             let newer = draft.source.isNewer(than: previous)
+            // Backfill legacy shares only from the matching owner snapshot.
+            var preview = recap
+            preview.photoIDs = nil
+            let needsRows = recap.rowIDs == nil && draft.source.canReplace(previous) && preview == draft.recap
+            let updateRecap = newer || needsRows
             var next = newer ? draft.source : previous
             next.gallery = nil
             if var grant = previous.gallery, grant.shareName == shareID.recordName, grant.tokens == recap.photoIDs {
@@ -441,10 +460,10 @@ struct SessionShareDraft {
             }
             let children = Self.photoChildren(of: root.recordID, in: records)
             let expected = (next.gallery?.tokens ?? []).map { SharedPhotoAsset.id($0, root: root.recordID) }
-            guard newer || next.gallery != previous.gallery || recap.photoIDs != next.gallery?.tokens ||
+            guard updateRecap || next.gallery != previous.gallery || recap.photoIDs != next.gallery?.tokens ||
                     Set(children) != Set(expected) else { continue }
             do {
-                _ = try await saveHierarchy(root: root, source: stamp, recap: newer ? draft.recap : recap,
+                _ = try await saveHierarchy(root: root, source: stamp, recap: updateRecap ? draft.recap(for: shareID) : recap,
                                             stamp: next, photos: session.photos, records: records, account: account)
                 if Self.hasInvitees(share) {
                     owned[id] = OwnedSessionShare(id: shareID, photoCount: next.gallery?.items.count,
@@ -694,7 +713,7 @@ struct SessionShareDraft {
         CKRecord.ID(recordName: "source-\(rootID.recordName)", zoneID: rootID.zoneID)
     }
 
-    static func opaqueKey(_ parts: [String]) -> String {
+    nonisolated static func opaqueKey(_ parts: [String]) -> String {
         SHA256.hash(data: Data(parts.joined(separator: "\u{0}").utf8)).map { String(format: "%02x", Int($0)) }.joined()
     }
 
@@ -987,7 +1006,7 @@ extension CloudKitSessionSharing {
         let staging = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: staging) }
         let (saving, removed) = try await groupHierarchyChanges(canonical: canonical, stamp: stamp, session: session,
-                                                                preview: draft.recap, records: records,
+                                                                draft: draft, records: records,
                                                                 additions: additions, staging: staging)
         deleting += removed
         let owned = OwnedSessionShare(id: sourceID, photoCount: stamp.gallery?.items.count, group: group)
@@ -1002,17 +1021,19 @@ extension CloudKitSessionSharing {
     }
 
     func groupHierarchyChanges(canonical: CKRecord.ID, stamp: SessionShareDraft.Source, session: GameSession,
-                               preview: SharedSessionRecap, records: [String: CKRecord], additions: [CKRecord],
+                               draft: SessionShareDraft, records: [String: CKRecord], additions: [CKRecord],
                                staging: URL) async throws -> (saving: [CKRecord], deleting: [CKRecord.ID]) {
         guard let group = stamp.group else { throw JournalCloudError.invalidRecord }
         var saving = additions.filter { $0 is CKShare }
         var deleting: [CKRecord.ID] = []
         for guest in group.guests {
             let id = Self.guestRoot(guest, canonical: canonical)
-            guard let root = records[id.recordName] ?? additions.first(where: { $0.recordID == id }) else {
+            guard let binding = guest.binding,
+                  let root = records[id.recordName] ?? additions.first(where: { $0.recordID == id }) else {
                 throw JournalCloudError.conflict
             }
-            var recap = guest.recap(from: preview, session: session)
+            let shareID = CKRecord.ID(recordName: binding.shareName, zoneID: id.zoneID)
+            var recap = guest.recap(from: draft.recap(for: shareID), session: session)
             recap.photoIDs = stamp.gallery?.tokens
             if try records[id.recordName].map(Self.recap(from:)) != recap {
                 try Self.encode(recap, into: root)

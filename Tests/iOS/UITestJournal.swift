@@ -85,12 +85,15 @@ enum UITestJournal {
             return sharing
         }
         let date = Calendar.current.date(byAdding: .day, value: -1, to: historyReferenceDate ?? .now)!
-        let host = Player(name: "Briar Lake")
-        let guest = Player(name: "Finch Moss")
-        let session = GameSession(game: "Lantern Grove", date: date, entries: [
-            Entry(playerID: host.id, score: "58", isWinner: true), Entry(playerID: guest.id, score: "42")
-        ], notes: "Synthetic owner notes", photos: [SessionPhoto(data: Data([1, 2]))])
-        var recap = SharedSessionRecap(session: session, playerName: { $0 == host.id ? host.name : guest.name })
+        let linkFixture = environment["TABLETOP_LEDGER_TEST_PLAYER_LINKS"] == "1"
+        let names = linkFixture ? ["Marin", "Finch", "Marin", "Rowan"] : ["Briar Lake", "Finch Moss"]
+        let scores = ["58", "42", "39", "35"]
+        let entries = names.indices.map { Entry(playerID: UUID(), score: scores[$0], isWinner: $0 == 0) }
+        let session = GameSession(game: "Lantern Grove", date: date, entries: entries,
+                                  notes: "Synthetic owner notes", photos: [SessionPhoto(data: Data([1, 2]))])
+        let roster = Dictionary(uniqueKeysWithValues: zip(entries.map(\.playerID), names))
+        var recap = SharedSessionRecap(session: session, playerName: { roster[$0]! })
+        recap.rowIDs = entries.map { _ in UUID().uuidString }
         if environment["TABLETOP_LEDGER_TEST_PROPOSAL"] == "1" {
             recap.proposal = .init(id: id, row: 1, recipient: "synthetic-viewer")
         }

@@ -36,13 +36,23 @@ If the owner suggested your row, check the name, row number, score and result. *
 
 If your journal contains the same game on the same calendar day, choose **Count both** only for separate plays. Ledger compares titles ignoring case and repeated whitespace. A newly synced match or a corrected title or day can require another review. Neither record is merged or deleted.
 
-**Stop counting** keeps read-only access. **Remove from my view** also hides the recap on this installation. Reopening and accepting the invitation restores the recap without confirming participation. Owner corrections update the result. Removing the proposed row or revoking access ends the contribution. Your own entries, saved players and Most Played With stay unchanged. Me and All Sessions distinguish logged and shared counts.
+**Stop counting** keeps read-only access. **Remove from my view** also hides the recap on this installation. Reopening and accepting the invitation restores the recap without confirming participation. Owner corrections update the result. Removing the proposed row or revoking access ends the contribution. Your own entries and saved players stay in your journal. Me and All Sessions distinguish logged and shared counts.
+
+## Linking other players
+
+Tap **Link** beside a score in an accepted recap. Check the row number, name and score. Search your saved players and use their game history to distinguish namesakes. Choose one and tap **Save link**, or choose **Create a new player**, review the name and tap **Add & link player**. Closing the sheet discards the draft. You can leave any other row unlinked. The suggested row for your own participation stays separate.
+
+Only you see your links. Tap a linked name to correct it or choose **Remove link** and confirm. This keeps the player in your Players list. The picker never searches Contacts or selects a player based on the shared name.
+
+Once you confirm you played, each linked co-player counts once in **Most played with** and **Played with**. A view-only session adds no credit. Reordering rows or correcting scores preserves the links. Replacing or removing a row ends its contribution. Stopping participation, removing the recap, or losing access ends all credit from that recap. Your logged games still count independently.
+
+Links and newly created players save together in your local journal. Turn on private **iCloud Sync** to use them on another device with that account. Older recaps can be linked once the owner refreshes them with an updated app.
 
 If Ledger is absent, install the distributed build and reopen the original invitation in the app that delivered it. Opening Ledger after installation alone is insufficient to recover an invitation. Any install instructions should contain only generic installation and reopening steps.
 
 ## CloudKit data and access
 
-Each invitation shares one record hierarchy rooted at `LedgerSharedRecap` in an account-scoped `LedgerSessionShares-…` custom zone. Its sole application field, `recap`, is JSON containing the game title, the owner's calendar day normalized to midnight UTC, and an ordered list of session-scoped display names, optional displayed final scores, and recorded winner flags. A nominated recap also carries a `proposal` with a random ID, current row index and a hash of the share and participant IDs. Only an enabled gallery adds `photoIDs`, an ordered array of random keys for child records. The preview and the read-only detail use the same recap model and card. The invitation title is generic and has no thumbnail.
+Each invitation shares one record hierarchy rooted at `LedgerSharedRecap` in an account-scoped `LedgerSessionShares-…` custom zone. Its sole application field, `recap`, is JSON containing the game title, the owner's calendar day normalized to midnight UTC, and an ordered list of session-scoped display names, optional displayed final scores, and recorded winner flags. The ordered `rowIDs` list holds opaque hashes scoped to the share, entry and player. A new invitation gets different tokens. Recipients store only a hash of the account-scoped share key and token paired with their saved player ID, outside the shared hierarchy. A nominated recap also carries a `proposal` with a random ID, current row index and a hash of the share and participant IDs. Only an enabled gallery adds `photoIDs`, an ordered array of random keys for child records. The preview and the read-only detail use the same recap model and card. The invitation title is generic and has no thumbnail.
 
 The full `LedgerRecord` and its contents asset, the private journal zone, unrelated sessions, notes, private photo records, ratings, score categories, saved player records and IDs, and device and contact identifiers stay outside the shared hierarchy. A sibling `LedgerSharedRecapSource` in the owner's private database tracks the session version and date, plus the profile or player record versions for the names in that session. It has no parent or share reference. For a shared gallery, this private stamp also binds the opt-in to the share and maps attachment versions to random child keys. Older stamps carry no grant. The owner reconciles photo versions separately from recap edits, retaining entries while a private attachment is still downloading and remembering removals to prevent an older device from restoring them. The server enforces participant permissions on the shared root. The public permission is `none`, and Apple's sharing options limit participants to specified recipients with read-only access.
 
@@ -75,6 +85,12 @@ Use synthetic games, names, scores, notes, and photos. Record the build, CloudKi
 7. Send a fresh invitation from A to B with a proposed player, using two same-name rows with different scores. On B, verify the row, decline and reopen. Check that stats change only after confirmation. Reaccept on B and on a second device using B's account. Expect one play. Check that a viewer added later cannot claim B's row and that A cannot see B's decision.
 8. Correct the score, change the winner from B to another player, then clear all winners. Verify B sees a win, loss and undecided result in sequence. Check weekly and game totals, filter results and unchanged companion stats. Reorder the rows, then remove B's row and verify the contribution disappears.
 9. Repeat with B's own matching entry. Try both choices in the duplicate prompt. Verify the original remains after stopping, removing, accepting again and revoking. Repeat with two people invited together and verify neither receives a participation prompt.
+
+## Two-account player link checks
+
+1. On A, invite B to a game with two same-name co-players and a separate suggested row for B. On B, link one co-player to the second of two same-name saved players. Start creating the other and cancel. Check the Players list, then confirm creation and leave a fourth player unlinked. Verify A sees no private changes.
+2. Verify B gets no credit until confirming participation. Check the logged and shared split, reaccept the same invitation twice, then enable private sync on a second B device. Verify one contribution for each linked player and one copy of each newly saved player. Relink and unlink on either device and check both after sync.
+3. Reorder and rescore on A, then remove one linked row. Verify B retains credit only for the remaining link. Test removal on B, reacceptance and renewed participation, then revoke from A. Verify B’s independent logs and saved players survive, including any same-day match reviewed separately.
 
 ## Two-account connection checks
 

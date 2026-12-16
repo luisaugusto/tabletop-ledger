@@ -644,7 +644,7 @@ struct StatsCard: View {
 
     var body: some View {
         let stats = PlayerStats.calculate(player.id, sessions: sessions, shared: player.isMe ? shared : [])
-        let playedWith = PlayerStats.companionCount(player.id, sessions: sessions)
+        let playedWith = PlayerStats.companionCount(player.id, sessions: sessions, shared: player.isMe ? shared : [])
 
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
@@ -1041,23 +1041,33 @@ struct PlayersView: View {
 
 private struct PlayersList: View {
     @Environment(JournalStore.self) private var store
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
     var window: Range<Date>? = nil
 
     var body: some View {
         let sessions = store.data.sessions(in: window)
-        let sharedCounts = window.map { _ in PlayerStats.companionSessionCounts(store.me.id, sessions: sessions) }
+        let logged = window.map { _ in PlayerStats.companionSessionCounts(store.me.id, sessions: sessions) }
+        let shared = sharing?.confirmedPlays(calendar: .current, in: window) ?? []
+        let linked = PlayerStats.sharedCompanionCounts(store.me.id, shared: shared)
         let players = store.data.players
-            .filter { !$0.isMe && (sharedCounts == nil || sharedCounts?[$0.id] != nil) }
+            .filter { !$0.isMe && (logged == nil || logged?[$0.id] != nil || linked[$0.id] != nil) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
         List(players) { player in
-            let count = sharedCounts?[player.id] ?? PlayerStats.calculate(player.id, sessions: sessions).played
+            let local = logged.map { $0[player.id, default: 0] } ?? PlayerStats.calculate(player.id, sessions: sessions).played
             NavigationLink(value: SessionRoute.player(player, window: window)) {
                 HStack {
                     Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(Theme.forest)
                     VStack(alignment: .leading) {
-                        Text(player.name).font(.headline)
-                        Text("\(count) games together").font(.caption).foregroundStyle(.secondary)
+                        Text(player.displayName(in: store.data.players)).font(.headline)
+                        Group {
+                            if let received = linked[player.id] {
+                                Text("\(local) logged · \(received) shared")
+                            } else {
+                                Text("\(local) games together")
+                            }
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }

@@ -101,6 +101,34 @@ struct SessionPhotoBaseline {
         localRevision += 1
     }
 
+    /// Commit a confirmed selection and any new player in one journal write.
+    func savePlayerLink(_ selection: SharedPlayerSelection, for key: String) throws {
+        var next = data
+        let playerID: UUID?
+        switch selection {
+        case .existing(let player):
+            guard !player.isMe, player.id != me.id, next.players.contains(player) else {
+                throw JournalCloudError.conflict
+            }
+            playerID = player.id
+        case .create(let name):
+            let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { throw JournalCloudError.invalidRecord }
+            let player = Player(name: name)
+            next.players.append(player)
+            mark(.player(player.id), in: &next)
+            playerID = player.id
+        case .remove:
+            playerID = nil
+        }
+        guard playerID != next.sharedPlayerLinks?[key] else { return }
+        if next.sharedPlayerLinks == nil { next.sharedPlayerLinks = [:] }
+        next.sharedPlayerLinks?[key] = playerID
+        mark(.playerLink(key), in: &next)
+        try persist(next)
+        localRevision += 1
+    }
+
     func deletePlayer(_ id: UUID) throws {
         guard data.players.contains(where: { $0.id == id && !$0.isMe }) else { return }
         var next = data
@@ -145,6 +173,8 @@ struct SessionPhotoBaseline {
         if version.deleted { return JournalChange(key: key, version: version, value: nil) }
         let value: JournalRecordValue
         switch key {
+        case .playerLink(let key):
+            value = .playerLink(data.sharedPlayerLinks?[key])
         case .profile:
             value = .player(Player(id: JournalRecordValue.profileID, name: me.name, isMe: true))
         case .player(let id):
@@ -179,6 +209,10 @@ struct SessionPhotoBaseline {
             case (.player(let id), .player(let player)) where !player.isMe && player.id == id:
                 guard id != me.id && id != JournalRecordValue.profileID else { throw JournalCloudError.invalidRecord }
                 put(player, in: &next.players)
+            case (.playerLink(let key), .playerLink(let id)):
+                guard id != me.id && id != JournalRecordValue.profileID else { throw JournalCloudError.invalidRecord }
+                if next.sharedPlayerLinks == nil { next.sharedPlayerLinks = [:] }
+                next.sharedPlayerLinks?[key] = id
             case (.session(let id), .session(var session)) where session.id == id:
                 remapEntries(in: &session, from: JournalRecordValue.profileID, to: me.id)
                 let legacy = session.photos.first

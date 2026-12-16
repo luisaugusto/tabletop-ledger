@@ -1,6 +1,6 @@
 # Private iCloud Sync
 
-Tabletop Ledger saves to the device first. Sync starts off and requires confirmation in **Me → Settings → Sync → iCloud Sync**. It uses the private CloudKit database for the Apple Account already signed in to iCloud. The app syncs sessions, attached photos, and player records created in Tabletop Ledger. Player records contain an app-generated ID, name, and whether the player is Me. If you choose a name from Contacts in the session editor, only the saved player name is synced, not an address-book record, contact identifier, or contact details.
+Tabletop Ledger saves to the device first. Sync starts off and requires confirmation in **Me → Settings → Sync → iCloud Sync**. It uses the private CloudKit database for the Apple Account already signed in to iCloud. The app syncs sessions, attached photos, saved players and private links to shared player rows. Each link syncs separately using an opaque row key and the saved player’s ID. Removing a link leaves the saved player intact. Player records contain an app-generated ID, name, and whether the player is Me. If you choose a name from Contacts in the session editor, only the saved player name is synced, not an address-book record, contact identifier, or contact details.
 
 [Private session invitations](session-sharing.md) use dedicated CloudKit recap records. The journal's sync zone remains private to its Apple Account.
 

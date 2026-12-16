@@ -4,6 +4,17 @@ struct Player: Identifiable, Codable, Hashable {
     var id = UUID()
     var name: String
     var isMe = false
+
+    func displayName(in roster: [Player]) -> String {
+        let name = self.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = roster.filter {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(name) == .orderedSame
+        }
+        if matches.count > 1, let index = matches.firstIndex(where: { $0.id == id }) {
+            return "\(name) (\(index + 1))"
+        }
+        return name
+    }
 }
 struct Entry: Identifiable, Codable, Hashable {
     var id = UUID()
@@ -445,6 +456,8 @@ struct JournalData: Codable {
     var players: [Player] = [Player(name: "Me", isMe: true)]
     var sessions: [GameSession] = []
     var sync: JournalSyncMetadata?
+    // Only recipient-scoped row hashes and local, non-profile player IDs.
+    var sharedPlayerLinks: [String: UUID]?
 
     func sessions(in window: Range<Date>?) -> [GameSession] {
         guard let window else { return sessions }
@@ -512,6 +525,7 @@ struct SharedPlay: Identifiable, Equatable {
     let playerCount: Int
     let winnerCount: Int
     let won: Bool
+    var companionIDs: Set<UUID> = []
 
     var outcome: SessionOutcome? { winnerCount == 0 ? nil : (won ? .wins : .losses) }
 
@@ -538,8 +552,20 @@ struct PlayerStats {
                      decided: decided.count + shared.filter { $0.outcome != nil }.count)
     }
 
-    static func companionCount(_ playerID: UUID, sessions: [GameSession]) -> Int {
-        companionSessionCounts(playerID, sessions: sessions).count
+    static func companionCount(_ playerID: UUID, sessions: [GameSession], shared: [SharedPlay] = []) -> Int {
+        let logged = companionSessionCounts(playerID, sessions: sessions)
+        return Set(logged.keys).union(sharedCompanionCounts(playerID, shared: shared).keys).count
+    }
+
+    static func sharedCompanionCounts(_ playerID: UUID, shared: [SharedPlay]) -> [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        var seen = Set<String>()
+        for play in shared where seen.insert(play.id).inserted {
+            for companion in play.companionIDs where companion != playerID {
+                counts[companion, default: 0] += 1
+            }
+        }
+        return counts
     }
 
     static func companionSessionCounts(_ playerID: UUID, sessions: [GameSession]) -> [UUID: Int] {
@@ -570,8 +596,9 @@ struct HistorySummary {
 
         self.window = window
         self.today = today
-        stats = PlayerStats.calculate(playerID, sessions: recentSessions, shared: shared.filter { window.contains($0.date) })
-        companionCount = PlayerStats.companionCount(playerID, sessions: recentSessions)
+        let recentShared = shared.filter { window.contains($0.date) }
+        stats = PlayerStats.calculate(playerID, sessions: recentSessions, shared: recentShared)
+        companionCount = PlayerStats.companionCount(playerID, sessions: recentSessions, shared: recentShared)
     }
 }
 
@@ -633,10 +660,14 @@ struct MeProfileStats {
     struct Highlight {
         let names: [String]
         let count: Int
+        let sharedCount: Int?
 
-        init(leadersOf candidates: [(name: String, count: Int)]) {
+        init(leadersOf candidates: [(name: String, count: Int, shared: Int)]) {
             let maximum = candidates.map(\.count).max() ?? 0
-            names = candidates.filter { $0.count == maximum }.map(\.name).sorted { lhs, rhs in
+            let leaders = candidates.filter { $0.count == maximum }
+            let sources = Set(leaders.map(\.shared))
+            sharedCount = sources.count == 1 ? sources.first : nil
+            names = leaders.map(\.name).sorted { lhs, rhs in
                 let order = lhs.localizedStandardCompare(rhs)
                 return order == .orderedSame ? lhs < rhs : order == .orderedAscending
             }
@@ -658,13 +689,16 @@ struct MeProfileStats {
         let titles = Dictionary(grouping: activity.sorted { $0.date > $1.date }) { JournalData.gameTitleKey($0.game) }
         mostPlayedGame = Highlight(leadersOf: titles.compactMap { key, sessions in
             guard !key.isEmpty, let newest = sessions.first else { return nil }
-            return (JournalData.gameTitleLabel(newest.game), sessions.count)
+            return (JournalData.gameTitleLabel(newest.game), sessions.count, 0)
         })
 
-        let companionCounts = PlayerStats.companionSessionCounts(playerID, sessions: played)
-        let names = Dictionary(journal.players.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        mostPlayedWith = Highlight(leadersOf: companionCounts.compactMap { id, count in
-            names[id].map { ($0, count) }
+        let logged = PlayerStats.companionSessionCounts(playerID, sessions: played)
+        let linked = PlayerStats.sharedCompanionCounts(playerID, shared: shared)
+        let counts = logged.merging(linked, uniquingKeysWith: +)
+        mostPlayedWith = Highlight(leadersOf: journal.players.compactMap { player in
+            guard let count = counts[player.id], !player.isMe else { return nil }
+            let name = linked.isEmpty ? player.name : player.displayName(in: journal.players)
+            return (name, count, linked[player.id, default: 0])
         })
     }
 

@@ -128,12 +128,32 @@ enum SessionInvitation: Identifiable {
                             journal: journal.data, calendar: calendar)
     }
 
+    func playerLinks(for session: ReceivedSession) -> SharedPlayerLinks {
+        SharedPlayerLinks(id: session.id, recap: session.recap, journal: journal.data)
+    }
+
+    func saveLink(_ selection: SharedPlayerSelection, row: Int, in snapshot: ReceivedSession,
+                  replacing previous: UUID?) throws {
+        guard received.contains(snapshot) else { throw JournalCloudError.conflict }
+        let links = playerLinks(for: snapshot)
+        guard let key = links.keys[row], links.players[row] == previous else { throw JournalCloudError.conflict }
+        if case .existing(let player) = selection,
+           links.players.contains(where: { $0.key != row && $0.value == player.id }) {
+            throw JournalCloudError.conflict
+        }
+        try journal.savePlayerLink(selection, for: key)
+    }
+
     func confirmedPlays(calendar: Calendar, in window: Range<Date>? = nil) -> [SharedPlay] {
         received.compactMap { session in
             guard choices[session.id]?.included == true,
                   let participation = participation(for: session, calendar: calendar),
                   participation.isCounted, window?.contains(participation.play.date) != false else { return nil }
-            return participation.play
+            var play = participation.play
+            if journal.data.sharedPlayerLinks?.isEmpty == false {
+                play.companionIDs = playerLinks(for: session).companions(in: journal.data)
+            }
+            return play
         }
     }
 
@@ -587,7 +607,8 @@ enum SessionInvitation: Identifiable {
         guard let session = journal.data.sessions.first(where: { $0.id == draft.sessionID }) else { return false }
         let current = SessionShareDraft(session: session, journal: journal, nomination: draft.source.nomination,
                                         includePhotos: draft.gallery != nil)
-        return current.recap == draft.recap && current.source.date == draft.source.date &&
+        return current.recap == draft.recap && current.source.version == draft.source.version &&
+            current.source.date == draft.source.date &&
             current.source.nomination == draft.source.nomination && current.gallery == draft.gallery
     }
 

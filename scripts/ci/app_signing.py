@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 
 
 PROJECT = "GameJournal.xcodeproj"
@@ -15,7 +16,7 @@ TARGET = "GameJournal"
 APP_TYPE = "com.apple.product-type.application"
 
 
-def scoped_settings(project, configuration, values):
+def scoped_settings(project, configuration, values, resource=None):
     objects = project["objects"]
     root = objects[project["rootObject"]]
     targets = [objects[key] for key in root["targets"] if objects[key]["name"] == TARGET]
@@ -31,6 +32,17 @@ def scoped_settings(project, configuration, values):
         if name.split("[", 1)[0] in {*values, "PROVISIONING_PROFILE"}:
             del settings[name]
     settings.update(values)
+
+    if resource:
+        # Copy the CI-only file through Xcode's resource phase before signing.
+        phases = [objects[key] for key in targets[0]["buildPhases"]]
+        resources, = [phase for phase in phases if phase["isa"] == "PBXResourcesBuildPhase"]
+        reference, build = (uuid.uuid4().hex[:24].upper() for _ in range(2))
+        objects[reference] = {"isa": "PBXFileReference", "lastKnownFileType": "text.plist.xml",
+                              "path": str(resource.resolve()), "sourceTree": "<absolute>"}
+        objects[build] = {"isa": "PBXBuildFile", "fileRef": reference}
+        objects[root["mainGroup"]]["children"].append(reference)
+        resources["files"].append(build)
 
 
 def signing_values(team, profile, build):
@@ -55,7 +67,7 @@ def replace_project(path, data, mode):
 
 
 @contextmanager
-def temporary_app_settings(source, configuration, values):
+def temporary_app_settings(source, configuration, values, *, resource=None):
     """Only use the CI checkout, and restore the exact project on exit."""
     directory = Path(source) / PROJECT
     path = directory / "project.pbxproj"
@@ -65,7 +77,7 @@ def temporary_app_settings(source, configuration, values):
     mode = stat.S_IMODE(path.stat().st_mode)
     xml = subprocess.check_output(["plutil", "-convert", "xml1", "-o", "-", "--", "-"], input=original)
     project = plistlib.loads(xml)
-    scoped_settings(project, configuration, values)
+    scoped_settings(project, configuration, values, resource)
     replace_project(path, plistlib.dumps(project, sort_keys=False), mode)
     try:
         yield

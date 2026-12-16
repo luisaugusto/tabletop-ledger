@@ -132,7 +132,7 @@ def archive_project(root, configuration, targets):
     }, paths
 
 
-def fingerprint(root, tracked, toolchain, team):
+def fingerprint(root, tracked, toolchain, team, catalog=None):
     root = root.resolve()
     configuration, targets, scheme = archive_scheme(root)
     project, referenced = archive_project(root, configuration, targets)
@@ -174,6 +174,10 @@ def fingerprint(root, tracked, toolchain, team):
                     pending.append(key)
 
     recipe = [archive_arguments(configuration), EXPORT_OPTIONS, toolchain, team, project, scheme]
+    # Preserve existing keyless checkpoints. A smoke build and a distributable
+    # archive with the same plist still have different export restrictions.
+    if catalog:
+        recipe.append({"LEDGER_ATTESTED_CATALOG": True, **catalog})
     digest = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode())
     for name in sorted(files):
         path = root / name

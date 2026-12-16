@@ -2,13 +2,16 @@ import SwiftUI
 
 struct OwnerSessionSharingRow: View {
     @Environment(SessionSharing.self) private var sharing: SessionSharing?
+    @Environment(JournalStore.self) private var journal
     @State private var managingPhotos = false
     let session: GameSession
 
     var body: some View {
         let sessionID = session.id
+        let connected = sharing?.connectionsByPlayer ?? [:]
+        let suggestions = session.entries.compactMap { connected[$0.playerID] }
         if let share = sharing?.owned[sessionID] {
-            VStack(spacing: 10) {
+            VStack(spacing: share.group == nil ? 16 : 10) {
                 if share.group != nil {
                     NavigationLink {
                         GroupInvitationView(sessionID: sessionID, includePhotos: share.includesPhotos)
@@ -34,6 +37,18 @@ struct OwnerSessionSharingRow: View {
                         ManageSessionPhotos(session: session, share: share)
                     }
                 }
+                if let sharing { OwnerConnectionPrompt(sharing: sharing, session: session) }
+            }
+        } else if !suggestions.isEmpty {
+            VStack(spacing: 10) {
+                ForEach(suggestions) { link in
+                    NavigationLink(value: SessionRoute.inviteToSession(sessionID, suggestedConnectionID: link.requestID)) {
+                        SessionSharingRow(title: Text("Invite \(journal.playerLabel(link.playerID))"),
+                                          detail: Text("Review a read-only invitation"), icon: "person.badge.plus")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("invite-connected-player")
+                }
             }
         } else {
             NavigationLink(value: SessionRoute.inviteToSession(sessionID)) {
@@ -58,8 +73,15 @@ struct InviteToSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var nomination: SessionShareDraft.Nomination?
     @State private var includePhotos = false
+    @State private var choosingAnother = false
     @State private var invitingGroup = false
     let sessionID: UUID
+    var suggestedConnectionID: UUID?
+
+    private var recipient: OwnerConnection? {
+        guard !choosingAnother, let suggestedConnectionID else { return nil }
+        return sharing?.connectionsByPlayer.values.first { $0.requestID == suggestedConnectionID }
+    }
 
     @ViewBuilder var body: some View {
         if invitingGroup {
@@ -85,10 +107,16 @@ struct InviteToSessionView: View {
             if let session = journal.data.sessions.first(where: { $0.id == sessionID }) {
                 let draft = SessionShareDraft(session: session, journal: journal, nomination: nomination,
                                               includePhotos: includePhotos)
-                preview(session, draft: draft)
-                    .onChange(of: session.photos.isEmpty) { _, empty in
-                        if empty { includePhotos = false }
-                    }
+                if suggestedConnectionID != nil, !choosingAnother,
+                   recipient == nil || !session.entries.contains(where: { $0.playerID == recipient?.playerID }) {
+                    ContentUnavailableView("Connection unavailable", systemImage: "link.badge.plus",
+                                           description: Text("Go back and review the latest players and connections."))
+                } else {
+                    preview(session, draft: draft)
+                        .onChange(of: session.photos.isEmpty) { _, empty in
+                            if empty { includePhotos = false }
+                        }
+                }
             } else {
                 ContentUnavailableView("Session unavailable", systemImage: "calendar.badge.exclamationmark")
             }
@@ -109,6 +137,18 @@ struct InviteToSessionView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 10) {
+                    if let recipient {
+                        Label("Invite \(journal.playerLabel(recipient.playerID))", systemImage: "link")
+                            .font(.headline).foregroundStyle(Theme.forest)
+                            .accessibilityIdentifier("review-connected-invite")
+                        Text("Only this connected iCloud account can accept. Create the invitation, then choose how to send its link.")
+                            .font(.subheadline).foregroundStyle(Theme.ink)
+                        Button("Choose someone else") {
+                            choosingAnother = true
+                            nomination = nil
+                        }
+                        .frame(minHeight: 44)
+                    }
                     Text("What they’ll see")
                         .font(.title2.bold())
                         .foregroundStyle(Theme.forest)
@@ -131,14 +171,15 @@ struct InviteToSessionView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 12) {
                 if !typeSize.isAccessibilitySize { accessNotice(for: draft) }
-                SessionSharingControlsButton(sessionID: sessionID, draft: draft) {
+                SessionSharingControlsButton(sessionID: sessionID, draft: draft, recipient: recipient) {
                     HStack(spacing: 8) {
                         Image(systemName: "person.badge.plus").accessibilityHidden(true)
-                        Text("Choose how to invite")
+                        Text(recipient == nil ? "Choose how to invite" : "Create private invitation")
                     }
                     .modifier(PrimaryButton())
                 }
                 // Cancel a slow presentation if either invitation option changes while iCloud opens.
+                .id(recipient?.requestID)
                 .id(draft.source.nomination?.id)
                 .id(draft.gallery != nil)
                 .accessibilityIdentifier("choose-how-to-invite")
@@ -158,7 +199,7 @@ struct InviteToSessionView: View {
                 Button("View only", systemImage: "eye") { nomination = nil }
                 ForEach(session.entries.indices, id: \.self) { index in
                     let entry = session.entries[index]
-                    if entry.playerID != journal.me.id {
+                    if entry.playerID != journal.me.id && (recipient == nil || entry.playerID == recipient?.playerID) {
                         Button {
                             nomination = .init(id: UUID(), entryID: entry.id, playerID: entry.playerID)
                         } label: {
@@ -185,19 +226,29 @@ struct InviteToSessionView: View {
                 .background(.white.opacity(0.76), in: .rect(cornerRadius: 14))
             }
             .accessibilityIdentifier("invite-player")
-            Button { invitingGroup = true } label: {
-                HStack {
-                    Label("Suggest players for a group", systemImage: "person.2.badge.plus")
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.forest)
-                .frame(minHeight: 44)
-                .contentShape(.rect)
+            if selection == nil {
+                Text(recipient == nil
+                     ? "Choose a player to let one guest confirm they played and count this session in their stats. After they accept, you can ask to connect for future invites."
+                     : "Choose this player to let them confirm they played and count this session in their stats.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("invite-group")
+            if recipient == nil {
+                Button { invitingGroup = true } label: {
+                    HStack {
+                        Label("Suggest players for a group", systemImage: "person.2.badge.plus")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.forest)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("invite-group")
+            }
         }
     }
 
@@ -211,7 +262,9 @@ struct InviteToSessionView: View {
                 Text("Private, read-only access").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.forest)
                 Group {
                     if draft.source.nomination != nil {
-                        Text("Invite one person to confirm they played. Use the group option to suggest different players.")
+                        Text(recipient == nil
+                             ? "Invite one person to confirm they played. Use the group option to suggest different players."
+                             : "Invite this player to confirm they played.")
                     }
                     if draft.gallery != nil {
                         Text("Notes stay private. Invitees can keep screenshots and copies outside the app.")
@@ -236,13 +289,25 @@ private struct SessionSharingControlsButton<Content: View>: View {
     @Environment(SessionSharing.self) private var sharing: SessionSharing?
     @State private var presenter = SharePresenter()
     @State private var opening = false
+    @State private var confirming = false
+    @Environment(JournalStore.self) private var journal
     let sessionID: UUID
     var draft: SessionShareDraft? = nil
+    var recipient: OwnerConnection?
     @ViewBuilder let label: () -> Content
 
     var body: some View {
-        Button { opening = true } label: { label() }
+        Button {
+            if recipient == nil { opening = true }
+            else { confirming = true }
+        } label: { label() }
             .buttonStyle(.plain)
+            .alert("Create private invitation?", isPresented: $confirming, presenting: recipient) { _ in
+                Button("Cancel", role: .cancel) {}
+                Button("Create invitation") { opening = true }
+            } message: { link in
+                Text("Invite \(journal.playerLabel(link.playerID)) to view this session? The invitation will remain active even if you cancel sending the link. You can revoke it in Manage access.")
+            }
             .disabled(opening)
             .overlay(alignment: .trailing) {
                 if opening { ProgressView().padding(.trailing, 16).accessibilityLabel("Opening iCloud sharing") }
@@ -252,7 +317,7 @@ private struct SessionSharingControlsButton<Content: View>: View {
                 guard opening, let sharing else { return }
                 defer { opening = false }
                 do {
-                    let controller = try await sharing.controls(for: sessionID, draft: draft)
+                    let controller = try await sharing.controls(for: sessionID, draft: draft, recipient: recipient)
                     try Task.checkCancellation()
                     presenter.present(controller)
                 } catch where !Task.isCancelled {
@@ -419,6 +484,9 @@ struct ReceivedSessionView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.forest)
                         SharedRecapCard(recap: session.recap)
+                        if let link = sharing.guestConnections[id], !link.accepted, !sharing.offline {
+                            GuestConnectionPrompt(sharing: sharing, link: link)
+                        }
                         if let participation = sharing.participation(for: session, calendar: calendar) {
                             ParticipationCard(participation: participation, sharing: sharing)
                                 .id(participation.proposal.id)

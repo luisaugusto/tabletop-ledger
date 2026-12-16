@@ -23,6 +23,8 @@ struct PlayerSearchField: View {
     @State private var contacts: [PlayerSearch.Contact]?
     @State private var contactLoadID: UUID?
     @State private var requestingPermission = false
+    @State private var choosingPlayer: PlayerSearch.Match?
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
 
     let players: [Player]
     let journalPlayers: [Player]
@@ -39,7 +41,7 @@ struct PlayerSearchField: View {
             if showsResults {
                 LazyVStack(spacing: 0) {
                     ForEach(search.matches(query: query, players: players, journalPlayers: journalPlayers,
-                                           inGame: inGame, contacts: contacts)) { match in
+                                           inGame: inGame, contacts: contacts, connected: sharing?.connectedPlayerIDs ?? [])) { match in
                         Divider().padding(.horizontal, 13)
                         row(for: match)
                     }
@@ -52,6 +54,21 @@ struct PlayerSearchField: View {
             shape.strokeBorder(showsResults ? Theme.forest : Theme.ink.opacity(0.2),
                                lineWidth: showsResults ? 1.5 : 1)
                 .allowsHitTesting(false)
+        }
+        .confirmationDialog("A saved player has this name", isPresented: Binding(
+            get: { choosingPlayer != nil }, set: { if !$0 { choosingPlayer = nil } }
+        ), titleVisibility: .visible, presenting: choosingPlayer) { match in
+            if case .contact(_, let id?) = match.choice, !inGame.contains(id) {
+                Button("Use saved player \(match.name)") { add(match) }
+            }
+            Button("Add as a different player") {
+                guard case .contact(let contact, _) = match.choice else { return }
+                addPlayer(search.newPlayer(for: contact))
+                closeSearch()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Choose whether this is the same person. A matching name alone can’t identify a player.")
         }
         .onChange(of: searchFocused) { _, focused in
             if focused {
@@ -115,7 +132,11 @@ struct PlayerSearchField: View {
     @ViewBuilder private func row(for match: PlayerSearch.Match) -> some View {
         switch match.choice {
         case .player:
-            playerRow(match, caption: "Played before", symbol: "clock")
+            if match.connected {
+                playerRow(match, caption: "Connected for sharing", symbol: "link")
+            } else {
+                playerRow(match, caption: "Played before", symbol: "clock")
+            }
         case .contact:
             playerRow(match, caption: "Contacts", symbol: "person.crop.rectangle")
         case .create:
@@ -128,18 +149,19 @@ struct PlayerSearchField: View {
     }
 
     private func playerRow(_ match: PlayerSearch.Match, caption: LocalizedStringKey, symbol: String) -> some View {
-        let detail = match.isInGame ? Text("In this game") : Text(caption)
+        let detail = match.isInGame && !match.connected ? Text("In this game") : Text(caption)
         return Button { select(match) } label: {
-            rowLabel(Text(match.name), caption: detail, symbol: symbol,
+            rowLabel(Text(match.name), caption: detail, connected: match.connected, symbol: symbol,
                      actionSymbol: match.isInGame ? "checkmark" : "plus")
         }
         .buttonStyle(.plain)
         .disabled(match.isInGame)
         .accessibilityLabel(match.isInGame ? Text(match.name) : Text("Add \(match.name)"))
-        .accessibilityValue(detail)
+        .accessibilityValue(match.isInGame && match.connected ? Text("Connected for sharing, in this game") : detail)
     }
 
-    private func rowLabel(_ title: Text, caption: Text? = nil, symbol: String, actionSymbol: String? = nil) -> some View {
+    private func rowLabel(_ title: Text, caption: Text? = nil, connected: Bool = false,
+                          symbol: String, actionSymbol: String? = nil) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.footnote.weight(.semibold))
@@ -150,7 +172,8 @@ struct PlayerSearchField: View {
             VStack(alignment: .leading, spacing: 2) {
                 title.font(.subheadline.weight(.semibold))
                 if let caption {
-                    caption.font(.caption).foregroundStyle(Theme.ink.opacity(0.72))
+                    caption.font(connected ? .caption.weight(.semibold) : .caption)
+                        .foregroundStyle(connected ? Theme.forest : Theme.ink.opacity(0.72))
                 }
             }
             .multilineTextAlignment(.leading)
@@ -176,6 +199,14 @@ struct PlayerSearchField: View {
 
     private func select(_ match: PlayerSearch.Match) {
         guard showsResults, !match.isInGame else { return }
+        if search.needsConfirmation(match) {
+            choosingPlayer = match
+        } else {
+            add(match)
+        }
+    }
+
+    private func add(_ match: PlayerSearch.Match) {
         addPlayer(search.player(for: match, in: players))
         closeSearch()
     }

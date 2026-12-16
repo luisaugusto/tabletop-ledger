@@ -379,6 +379,160 @@ final class SessionEditorUITests: XCTestCase {
         }
     }
 
+    private func connectionFixture(_ mode: String) throws -> (XCUIApplication, GameSession) {
+        let host = Player(name: "Rowan Pine", isMe: true)
+        let first = Player(name: "Cora Moss")
+        let guest = Player(name: "Cora Moss")
+        let third = Player(name: "Finch Reed")
+        let session = GameSession(game: "Orchard Paths", entries: [
+            Entry(playerID: host.id, score: "42"), Entry(playerID: guest.id, score: "57", isWinner: true),
+            Entry(playerID: third.id, score: "38")
+        ], rating: 4)
+        let app = try launch(JournalData(players: [host, first, guest, third], sessions: [session]),
+                             environment: ["TABLETOP_LEDGER_TEST_CONNECTIONS": mode,
+                                           "TABLETOP_LEDGER_TEST_CONTACTS": #"["Cora Lake"]"#])
+        return (app, session)
+    }
+
+    func testConnectionPickerAndInviteReview() throws {
+        let (app, _) = try connectionFixture("connected")
+        let logGame = app.buttons["Log game"]
+        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        logGame.tap()
+        XCTAssertTrue(app.navigationBars["Log a game"].waitForExistence(timeout: 8))
+        enter("Fern Garden\n", into: app.textFields["Game name"], in: app)
+        enter("44\n", into: app.textFields["Score for Rowan Pine"], in: app)
+        let search = app.textFields["player-search"]
+        reveal(search, in: app)
+        search.tap()
+        let connected = app.buttons["Add Cora Moss (2)"]
+        let other = app.buttons["Add Cora Moss (1)"]
+        XCTAssertTrue(connected.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(connected.value as? String, "Connected for sharing")
+        XCTAssertEqual(other.value as? String, "Played before")
+        attachScreenshot(of: app, named: "issue-118-recent")
+        search.typeText("Cora")
+        let contact = app.buttons["Add Cora Lake"]
+        XCTAssertTrue(contact.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(contact.value as? String, "Contacts")
+        XCTAssertEqual(connected.value as? String, "Connected for sharing")
+        XCTAssertEqual(other.value as? String, "Played before")
+        XCTAssertEqual(app.buttons.matching(identifier: "Add Cora Moss (2)").count, 1)
+        attachScreenshot(of: app, named: "issue-118-picker")
+        connected.tap()
+        XCTAssertTrue(app.textFields["Score for Cora Moss (2)"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["invite-connected-player"].exists)
+        enter("Cora", into: search, in: app)
+        let chosen = app.buttons["Cora Moss (2)"]
+        XCTAssertTrue(chosen.waitForExistence(timeout: 6))
+        XCTAssertFalse(chosen.isEnabled)
+        search.typeText("\n")
+        enter("51\n", into: app.textFields["Score for Cora Moss (2)"], in: app)
+        app.buttons["Winner for Cora Moss (2)"].tap()
+        app.tapSaveSession()
+        let invite = app.buttons["invite-connected-player"]
+        XCTAssertTrue(invite.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(invite.label.contains("Cora Moss (2)"))
+        XCTAssertFalse(app.buttons["manage-session-access"].exists)
+        attachScreenshot(of: app, named: "issue-118-saved-invite")
+        invite.tap()
+        XCTAssertTrue(app.navigationBars["Invite to session"].waitForExistence(timeout: 8))
+        let create = app.buttons["choose-how-to-invite"]
+        XCTAssertEqual(create.label, "Create private invitation")
+        XCTAssertTrue(app.buttons["invite-player"].label.contains("View only"))
+        create.tap()
+        let alert = app.alerts["Create private invitation?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 6))
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        app.buttons["Choose someone else"].tap()
+        XCTAssertEqual(app.buttons["choose-how-to-invite"].label, "Choose how to invite")
+    }
+
+    func testContactNamesakeRequiresExplicitReuse() throws {
+        let player = Player(name: "Noor Finch")
+        let saved = GameSession(game: "River Market", entries: [Entry(playerID: me.id), Entry(playerID: player.id)])
+        let app = try launch(JournalData(players: [me, player], sessions: [saved]),
+                             environment: ["TABLETOP_LEDGER_TEST_CONNECTIONS": "connected",
+                                           "TABLETOP_LEDGER_TEST_CONTACTS": #"["Noor Finch"]"#])
+        let logGame = app.buttons["Log game"]
+        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        logGame.tap()
+        XCTAssertTrue(app.navigationBars["Log a game"].waitForExistence(timeout: 8))
+        enter("River Walk\n", into: app.textFields["Game name"], in: app)
+        enter("Noor", into: app.textFields["player-search"], in: app)
+        let contact = app.buttons.matching(NSPredicate(format: "label == %@ AND value == %@", "Add Noor Finch", "Contacts")).firstMatch
+        XCTAssertTrue(contact.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        contact.tap()
+        let different = app.buttons["Add as a different player"]
+        XCTAssertTrue(different.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        different.tap()
+        XCTAssertTrue(app.textFields["Score for Noor Finch (2)"].waitForExistence(timeout: 6))
+        app.tapSaveSession()
+        XCTAssertTrue(app.buttons["invite-to-session"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["invite-connected-player"].exists)
+    }
+
+    func testDecliningConnectionKeepsRecapAndStatsChoice() throws {
+        let (app, _) = try connectionFixture("confirm")
+        let row = app.buttons["history-shared-session"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        reveal(row, in: app)
+        row.tap()
+        let decline = app.buttons["Decline"]
+        XCTAssertTrue(decline.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        decline.tap()
+        XCTAssertTrue(decline.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Shared session"].exists)
+        XCTAssertTrue(app.staticTexts["Birch Isles"].exists)
+        XCTAssertTrue(app.buttons["count-shared-session"].exists)
+        XCTAssertFalse(app.buttons["stop-counting"].exists)
+    }
+
+    func testAskForConnectionAfterAcceptance() throws {
+        let (app, session) = try connectionFixture("ask")
+        openSession(session, in: app)
+        let ask = app.buttons["Ask to connect"]
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.staticTexts["Remember Cora Moss (2)?"].exists)
+        attachScreenshot(of: app, named: "issue-118-ask")
+        ask.tap()
+        XCTAssertTrue(app.staticTexts["Connection requested"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["manage-session-access"].exists)
+    }
+
+    func testConnectAndDisconnectWithoutCounting() throws {
+        let (app, _) = try connectionFixture("confirm")
+        let row = app.buttons["history-shared-session"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        reveal(row, in: app)
+        row.tap()
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(connect.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.buttons["Decline"].exists)
+        attachScreenshot(of: app, named: "issue-118-confirm")
+        connect.tap()
+        XCTAssertTrue(connect.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["count-shared-session"].exists)
+        XCTAssertFalse(app.buttons["stop-counting"].exists)
+        app.navigationBars["Shared session"].buttons.firstMatch.tap()
+        let profile = app.tabBars.buttons["Me"]
+        XCTAssertTrue(profile.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        profile.tap()
+        app.buttons["profile-settings"].tap()
+        app.buttons["sharing-connections"].tap()
+        let owner = app.buttons["Disconnect from Cora Moss (2)"]
+        let guest = app.buttons["Disconnect from Owner of Birch Isles"]
+        XCTAssertTrue(owner.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(guest.isHittable)
+        attachScreenshot(of: app, named: "issue-118-disconnect")
+        guest.tap()
+        XCTAssertTrue(guest.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(owner.exists)
+        owner.tap()
+        XCTAssertTrue(app.staticTexts["No sharing connections yet."].waitForExistence(timeout: 5))
+    }
+
     func testPlayerSearchAddsContactAndJournalPlayer() throws {
         let guest = Player(name: "Calla Moss")
         let session = GameSession(game: "Synthetic roster", entries: [Entry(playerID: me.id, score: "17")])

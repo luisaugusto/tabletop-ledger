@@ -31,6 +31,15 @@ struct SettingsView: View {
                 SyncSettingsLink(sync: sync)
             }
 
+            Section("Sharing") {
+                NavigationLink {
+                    SharingConnectionsView()
+                } label: {
+                    Label("Sharing connections", systemImage: "link")
+                }
+                .accessibilityIdentifier("sharing-connections")
+            }
+
             Section {
                 if let consent = store.analytics.consent {
                     Toggle("Share usage analytics", isOn: Binding(get: { consent.isSharing }, set: consent.setSharing))

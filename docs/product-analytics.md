@@ -30,10 +30,11 @@ Supported signals:
   forwarding, network tracing, replay, surveys, or ad tracking.
 - Game suggestion and expansion lookup errors use the same consent gate. The only custom
   properties are `provider` (`bgdb`), `endpoint` (`suggest` or `game`), `failure_category`
-  (`transport`, `http`, `rate_limited` or `decoding`) and an optional numeric
-  `http_status`. Separate cooldowns for search and individual game reads suppress repeated rate-limit reports. Empty
-  results and cancellations are silent. The SDK receives a fixed error without
-  search text, URLs, response bodies, catalog IDs or journal data.
+  (`transport`, `http`, `rate_limited`, `unavailable` or `decoding`) and an optional
+  numeric `http_status`. Separate cooldowns for search and individual game reads
+  suppress repeated rate-limit reports. Empty results and cancellations are
+  silent. The SDK receives a fixed error without search text, URLs, response
+  bodies, catalog IDs or journal data.
 
 ## Wizard dashboard mapping
 

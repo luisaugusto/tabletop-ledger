@@ -41,13 +41,19 @@ Every selected winner receives one win. Win-rate denominators include only sessi
 - [ ] In an authorized live check, paste `Dune` and `Parks Europe` once each into the editor. Compare the [suggest response](https://docs.theboardgamedb.com/reference/operations/suggest_games/) with the displayed games and years. Check that expansion-only matches stay out of the list. Stop on a rate limit. Automated tests use synthetic responses.
 - [ ] During that authorized check, select one game with known expansions. Confirm that `GET /v1/games/{id}` returns the selected `data.id` and direct `data.relations.expansions` entries with `id` and `name`. Verify the individual read quota and cache headers. Check that editing a saved play offline retains its choices.
 
+### Authenticated catalog (off by default)
+
+Shared Simulator downloads and standard builds use keyless suggestions and expansion lookups. The Swift compilation condition `LEDGER_ATTESTED_CATALOG` selects `POST https://api.luis.app/api/board-games` for production, Ledger Preview TestFlight and a separately enabled local Debug Simulator. The [setup and live verification guide](docs/authenticated-catalog.md) covers the two Firebase registrations, private Simulator setup, backend requirements and rollout checks.
+
+Each authenticated request sends a current Firebase App Check token and a JSON body with the search text or the selected game’s BGDB UUID. Searches require at least two trimmed characters, at most 100 UTF-16 code units and no control characters. If proof or a request fails, recent titles and manual saves still work. The app never retries through another endpoint. A 401 requests fresh proof on the next read. A 429 pauses the affected operation across editors for `Retry-After`.
+
 ## TestFlight
 
 The [production TestFlight workflow guide](docs/testflight.md) covers the daily schedule, signing setup, build provenance, and how to confirm delivery in App Store Connect.
 
 ## Intentionally not done yet
 
-- A backend, user accounts, team management, monetization.
+- Authenticated catalog rollout, user accounts, team management, monetization.
 - Public App Store release and support page.
 - End-to-end device validation of camera, Photos picker, keyboard behavior, accessibility/Dynamic Type, and relaunch persistence.
 - Session deletion/export and player merging. Existing records can be edited.

@@ -1,11 +1,18 @@
 # Product analytics and diagnostics
 
-Use the pinned PostHog iOS package in production. No SDK setup or requests occur
-before the expanded one-time choice, and old consent is not carried forward.
-The choice is reversible under **Me → Settings → Privacy → Share usage analytics**. Declining
-does not change how the journal works. No production setup is compiled for
-Debug or Simulator builds; the distinct signed Preview bundle also cannot
-initialize the production project.
+The production app starts the pinned PostHog iOS package only after explicit
+opt-in. The one-time sheet uses the existing expanded consent preference.
+Choosing **Not now**, dismissing the sheet or quitting while it is visible
+leaves analytics off and prevents another prompt on relaunch. An earlier
+choice for the expanded scope still applies. The older two-event preference
+cannot enable expanded analytics.
+
+Use **Me → Settings → Privacy → Share usage analytics** to change the choice.
+The sheet and Settings both link to the [Privacy Policy](https://tabletop-ledger.github.io/tabletop-ledger/privacy/).
+Settings keeps the link available even in builds without analytics.
+
+Debug and Simulator builds omit production setup. The distinct signed
+Preview bundle also cannot initialize the production project.
 
 Supported signals:
 - PostHog app lifecycle, and named SwiftUI screens (History, Players, Me,

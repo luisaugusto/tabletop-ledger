@@ -313,6 +313,10 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(narrow.height, wide.height, accuracy: 1)
     }
 
+    func testPrivacyPolicyLinkUsesThePublicPolicy() {
+        XCTAssertEqual(PrivacyPolicyLink.destination.absoluteString, "https://tabletop-ledger.github.io/tabletop-ledger/privacy/")
+    }
+
     func testAnalyticsPromptWrapsAtNarrowAccessibilityWidth() {
         let prompt = AnalyticsConsentPrompt { _ in }.dynamicTypeSize(.accessibility5)
         let host = UIHostingController(rootView: prompt)

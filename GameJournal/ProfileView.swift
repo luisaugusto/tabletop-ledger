@@ -73,99 +73,104 @@ struct ProfileView: View {
     }
 }
 
+struct AnalyticsConsentSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let consent: AnalyticsConsent
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                AnalyticsConsentPrompt { sharing in
+                    consent.setSharing(sharing)
+                    dismiss()
+                }
+                .frame(minHeight: geometry.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .padding(.top, 32) // Keep scrolling text below the sheet’s drag indicator.
+        .presentationBackground(Theme.cream)
+        .presentationDragIndicator(.visible)
+        .onAppear {
+            // A swipe or interrupted presentation leaves the saved .shown choice off.
+            _ = consent.recordPromptShown()
+        }
+    }
+}
+
 struct AnalyticsConsentPrompt: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     let choose: (Bool) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text("Share analytics?")
-                    .font(.headline)
-                    .foregroundStyle(Theme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.title.bold())
+                    .foregroundStyle(Theme.forest)
                     .accessibilityAddTraits(.isHeader)
+                Text("Sharing is optional and helps improve Ledger. Change your choice anytime in Settings.")
+            }
 
-                Spacer(minLength: 0)
+            disclosure("App usage", icon: "square.grid.2x2.fill",
+                       "Which screens you visit and actions you take, like saving a session.")
+            disclosure("Diagnostics", icon: "waveform.path.ecg",
+                       "Crash reports, errors and limited logs with app and device details.")
+            Divider()
+            disclosure("Excluded from analytics", icon: "book.closed",
+                       "We don’t send journal contents like player names, scores, notes or photos.")
 
+            PrivacyPolicyLink()
+                .font(.body.weight(.semibold))
+
+            VStack(spacing: 10) {
+                Button {
+                    choose(true)
+                } label: {
+                    Text("Share analytics")
+                        .modifier(PrimaryButton())
+                }
                 Button {
                     choose(false)
                 } label: {
-                    Image(systemName: "xmark")
+                    Text("Not now")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.forest)
-                .accessibilityLabel("Close analytics prompt")
-            }
-            AnalyticsDisclosure()
-            Divider()
-
-            Text("PostHog receives app usage, screen visits, and diagnostic reports. You can change this anytime under Me → Settings → Privacy.")
-                .font(.footnote)
-                .foregroundStyle(profileSecondary)
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    choiceButton("Share analytics", sharing: true, fitsOnOneLine: true)
-                    choiceButton("Not now", sharing: false, fitsOnOneLine: true)
-                }
-                VStack(spacing: 8) {
-                    choiceButton("Share analytics", sharing: true)
-                    choiceButton("Not now", sharing: false)
+                        .foregroundStyle(Theme.forest)
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 8)
+                        .frame(minWidth: 132, minHeight: 44)
+                        .background(Theme.sage, in: RoundedRectangle(cornerRadius: 14))
                 }
             }
-            .buttonStyle(.bordered)
-            .tint(Theme.forest)
+            .buttonStyle(.plain)
+            .multilineTextAlignment(.center)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .profileCard()
+        .foregroundStyle(Theme.ink)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 32)
     }
 
-    private func choiceButton(_ title: LocalizedStringKey, sharing: Bool, fitsOnOneLine: Bool = false) -> some View {
-        Button {
-            choose(sharing)
-        } label: {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .fixedSize(horizontal: fitsOnOneLine, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
+    private func disclosure(_ title: LocalizedStringKey, icon: String, _ detail: LocalizedStringKey) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            if !textSize.isAccessibilitySize {
+                Image(systemName: icon)
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(Theme.forest)
+                    .frame(width: 42, height: 42)
+                    .background(Theme.sage, in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(Theme.forest)
+                    .accessibilityAddTraits(.isHeader)
+                Text(detail)
+            }
         }
     }
 }
-
-struct AnalyticsDisclosure: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Optional sharing with PostHog helps improve Tabletop Ledger.")
-                .font(.subheadline)
-                .foregroundStyle(profileSecondary)
-
-            Divider()
-
-            disclosure("App usage", "When you open or leave the app, which screens you visit, and actions like saving a session or sharing a recap.")
-            disclosure("Diagnostics", "Crash reports, app errors, and limited logs, such as which operation failed. These can include app and device information.")
-        }
-    }
-
-    private func disclosure(_ title: LocalizedStringKey, _ description: LocalizedStringKey) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.forest)
-                .accessibilityAddTraits(.isHeader)
-
-            Text(description)
-                .font(.footnote)
-                .foregroundStyle(profileSecondary)
-        }
-    }
-}
-
-
 
 struct ProfileSessionsLink: View {
     let count: Int

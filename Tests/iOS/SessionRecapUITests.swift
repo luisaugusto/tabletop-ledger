@@ -179,7 +179,7 @@ final class SessionRecapUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(historyRow(for: session, in: app).wait(for: \.isHittable, toEqual: true, timeout: 15),
                       "Expected the seed session after the app verified the saved journal bytes")
-        XCTAssertFalse(app.buttons["Close analytics prompt"].exists)
+        XCTAssertFalse(app.staticTexts["Share analytics?"].exists)
     }
 
     private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,

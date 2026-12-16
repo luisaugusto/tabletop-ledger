@@ -645,6 +645,13 @@ struct SessionDetail: View {
                             Label(session.date.formatted(date: .long, time: .omitted), systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
                             Label("\(session.entries.count) players", systemImage: "person.2").font(.subheadline).foregroundStyle(.secondary)
                         }
+                        if !session.expansions.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Expansions played", systemImage: "square.3.layers.3d.top.filled")
+                                    .font(.headline).foregroundStyle(Theme.forest)
+                                Text(verbatim: session.expansionNames)
+                            }
+                        }
                         if !session.photos.isEmpty { SessionGallery(photos: session.photos) }
                         VStack(alignment: .leading, spacing: 14) {
                             Text("Players & scores").font(.headline)

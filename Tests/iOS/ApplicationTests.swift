@@ -196,6 +196,9 @@ final class ApplicationTests: XCTestCase {
         try session.appendPhoto(Data(repeating: 0x10, count: SessionPhoto.maxBytes))
         try session.appendPhoto(Data([0x12, 0x45]))
         session.coverPhotoID = session.photos.last?.id
+        session.selectGame(GameTitleSuggestion(name: session.game, bgdb: BGDBReference(id: "base", yearPublished: nil)))
+        session.expansions = [SessionExpansion(bgdbID: "linked", name: "Tower"),
+                              SessionExpansion(bgdbID: nil, name: "Harbor")]
         let selection = JournalChange(key: key, version: .next(after: version), value: .session(session.withoutPhotos))
         try CloudKitJournal.encode(selection, in: record, staging: staging)
         XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), selection)

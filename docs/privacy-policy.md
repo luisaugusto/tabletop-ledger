@@ -14,6 +14,8 @@ You can remove individual photos from the session, stop sharing the gallery unde
 
 If you suggest a player when inviting someone, the recap can include the suggested row and an identifier specific to that invitation. Accepting alone leaves the recipient’s stats unchanged. If you receive a suggestion, you can confirm or decline. Ledger stores your decision and identifiers for any matching entries you reviewed in your private iCloud database, even when journal sync is off. The sender cannot see your choice. Ledger does not match players by contact or name.
 
+Each player row has an identifier specific to the share. You can privately link a row to a player in your journal. Ledger saves the link on your device and syncs it with your saved players if you turn on iCloud Sync. The owner and other recipients cannot see your links. Removing a link leaves the saved player in your journal.
+
 Usage analytics and diagnostics are optional and off by default. If you agree to share them, we use PostHog to measure app launches, screen visits and feature use, and diagnose errors and crashes.
 
 If you opt in, each new save tells us whether you used Play Again or a scoring breakdown, how you entered the game name and whether you linked it to a catalog. For typed names, we record whether suggestions appeared, the search found no games, the service was unavailable or rate limited, or the search never started or finished. We also record the catalog provider and whether results came from the app’s cache.

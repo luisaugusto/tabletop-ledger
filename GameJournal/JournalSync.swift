@@ -3,10 +3,12 @@ import Observation
 
 enum JournalRecordKey: Hashable {
     case profile, player(UUID), session(UUID), photo(sessionID: UUID, photoID: UUID)
+    case playerLink(String)
 
     var name: String {
         switch self {
         case .profile: "profile"
+        case .playerLink(let key): "playerLink-\(key)"
         case .player(let id): "player-\(id.uuidString)"
         case .session(let id): "session-\(id.uuidString)"
         case .photo(let sessionID, let photoID): "photo-\(sessionID.uuidString).\(photoID.uuidString)"
@@ -19,6 +21,12 @@ enum JournalRecordKey: Hashable {
 
     init?(name: String) {
         if name == "profile" { self = .profile; return }
+        if name.hasPrefix("playerLink-") {
+            let key = name.dropFirst("playerLink-".count)
+            guard key.count == 64, key.allSatisfy(\.isHexDigit) else { return nil }
+            self = .playerLink(String(key))
+            return
+        }
         if name.hasPrefix("photo-") {
             let ids = name.dropFirst("photo-".count).split(separator: ".", omittingEmptySubsequences: false)
             guard ids.count == 2, let sessionID = UUID(uuidString: String(ids[0])),
@@ -38,6 +46,8 @@ enum JournalRecordKey: Hashable {
 
 enum JournalRecordValue: Codable, Equatable {
     case player(Player)
+    // An unlink is a newer, empty value. Permanent deletion would prevent relinking.
+    case playerLink(UUID?)
     case session(GameSession)
     case photo(SessionPhoto)
 

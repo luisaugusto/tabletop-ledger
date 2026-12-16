@@ -431,6 +431,125 @@ final class SessionRecapUITests: XCTestCase {
         capture("suggest-player")
     }
 
+    func testLinkPlayersInlineFromSharedRecap() throws {
+        let me = Player(name: "Finch", isMe: true)
+        let first = Player(name: "Marin Lee")
+        let second = Player(name: "Marin Lee")
+        let roster = [me, first, second, Player(name: "Jules")]
+        func played(_ daysAgo: Int, _ game: String, _ player: Player) -> GameSession {
+            GameSession(game: game, date: Calendar.current.date(byAdding: .day, value: -daysAgo, to: .now)!,
+                        entries: [Entry(playerID: me.id), Entry(playerID: player.id, isWinner: true)])
+        }
+        let journal = JournalData(players: roster, sessions: [
+            played(4, "Mosslight Routes", first), played(8, "Cedar Way", second),
+            played(12, "Moon Meadow", second), played(20, "Cedar Way", second)
+        ])
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment = [
+            "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(journal).base64EncodedString(),
+            "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString,
+            "TABLETOP_LEDGER_TEST_INVITATION": "1", "TABLETOP_LEDGER_TEST_PROPOSAL": "1",
+            "TABLETOP_LEDGER_TEST_PLAYER_LINKS": "1"
+        ]
+        app.launch()
+        defer { app.terminate() }
+        func tap(_ button: XCUIElement, line: UInt = #line) {
+            XCTAssertTrue(button.isHittable || button.wait(for: \.isHittable, toEqual: true, timeout: 10), line: line)
+            XCTAssertTrue(button.isEnabled, line: line)
+            button.tap()
+        }
+        func assertValue(_ element: XCUIElement, _ expected: String, line: UInt = #line) {
+            XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 5), line: line)
+            XCTAssertEqual(element.value as? String, expected, line: line)
+        }
+        func captureState(_ name: String) {
+            let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation,
+                                      uniformTypeIdentifier: "public.png")
+            image.name = "link-\(name)"
+            image.lifetime = .keepAlways
+            add(image)
+        }
+
+        tap(app.alerts["Session invitation"].buttons["Accept invitation"])
+        let top = app.buttons["shared-link-0"]
+        let bottom = app.buttons["shared-link-2"]
+        let confirm = app.buttons["confirm-player-link"]
+        let create = app.buttons["create-linked-player"]
+        let saved = app.buttons["saved-link-\(second.id.uuidString)"]
+        XCTAssertTrue(top.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["shared-link-1"].exists)
+        XCTAssertEqual(top.value as? String, "Unlinked")
+        tap(top)
+        XCTAssertFalse(confirm.isEnabled)
+        let search = app.textFields["search-linked-players"]
+        tap(search)
+        search.typeText("Marin\n")
+        let savedRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'saved-link-'"))
+        XCTAssertEqual(savedRows.count, 2)
+        XCTAssertFalse(confirm.isEnabled)
+        tap(saved)
+        tap(confirm)
+        assertValue(top, "Marin Lee (2)")
+        let count = app.buttons["count-shared-session"]
+        XCTAssertTrue(app.revealBySwipingUp(count, maxSwipes: 2))
+        count.tap()
+        XCTAssertTrue(app.buttons["stop-counting"].waitForExistence(timeout: 5))
+        if !top.isHittable { app.swipeDown() }
+        captureState("recap")
+        tap(bottom)
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertFalse(saved.isEnabled)
+        captureState("saved")
+        tap(create)
+        let field = app.textFields["new-linked-player-name"]
+        tap(field)
+        field.typeText(" Vale\n")
+        assertValue(field, "Marin Vale")
+        let chooseSaved = app.buttons["choose-saved-player"]
+        XCTAssertTrue(chooseSaved.isHittable)
+        captureState("new")
+        tap(chooseSaved)
+        XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        tap(app.buttons["cancel-player-link"])
+        XCTAssertTrue(bottom.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(bottom.value as? String, "Unlinked")
+        tap(bottom)
+        XCTAssertEqual(savedRows.count, 3, "Cancel must not create a saved player")
+        tap(create)
+        tap(field)
+        field.typeText(" Vale\n")
+        tap(confirm)
+        assertValue(bottom, "Marin Vale")
+        XCTAssertEqual(app.buttons["shared-link-3"].value as? String, "Unlinked")
+        tap(app.navigationBars["Shared session"].buttons["Back"])
+        tap(app.tabBars.buttons["Me"])
+        let highlight = app.descendants(matching: .any).matching(identifier: "profile-most-played-with").firstMatch
+        XCTAssertTrue(highlight.waitForExistence(timeout: 5))
+        XCTAssertTrue(highlight.label.contains("Marin Lee (2)"))
+        XCTAssertTrue(highlight.label.contains("4 sessions"))
+        XCTAssertTrue(highlight.label.contains("3 logged · 1 shared"))
+        captureState("profile")
+
+        tap(app.tabBars.buttons["History"])
+        tap(app.buttons["history-shared-session"])
+        tap(top)
+        tap(app.buttons["saved-link-\(first.id.uuidString)"])
+        tap(confirm)
+        assertValue(top, "Marin Lee (1)")
+        tap(top)
+        captureState("edit")
+        let remove = app.buttons["unlink-player"]
+        XCTAssertTrue(app.revealBySwipingUp(remove, maxSwipes: 2))
+        remove.tap()
+        tap(confirm)
+        assertValue(top, "Unlinked")
+        tap(app.navigationBars["Shared session"].buttons["Back"])
+        tap(app.tabBars.buttons["Players"])
+        XCTAssertTrue(app.staticTexts["Marin Vale"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["0 logged · 1 shared"].exists)
+    }
+
     func testSharedPlayUpdatesProfileUntilRemoved() throws {
         let app = try launch(journalWith: [], invitation: true, proposePlayer: true)
         defer { app.terminate() }

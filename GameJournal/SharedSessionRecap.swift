@@ -21,6 +21,8 @@ struct SharedSessionRecap: Codable, Equatable {
     let game: String
     let day: Date
     let players: [PlayerScore]
+    // Opaque tokens in score order. Legacy recaps remain readable without them.
+    var rowIDs: [String]?
     // Random, share-specific child keys in gallery order. Absent on legacy and private galleries.
     var photoIDs: [UUID]?
 
@@ -52,6 +54,37 @@ struct SharedSessionRecap: Codable, Equatable {
             PlayerScore(displayName: playerName(entry.playerID), score: session.finalScore(for: entry), isWinner: entry.isWinner)
         }
     }
+}
+
+/// A row has two scopes. The shared token follows an entry within one invitation.
+/// The private journal key also binds it to the receiving account and share.
+struct SharedPlayerLinks {
+    let proposedRow: Int?
+    let keys: [Int: String]
+    let players: [Int: UUID]
+
+    init(id: String, recap: SharedSessionRecap, journal: JournalData) {
+        proposedRow = recap.proposal?.row
+        var keys: [Int: String] = [:]
+        if let rows = recap.rowIDs, rows.count == recap.players.count, Set(rows).count == rows.count {
+            for (index, token) in rows.enumerated() where index != recap.proposal?.row && !token.isEmpty {
+                let digest = SHA256.hash(data: Data("\(id)\u{0}\(token)".utf8))
+                keys[index] = digest.map { String(format: "%02x", $0) }.joined()
+            }
+        }
+        self.keys = keys
+        players = keys.compactMapValues { journal.sharedPlayerLinks?[$0] }
+    }
+
+    func companions(in journal: JournalData) -> Set<UUID> {
+        Set(players.values).intersection(journal.players.lazy.filter { !$0.isMe }.map(\.id))
+    }
+}
+
+enum SharedPlayerSelection: Equatable {
+    case existing(Player)
+    case create(String)
+    case remove
 }
 
 /// Only the recipient's private database sees the answer. Neither results nor

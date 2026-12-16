@@ -81,7 +81,7 @@ struct ProfileView: View {
                                  highlight: stats.mostPlayedGame, minHeight: stacked ? 0 : 86)
                 .accessibilityIdentifier("profile-most-played-game")
             ProfileHighlightTile(title: "Most played with", icon: "person.2.fill",
-                                 emptyLabel: hasSharedPlays ? "No logged companions yet" : "No shared sessions yet",
+                                 emptyLabel: hasSharedPlays ? "No companions linked yet" : "No shared sessions yet",
                                  highlight: stats.mostPlayedWith, minHeight: stacked ? 0 : 86)
                 .accessibilityIdentifier("profile-most-played-with")
         }
@@ -295,6 +295,11 @@ private struct ProfileHighlightTile: View {
                 Text(highlight.names.count > 1 ? "\(count) each" : count)
                     .font(.caption)
                     .foregroundStyle(profileSecondary)
+                if let shared = highlight.sharedCount, shared > 0 {
+                    Text("\(highlight.count - shared) logged · \(shared) shared")
+                        .font(.caption)
+                        .foregroundStyle(profileSecondary)
+                }
             }
         }
         .fixedSize(horizontal: false, vertical: true)

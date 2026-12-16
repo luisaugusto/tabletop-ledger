@@ -125,12 +125,7 @@ struct PlayerSearch {
     }
 
     static func label(for player: Player, in players: [Player]) -> String {
-        let name = trimmedName(player.name)
-        let matches = players.filter { trimmedName($0.name).caseInsensitiveCompare(name) == .orderedSame }
-        if matches.count > 1, let index = matches.firstIndex(where: { $0.id == player.id }) {
-            return "\(name) (\(index + 1))"
-        }
-        return name
+        player.displayName(in: players)
     }
 
     static func trimmedName(_ name: String) -> String {

@@ -265,6 +265,7 @@ struct SessionSharingRow: View {
 struct SharedRecapCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let recap: SharedSessionRecap
+    var linking: RecapLinkControls?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -280,21 +281,25 @@ struct SharedRecapCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
-            .background(Theme.forest)
+            .background(Theme.forest, in: .rect(cornerRadius: linking == nil ? 0 : 20))
 
-            VStack(alignment: .leading, spacing: 13) {
+            VStack(alignment: .leading, spacing: linking == nil ? 13 : 10) {
                 Text("Players & scores").font(.headline).foregroundStyle(Theme.forest).accessibilityAddTraits(.isHeader)
                 ForEach(recap.players.indices, id: \.self) { index in
                     if index > 0 { Divider().accessibilityHidden(true) }
-                    scoreRow(recap.players[index])
-                        .accessibilityIdentifier("shared-score-row-\(index)")
+                    if let linking {
+                        linkedScoreRow(recap.players[index], at: index, linking: linking)
+                    } else {
+                        scoreRow(recap.players[index])
+                            .accessibilityIdentifier("shared-score-row-\(index)")
+                    }
                 }
                 if recap.winnerCount == 0 { Text("No winner recorded").font(.footnote).foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
-            .background(.white.opacity(0.76))
+            .padding(linking == nil ? 20 : 18)
         }
+        .background(.white.opacity(0.76))
         .clipShape(.rect(cornerRadius: 20))
         .overlay {
             RoundedRectangle(cornerRadius: 20).strokeBorder(Theme.forest.opacity(0.13))
@@ -302,29 +307,65 @@ struct SharedRecapCard: View {
         }
     }
 
+    private func linkedScoreRow(_ player: SharedSessionRecap.PlayerScore, at row: Int,
+                                linking: RecapLinkControls) -> some View {
+        let name = HStack(spacing: 10) {
+            Text("\(row + 1)").font(.footnote.monospacedDigit()).foregroundStyle(Theme.ink.opacity(0.75))
+            playerName(player)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("shared-score-row-\(row)")
+        let control = linking.control(row: row, player: player)
+        return ViewThatFits(in: .horizontal) {
+            if !typeSize.isAccessibilitySize {
+                HStack(spacing: 12) {
+                    name.fixedSize()
+                    Spacer(minLength: 0)
+                    control.fixedSize()
+                    score(player).frame(minWidth: 34, alignment: .trailing).fixedSize()
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top) {
+                    name
+                    Spacer(minLength: 4)
+                    score(player)
+                }
+                control
+            }
+        }
+        .frame(minHeight: 44)
+    }
+
     private func scoreRow(_ player: SharedSessionRecap.PlayerScore) -> some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 14))
         return layout {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(player.displayName).font(.body.weight(.medium)).foregroundStyle(Theme.ink)
-                if player.isWinner {
-                    SharingLabel(recap.winnerCount > 1 ? String(localized: "Co-winner") : String(localized: "Winner"), icon: "trophy.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(red: 0.45, green: 0.30, blue: 0.10))
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(player.score ?? String(localized: "No score"))
-                .font(player.score == nil ? .caption : .title3.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(player.score == nil ? .secondary : Theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .trailing)
+            playerName(player).frame(maxWidth: .infinity, alignment: .leading)
+            score(player).frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func playerName(_ player: SharedSessionRecap.PlayerScore) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(player.displayName).font(.body.weight(.medium)).foregroundStyle(Theme.ink)
+            if player.isWinner {
+                SharingLabel(recap.winnerCount > 1 ? String(localized: "Co-winner") : String(localized: "Winner"), icon: "trophy.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(red: 0.45, green: 0.30, blue: 0.10))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func score(_ player: SharedSessionRecap.PlayerScore) -> some View {
+        Text(player.score ?? String(localized: "No score"))
+            .font(player.score == nil ? .caption : .title3.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(player.score == nil ? .secondary : Theme.ink)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -358,6 +399,8 @@ struct SharedSessionBadge: View {
 }
 
 struct ReceivedSessionView: View {
+    @Environment(JournalStore.self) private var journal
+    @State private var editingLink: SharedPlayerLinkView.Target?
     @Environment(SessionSharing.self) private var sharing: SessionSharing?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.calendar) private var calendar
@@ -369,15 +412,39 @@ struct ReceivedSessionView: View {
     var body: some View {
         Group {
             if let sharing, let session = sharing.received.first(where: { $0.id == id }) {
+                let participation = sharing.participation(for: session, calendar: calendar)
+                let counted = participation?.isCounted == true
+                let links = sharing.playerLinks(for: session)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         SharingLabel(String(localized: "Read-only session"), icon: "eye")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.forest)
-                        SharedRecapCard(recap: session.recap)
-                        if let participation = sharing.participation(for: session, calendar: calendar) {
+                        SharedRecapCard(recap: session.recap, linking: RecapLinkControls(
+                            links: links, roster: journal.data.players, counted: counted
+                        ) { row in
+                            editingLink = .init(session: session, row: row, previous: links.players[row])
+                        })
+                        if let participation {
                             ParticipationCard(participation: participation, sharing: sharing)
                                 .id(participation.proposal.id)
+                        }
+                        if !links.keys.isEmpty {
+                            Label {
+                                if counted {
+                                    Text("Only you can see your links. Each linked player counts once in Most played with.")
+                                } else {
+                                    Text("Your links are private. View-only sessions don’t count in your stats.")
+                                }
+                            } icon: {
+                                Image(systemName: "lock").foregroundStyle(Theme.forest)
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.ink.opacity(0.75))
+                            .padding(.horizontal, 4)
+                        } else if session.recap.rowIDs == nil {
+                            Text("Player links will be available when the owner refreshes this recap in an updated app.")
+                                .font(.subheadline).foregroundStyle(.secondary)
                         }
                         if let gallery = sharing.galleries[id] {
                             ReceivedGalleryView(gallery: gallery, offline: sharing.offline)
@@ -385,8 +452,14 @@ struct ReceivedSessionView: View {
                                 .task(id: gallery.attempt) { await sharing.loadPhotos(for: id) }
                         }
                     }
-                    .padding(20)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+                    .padding(.bottom, 20)
                 }
+                .sheet(item: $editingLink) { target in
+                    SharedPlayerLinkView(target: target, sharing: sharing)
+                }
+                .onChange(of: session) { _, _ in editingLink = nil }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("Shared session actions", systemImage: "ellipsis") {

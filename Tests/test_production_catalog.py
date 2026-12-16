@@ -348,6 +348,21 @@ class ProductionCatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Firebase"):
                 nomac_candidate.verify_ipa(ipa, intent)
 
+    def test_signed_entitlement_reader_requests_xml_from_codesign(self):
+        def read_entitlements(args, **kwargs):
+            self.assertEqual(args, ["codesign", "--display", "--entitlements", "-", "--xml",
+                                    str(self.app / SCHEME)])
+            return plistlib.dumps(SIGNED)
+
+        with patch.object(catalog.subprocess, "check_output", side_effect=read_entitlements):
+            catalog.verify_catalog(self.app, self.info, self.intent)
+
+    def test_unreadable_signed_entitlements_fail_closed(self):
+        for raw in (b"", b"[Dict]\n", plistlib.dumps(["not a dictionary"])):
+            with self.subTest(raw=raw), patch.object(catalog.subprocess, "check_output", return_value=raw):
+                with self.assertRaisesRegex(ValueError, "entitlements .*plist"):
+                    catalog.verify_catalog(self.app, self.info, self.intent)
+
     def test_missing_config_or_uncompiled_client_stops_before_signature_lookup(self):
         with patch.object(catalog.subprocess, "check_output") as signature:
             for value in (b"", plistlib.dumps(dict(CONFIG, BUNDLE_ID=APP + ".preview")), self.data):

@@ -6,6 +6,7 @@ struct OwnedSessionShare: Equatable {
     let id: CKRecord.ID
     let photoCount: Int?
     var connection: OwnerConnection?
+    var group: InvitationGroup?
 
     var includesPhotos: Bool { photoCount != nil }
 }

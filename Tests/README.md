@@ -393,13 +393,14 @@ selection and fallback during sync. The app-hosted
 `ApplicationTests.testSessionListsRenderCoverAfterSyncAndReopen` checks
 thumbnails in History, All Sessions and player history.
 
-## Analytics consent (GH-162, GH-173)
+## Analytics consent (GH-162, GH-173, GH-187)
 
 `ProfileUITests.testExpandedAnalyticsConsentFromHistoryAndSettings` checks the
-sheet disclosures, link, top-right skip button and touch targets. It then grants
-consent, relaunches and turns sharing off and back on in Settings.
-`testDismissingAnalyticsSheetKeepsSharingOff` swipes down, opens the session
-editor and verifies that sharing stays off after relaunch.
+sheet spacing, disclosures, link, top-right skip button and touch targets. It
+then grants consent, relaunches and turns sharing off and back on in Settings.
+`testAnalyticsSheetResistsSwipeAndSkipKeepsSharingOff` checks that the sheet
+has no grabber and stays open after a downward drag. It then skips, opens the
+session editor and verifies that sharing stays off after relaunch.
 `testDeclineAndPolicyLinkAtAccessibilityTextSize` checks that **Skip for now**
 stays available while scrolling to the policy link and primary action at the
 largest text size, then skips and checks Settings.

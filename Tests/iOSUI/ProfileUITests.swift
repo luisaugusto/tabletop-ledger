@@ -132,6 +132,8 @@ final class ProfileUITests: XCTestCase {
             XCTAssertGreaterThanOrEqual(control.frame.height, 44)
         }
         XCTAssertLessThan(skip.frame.maxY, title.frame.minY)
+        XCTAssertLessThanOrEqual(title.frame.minY - skip.frame.maxY, 24)
+        XCTAssertLessThanOrEqual(app.frame.maxY - share.frame.maxY, 64)
         XCTAssertGreaterThan(skip.frame.minX, app.frame.midX)
         XCTAssertGreaterThan(share.frame.width, skip.frame.width)
         XCTAssertGreaterThan(share.frame.height, skip.frame.height)
@@ -156,17 +158,25 @@ final class ProfileUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1")
     }
 
-    func testDismissingAnalyticsSheetKeepsSharingOff() throws {
+    func testAnalyticsSheetResistsSwipeAndSkipKeepsSharingOff() throws {
         let app = try makeApp(journal: JournalData(players: [me]))
         app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "consent"
         app.launch()
 
         let title = app.staticTexts["Share analytics?"]
         XCTAssertTrue(title.waitForExistence(timeout: 10))
-        let handle = app.buttons["Sheet Grabber"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        handle.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
-        XCTAssertTrue(title.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Sheet Grabber"].exists)
+        let skip = app.buttons["Skip for now"]
         let logGame = app.buttons["Log game"]
+        // Drag the sheet header beside Skip, outside the scrolling disclosure.
+        let header = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: skip.frame.midY / app.frame.height))
+        header.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        XCTAssertTrue(title.isHittable)
+        XCTAssertTrue(skip.isHittable)
+        XCTAssertFalse(logGame.isHittable)
+
+        skip.tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8))
         XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertTrue(app.staticTexts["Recent sessions"].isHittable)
         logGame.tap()

@@ -309,7 +309,9 @@ struct HistoryView: View {
                 analyticsPromptVisible = true
             }
         }
-        .sheet(isPresented: $analyticsPromptVisible) {
+        // A floating detent scales down the text and tap targets. Keep the consent sheet
+        // at its natural size over a dimmed, noninteractive History screen.
+        .fullScreenCover(isPresented: $analyticsPromptVisible) {
             if let consent = store.analytics.consent {
                 AnalyticsConsentSheet(consent: consent)
             }

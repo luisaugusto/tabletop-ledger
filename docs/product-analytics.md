@@ -2,10 +2,11 @@
 
 The production app starts the pinned PostHog iOS package only after explicit
 opt-in. The one-time sheet uses the existing expanded consent preference.
-Choosing **Skip for now**, dismissing the sheet or quitting while it is visible
-leaves analytics off and prevents another prompt on relaunch. An earlier
-choice for the expanded scope still applies. The older two-event preference
-cannot enable expanded analytics.
+Swiping down leaves the sheet open without recording a choice.
+Only **Share analytics** opts in. Choosing **Skip for now** or quitting while
+the sheet is visible leaves analytics off and prevents another prompt on
+relaunch. An earlier choice for the expanded scope still applies. The older
+two-event preference cannot enable expanded analytics.
 
 Use **Me → Settings → Privacy → Share usage analytics** to change the choice.
 The sheet and Settings both link to the [Privacy Policy](https://tabletop-ledger.github.io/tabletop-ledger/privacy/).

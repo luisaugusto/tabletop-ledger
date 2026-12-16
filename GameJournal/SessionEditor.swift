@@ -280,10 +280,16 @@ struct SessionEditor: View {
                     CatalogAttribution()
                     GameTitleSuggestions(titles: titleSearch.matches) { selectTitle($0, from: .catalog) }
                         .onAppear { titleSearch.didShowMatches() }
-                } else if gameCatalog != nil {
-                    Text("Searches go to [The Board Game Database](https://theboardgamedb.com/).")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                } else if let gameCatalog {
+                    Group {
+                        if gameCatalog.usesBackend {
+                            Text("Searches go through Ledger’s server to [The Board Game Database](https://theboardgamedb.com/).")
+                        } else {
+                            Text("Searches go to [The Board Game Database](https://theboardgamedb.com/).")
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 }
             }
         }

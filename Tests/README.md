@@ -393,14 +393,19 @@ selection and fallback during sync. The app-hosted
 `ApplicationTests.testSessionListsRenderCoverAfterSyncAndReopen` checks
 thumbnails in History, All Sessions and player history.
 
-## Analytics consent (GH-162)
+## Analytics consent (GH-162, GH-173)
 
 `ProfileUITests.testExpandedAnalyticsConsentFromHistoryAndSettings` checks the
-prompt labels and targets, grants consent and switches sharing off and back
-on in Settings. `testClosingOrLeavingAnalyticsPromptKeepsSharingOff` checks
-Close and leaving through Log game with one launch each. Both check the
-dismissed prompt and the off switch. `SessionRecapUITests.testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal`
-taps Not now and verifies dismissal after relaunch.
+sheet disclosures, link, top-right skip button and touch targets. It then grants
+consent, relaunches and turns sharing off and back on in Settings.
+`testDismissingAnalyticsSheetKeepsSharingOff` swipes down, opens the session
+editor and verifies that sharing stays off after relaunch.
+`testDeclineAndPolicyLinkAtAccessibilityTextSize` checks that **Skip for now**
+stays available while scrolling to the policy link and primary action at the
+largest text size, then skips and checks Settings.
+The display-name test also checks the policy link when analytics is unavailable.
+`SessionRecapUITests.testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal`
+chooses **Skip for now** and verifies dismissal after relaunch.
 
 `StoreTests.testAnalyticsConsent` opens fresh consent stores with isolated
 preference suites. It covers new, legacy, unknown, shown, declined, granted,

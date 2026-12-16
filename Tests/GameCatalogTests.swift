@@ -51,6 +51,10 @@ extension StoreTests {
     static func testGameCatalog(in root: URL) async throws {
         let matches = try await testTitleSearch()
         try await testShortTitle(in: root)
+        try await testBackendSearch(in: root)
+        try await testBackendExpansions()
+        try await testBackendFailures(in: root)
+        try await testBackendCooldownAndCancellation()
         try await testCachingAndRateLimits()
         try await testEmptySearchAttribution()
         try await testFailuresAndManualEntry(in: root)
@@ -378,6 +382,209 @@ extension StoreTests {
         try check(saved?.game == "Go" && saved?.bgdb == BGDBReference(id: "go-1", yearPublished: nil),
                   "Reopening preserves the selected ID without a publication year")
         print("PASS: one-character skip, trimmed two-character search and linked yearless save")
+    }
+
+    private static func testBackendSearch(in root: URL) async throws {
+        let first = "30000000-0000-4000-8000-000000000001"
+        let second = "30000000-0000-4000-8000-000000000002"
+        let payload = """
+        {"provider":"bgdb","data":[
+          {"kind":"expansion","name":"Excluded"},
+          {"kind":"game","id":"\(first)","name":"Dune","yearPublished":2019},
+          {"kind":"game","id":"\(second)","name":"Dune","yearPublished":1979},
+          {"kind":"game","id":"\(first)","name":"Duplicate"},
+          {"kind":"game","id":"30000000-0000-4000-8000-000000000003","name":"Yearless","yearPublished":null}
+        ]}
+        """
+        var requests: [URLRequest] = []
+        var proofs = 0
+        var failures: [CatalogFailure] = []
+        let client = BGDBClient(route: .backend(token: { _ in
+            proofs += 1
+            return "synthetic-\(proofs)"
+        }), report: { failures.append($0) }) { request in
+            requests.append(request)
+            return response(request, payload, headers: ["Cache-Control": "public, max-age=300"])
+        }
+        for invalid in [" ", " G ", "Du\nne", String(repeating: "a", count: 101)] {
+            _ = await client.suggestions(for: invalid)
+        }
+        try check(proofs == 0 && requests.isEmpty, "Validate before asking for proof or sending a request")
+
+        let search = GameTitleSearch { _ in }
+        let query = #"Dune + "A&B" #1"#
+        for attempt in 1...2 {
+            // Start a new edit. Repeating an active normalized query is coalesced.
+            if attempt > 1 { search.cancel() }
+            search.update("  \(query)\n", catalog: client)
+            await search.pending?.value
+            try check(requests.count == attempt && proofs == attempt, "No client-side POST cache or extra requests")
+            let request = requests[attempt - 1]
+            try check(request.url?.absoluteString == "https://api.luis.app/api/board-games" && request.httpMethod == "POST"
+                      && request.timeoutInterval == 8 && request.cachePolicy == .reloadIgnoringLocalCacheData,
+                      "Only the fixed HTTPS catalog route receives a bounded POST")
+            try check(request.allHTTPHeaderFields?.count == 2
+                      && request.value(forHTTPHeaderField: "Content-Type") == "application/json"
+                      && request.value(forHTTPHeaderField: "X-Firebase-AppCheck") == "synthetic-\(attempt)",
+                      "Only JSON and the current App Check proof are sent as headers")
+            let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+            try check(body == ["operation": "search", "query": query], "Only the operation and trimmed query are sent")
+        }
+        try check(search.matches.map(\.label) == ["Dune (2019)", "Dune (1979)", "Yearless"] && failures.isEmpty,
+                  "Only distinct game IDs are shown with their available years")
+        let url = root.appendingPathComponent("backend-link.json")
+        let store = JournalStore(url: url)
+        var session = GameSession(entries: [Entry(playerID: store.me.id)])
+        session.selectGame(search.matches[1])
+        try store.save(session, players: [])
+        let recent = GameSession.recentTitles(in: JournalStore(url: url).data.sessions, matching: "Dune")
+        try check(recent.first?.bgdb == BGDBReference(id: second, yearPublished: 1979) && requests.count == 2,
+                  "The exact selected edition reopens as a linked recent without another lookup")
+        print("PASS: attested search request allowlist, per-request proof, validation and linked editions")
+    }
+
+    private static func testBackendExpansions() async throws {
+        let base = "30000000-0000-4000-8000-000000000001"
+        let expansion = "30000000-0000-4000-8000-000000000002"
+        let payload = """
+        {"provider":"bgdb","data":[
+          {"kind":"expansion","id":"\(base)","name":"Self"},
+          {"kind":"expansion","id":"\(expansion)","name":"Tower"},
+          {"kind":"expansion","id":"\(expansion)","name":"Duplicate"}
+        ]}
+        """
+        var proofs = 0
+        var requests: [URLRequest] = []
+        var failures: [CatalogFailure] = []
+        let client = BGDBClient(route: .backend(token: { _ in
+            proofs += 1
+            if proofs == 1 { throw URLError(.userAuthenticationRequired) }
+            return "synthetic"
+        }), report: { failures.append($0) }) { request in
+            requests.append(request)
+            if requests.count == 1 { return response(request, payload, headers: ["Cache-Control": "max-age=60"]) }
+            return response(request, detail(base))
+        }
+        let invalid = await client.expansions(for: "legacy")
+        try check(invalid == .failure(.unavailable) && proofs == 0, "Reject non-UUID links before proof acquisition")
+        let unverified = await client.expansions(for: base)
+        try check(unverified == .failure(.unavailable) && requests.isEmpty, "Missing proof cannot trigger a keyless read")
+        let result = await client.expansions(for: base)
+        try check(result == .success([SessionExpansion(bgdbID: expansion, name: "Tower")]),
+                  "Authenticated reads preserve distinct direct expansions")
+        let request = requests[0]
+        let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+        try check(request.url?.absoluteString == "https://api.luis.app/api/board-games" && request.httpMethod == "POST"
+                  && request.value(forHTTPHeaderField: "X-Firebase-AppCheck") == "synthetic"
+                  && body == ["operation": "expansions", "gameId": base], "Only the selected game ID goes to the backend")
+        let malformed = await client.expansions(for: base)
+        try check(malformed == .failure(.unavailable) && proofs == 3 && requests.count == 2 &&
+                  failures == [.init(.unavailable, endpoint: .game), .init(.decoding, status: 200, endpoint: .game)],
+                  "Never reuse authenticated results or accept a keyless response on the backend route")
+        print("PASS: authenticated expansion routing, proof failures, no fallback and game diagnostics")
+    }
+
+    private static func testBackendFailures(in root: URL) async throws {
+        var refreshes: [Bool] = []
+        var failures: [CatalogFailure] = []
+        var sent = 0
+        let client = BGDBClient(route: .backend(token: { force in
+            refreshes.append(force)
+            switch refreshes.count {
+            case 1: throw URLError(.userAuthenticationRequired)
+            case 2: return ""
+            case 3: return "invalid\r\nheader"
+            default: return "synthetic"
+            }
+        }), report: { failures.append($0) }) { request in
+            sent += 1
+            guard request.httpMethod == "POST", request.url?.host == "api.luis.app" else {
+                throw Failure(description: "Unexpected fallback")
+            }
+            switch sent {
+            case 1: return response(request, "rejected", status: 401)
+            case 2: return response(request, "unconfigured", status: 503)
+            case 3: return response(request, "", status: 307, headers: ["Location": "https://example.invalid/"])
+            case 4: throw URLError(.notConnectedToInternet)
+            case 5: return response(request, #"{"provider":"other","data":[]}"#)
+            case 6: return response(request, #"{"provider":"bgdb","data":[{"kind":"game","id":"bad","name":"A"}]}"#)
+            default: return response(request, #"{"provider":"bgdb","data":[]}"#)
+            }
+        }
+        let url = root.appendingPathComponent("backend-manual.json")
+        let store = JournalStore(url: url)
+        var session = GameSession(entries: [Entry(playerID: store.me.id)])
+        let search = GameTitleSearch { _ in }
+        for index in 1...10 {
+            session.game = "Synthetic title \(index)"
+            search.update(session.game, catalog: client)
+            await search.pending?.value
+            let entry = search.gameNameEntry(for: session.game)
+            try check(entry == .manual(index == 10 ? .noResults : .unavailable) && search.matches.isEmpty
+                      && sent == max(0, index - 3), "Proof required, no retry, redirect or fallback, distinct empty result")
+            try store.save(session, players: [], gameName: entry)
+            let reopened = JournalStore(url: url).data.sessions
+            let recent = GameSession.recentTitles(in: reopened, matching: "Synthetic title")
+            try check(reopened == [session] && session.bgdb == nil && recent.first?.name == session.game,
+                      "Manual saves and local recents survive proof, backend and transport failures")
+        }
+        try check(refreshes.count == 10 && refreshes.indices.filter { refreshes[$0] } == [4],
+                  "Only the next query after 401 forces refresh")
+        let unavailable = CatalogFailure(.unavailable)
+        let malformed = CatalogFailure(.decoding, status: 200)
+        try check(failures == [unavailable, unavailable, unavailable, .init(.http, status: 401),
+                               .init(.http, status: 503), .init(.http, status: 307), .init(.transport), malformed, malformed],
+                  "Diagnostics distinguish errors from a successful empty search without response text")
+        var properties = unavailable.properties
+        properties["X-Firebase-AppCheck"] = "synthetic"
+        properties["query"] = session.game
+        let safe = CatalogFailure.sanitizedProperties(properties)
+        try check(safe.count == 3 && safe["failure_category"] as? String == "unavailable"
+                  && safe["provider"] as? String == "bgdb" && safe["endpoint"] as? String == "suggest",
+                  "Proof diagnostics cannot contain headers or queries")
+        print("PASS: missing and rejected proof, no fallback, sanitized failures, manual saves and recovery")
+    }
+
+    private static func testBackendCooldownAndCancellation() async throws {
+        let proof = Gate()
+        var now = Date(timeIntervalSince1970: 0)
+        var sent = 0
+        var proofs = 0
+        var failures: [CatalogFailure] = []
+        let client = BGDBClient(route: .backend(token: { _ in
+            proofs += 1
+            if proofs <= 2 { await proof.pause() }
+            return "synthetic"
+        }), now: { now }, report: { failures.append($0) }) { request in
+            sent += 1
+            if sent == 1 { return response(request, "", status: 429, headers: ["Retry-After": "5"]) }
+            return response(request, #"{"provider":"bgdb","data":[]}"#)
+        }
+        let editor = GameTitleSearch { _ in }
+        editor.update("Previous title", catalog: client)
+        let cancelled = editor.pending
+        await proof.waitUntilPaused()
+        editor.cancel()
+        proof.resume()
+        await cancelled?.value
+        try check(sent == 0 && failures.isEmpty, "Cancelling during proof acquisition prevents a late request")
+
+        editor.update("Awaiting proof", catalog: client)
+        await proof.waitUntilPaused()
+        let rejected = await client.suggestions(for: "Another editor")
+        proof.resume()
+        await editor.pending?.value
+        now.addTimeInterval(4)
+        let limited = await client.suggestions(for: "Still limited")
+        try check(rejected == .rateLimited && limited == .rateLimited
+                  && editor.gameNameEntry(for: "Awaiting proof") == .manual(.rateLimited),
+                  "A 429 and cooldown during proof acquisition both preserve rate-limit attribution")
+        try check(sent == 1 && proofs == 3 && failures == [.init(.rateLimited, status: 429)],
+                  "Cooldown blocks pending requests and new proof acquisition across editors")
+        now.addTimeInterval(1)
+        _ = await client.suggestions(for: "Go")
+        try check(sent == 2 && proofs == 4 && failures.count == 1, "Resume on the next edit at Retry-After")
+        print("PASS: cancellation during App Check, shared rate limit and cooldown recovery")
     }
 
     private static func testCachingAndRateLimits() async throws {

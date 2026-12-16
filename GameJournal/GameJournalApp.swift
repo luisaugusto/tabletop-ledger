@@ -244,12 +244,6 @@ struct HistoryView: View {
                     .frame(height: 165)
 
                     VStack(alignment: .leading, spacing: 18) {
-                        if let consent = store.analytics.consent, shouldShowAnalyticsPrompt(consent) {
-                            AnalyticsConsentPrompt(choose: consent.setSharing)
-                                .onAppear {
-                                    if consent.recordPromptShown() { analyticsPromptVisible = true }
-                                }
-                        }
                         TimelineView(.everyMinute) { context in
                             #if DEBUG && targetEnvironment(simulator)
                             let now = UITestJournal.historyReferenceDate ?? context.date
@@ -291,17 +285,16 @@ struct HistoryView: View {
                 }
             }
         }
-        .onChange(of: isHistoryRoot) { _, atRoot in
-            if !atRoot { analyticsPromptVisible = false }
+        .onChange(of: isHistoryRoot && launchFinished && scenePhase == .active && store.error == nil,
+                  initial: true) { _, ready in
+            if ready, store.analytics.consent?.choice == .unprompted {
+                analyticsPromptVisible = true
+            }
         }
-    }
-
-    private func shouldShowAnalyticsPrompt(_ consent: AnalyticsConsent) -> Bool {
-        guard isHistoryRoot else { return false }
-        switch consent.choice {
-        case .unprompted: return launchFinished && scenePhase == .active
-        case .shown: return analyticsPromptVisible
-        case .declined, .granted: return false
+        .sheet(isPresented: $analyticsPromptVisible) {
+            if let consent = store.analytics.consent {
+                AnalyticsConsentSheet(consent: consent)
+            }
         }
     }
 

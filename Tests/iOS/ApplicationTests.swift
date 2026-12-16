@@ -10,6 +10,89 @@ import UniformTypeIdentifiers
 /// explicit synthetic URLs; these tests never open the default journal URL.
 @MainActor
 final class ApplicationTests: XCTestCase {
+    func testCatalogRouteAndSimulatorProof() async {
+        #if LEDGER_ATTESTED_CATALOG
+        XCTAssertTrue(BGDBClient.live(consent: nil).usesBackend)
+        #else
+        XCTAssertFalse(BGDBClient.live(consent: nil).usesBackend)
+        #endif
+
+        #if LEDGER_ATTESTED_CATALOG && DEBUG && targetEnvironment(simulator) && LEDGER_LOCAL_CATALOG_DEBUG
+        // Do not initialize the SDK or request a real debug token in tests.
+        XCTAssertEqual(CatalogAppCheck.configuration?.provider, .simulatorDebug)
+        #elseif targetEnvironment(simulator)
+        guard CatalogAppCheck.configuration == nil else {
+            return XCTFail("Unexpected provider in a Simulator build without local opt-in")
+        }
+        var failures: [CatalogFailure] = []
+        let catalog = BGDBClient(route: .backend(token: CatalogAppCheck.token), report: { failures.append($0) }) { _ in
+            XCTFail("A Simulator without local opt-in must not send a request")
+            throw URLError(.cancelled)
+        }
+        let results = await catalog.suggestions(for: "Synthetic title")
+        XCTAssertEqual(results, .unavailable)
+        XCTAssertEqual(failures, [.init(.unavailable)])
+        #endif
+    }
+
+    func testCatalogRegistrations() throws {
+        let preview = "app.luis.GameJournal.preview"
+        let production = "app.luis.GameJournal"
+        let pins = ["ProjectID": "synthetic-ledger", "ProjectNumber": "123",
+                    "PreviewAppID": "1:123:ios:aa", "ProductionAppID": "1:123:ios:bb"]
+        let previewPlist = ["PROJECT_ID": "synthetic-ledger", "GCM_SENDER_ID": "123",
+                            "BUNDLE_ID": preview, "GOOGLE_APP_ID": "1:123:ios:aa", "API_KEY": "synthetic"]
+        var productionPlist = previewPlist
+        productionPlist["BUNDLE_ID"] = production
+        productionPlist["GOOGLE_APP_ID"] = "1:123:ios:bb"
+
+        func accepts(_ provider: CatalogAppCheck.Provider, _ bundleID: String?, _ registration: [String: Any],
+                     settings: [String: String]? = nil) throws -> Bool {
+            let data = try PropertyListSerialization.data(fromPropertyList: registration, format: .xml, options: 0)
+            guard let options = CatalogAppCheck.options(for: provider, bundleID: bundleID,
+                                                        pins: settings ?? pins, plist: data) else { return false }
+            XCTAssertEqual(options.bundleID, bundleID)
+            XCTAssertEqual(options.googleAppID, registration["GOOGLE_APP_ID"] as? String)
+            XCTAssertEqual(options.projectID, pins["ProjectID"])
+            XCTAssertEqual(options.gcmSenderID, pins["ProjectNumber"])
+            return true
+        }
+
+        XCTAssertTrue(try accepts(.appAttest, production, productionPlist))
+        XCTAssertTrue(try accepts(.appAttest, preview, previewPlist))
+        XCTAssertTrue(try accepts(.simulatorDebug, preview, previewPlist))
+        XCTAssertFalse(try accepts(.simulatorDebug, production, productionPlist))
+        XCTAssertFalse(try accepts(.appAttest, production, previewPlist))
+        XCTAssertFalse(try accepts(.appAttest, preview, productionPlist))
+        XCTAssertFalse(try accepts(.simulatorDebug, preview, productionPlist))
+        XCTAssertFalse(try accepts(.appAttest, nil, productionPlist))
+        var other = productionPlist
+        other["BUNDLE_ID"] = production + ".other"
+        XCTAssertFalse(try accepts(.appAttest, other["BUNDLE_ID"], other))
+
+        for (key, value) in [("GOOGLE_APP_ID", "1:123:ios:bb"), ("GOOGLE_APP_ID", "1:123:ios:cc"),
+                             ("PROJECT_ID", "other"), ("GCM_SENDER_ID", "456"), ("API_KEY", "")] {
+            var wrong = previewPlist
+            wrong[key] = value
+            XCTAssertFalse(try accepts(.appAttest, preview, wrong))
+            XCTAssertFalse(try accepts(.simulatorDebug, preview, wrong))
+        }
+        for key in previewPlist.keys {
+            var incomplete: [String: Any] = previewPlist
+            incomplete.removeValue(forKey: key)
+            XCTAssertFalse(try accepts(.simulatorDebug, preview, incomplete))
+            incomplete[key] = 123
+            XCTAssertFalse(try accepts(.appAttest, preview, incomplete))
+        }
+        for value in ["", "1:456:ios:aa", "1:123:ios:aa", "1:123:ios:invalid"] {
+            var wrong = pins
+            wrong["ProductionAppID"] = value
+            XCTAssertFalse(try accepts(.appAttest, preview, previewPlist, settings: wrong))
+        }
+        XCTAssertFalse(try accepts(.appAttest, preview, previewPlist, settings: [:]))
+        XCTAssertNil(CatalogAppCheck.options(for: .appAttest, bundleID: production, pins: pins, plist: Data()))
+    }
+
     private func scratch() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -428,8 +511,12 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(narrow.height, wide.height, accuracy: 1)
     }
 
+    func testPrivacyPolicyLinkUsesThePublicPolicy() {
+        XCTAssertEqual(PrivacyPolicyLink.destination.absoluteString, "https://tabletop-ledger.github.io/tabletop-ledger/privacy/")
+    }
+
     func testAnalyticsPromptWrapsAtNarrowAccessibilityWidth() {
-        let prompt = AnalyticsConsentPrompt { _ in }.dynamicTypeSize(.accessibility5)
+        let prompt = AnalyticsConsentPrompt {}.dynamicTypeSize(.accessibility5)
         let host = UIHostingController(rootView: prompt)
 
         let wide = host.sizeThatFits(in: CGSize(width: 430, height: 2000))

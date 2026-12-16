@@ -48,6 +48,8 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(link.exists)
 
         openSettings(in: app)
+        XCTAssertFalse(app.switches["share-usage-analytics"].exists)
+        XCTAssertTrue(app.links["Privacy Policy"].isHittable)
         let editName = app.buttons["settings-display-name"]
         XCTAssertTrue(editName.isHittable)
         XCTAssertEqual(editName.value as? String, me.name)
@@ -117,21 +119,27 @@ final class ProfileUITests: XCTestCase {
         app.launchEnvironment["TABLETOP_LEDGER_TEST_LEGACY_OPT_IN"] = "1"
         app.launch()
 
-        let close = app.buttons["Close analytics prompt"]
-        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        let title = app.staticTexts["Share analytics?"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["App usage"].exists)
         XCTAssertTrue(app.staticTexts["Diagnostics"].exists)
-        XCTAssertTrue(app.buttons["Log game"].isHittable)
+        XCTAssertTrue(app.staticTexts["Excluded from analytics"].exists)
+        XCTAssertFalse(app.buttons["Log game"].isHittable)
         let share = app.buttons["Share analytics"]
-        let decline = app.buttons["Not now"]
-        reveal(share, in: app)
-        XCTAssertGreaterThanOrEqual(share.frame.height, 44)
-        XCTAssertTrue(decline.isHittable)
-        XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
+        let skip = app.buttons["Skip for now"]
+        for control in [app.links["Privacy Policy"], share, skip] {
+            XCTAssertTrue(control.isHittable)
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+        }
+        XCTAssertLessThan(skip.frame.maxY, title.frame.minY)
+        XCTAssertGreaterThan(skip.frame.minX, app.frame.midX)
+        XCTAssertGreaterThan(share.frame.width, skip.frame.width)
+        XCTAssertGreaterThan(share.frame.height, skip.frame.height)
+        try app.performAccessibilityAudit()
         share.tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8))
 
+        app.launch()
         openMe(in: app)
         let toggle = app.switches["share-usage-analytics"]
         XCTAssertFalse(toggle.exists)
@@ -141,42 +149,66 @@ final class ProfileUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1")
         toggleAnalytics(toggle)
         XCTAssertEqual(toggle.value as? String, "0")
-        XCTAssertTrue(app.staticTexts["App usage"].exists)
-        XCTAssertTrue(app.staticTexts["Diagnostics"].exists)
-
-        // A fresh consent store and sender are exercised in StoreTests.testAnalyticsConsent.
+        XCTAssertTrue(app.links["Privacy Policy"].isHittable)
+        let explanation = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "diagnostics", "journal contents")
+        XCTAssertTrue(app.staticTexts.matching(explanation).firstMatch.exists)
         toggleAnalytics(toggle)
         XCTAssertEqual(toggle.value as? String, "1")
     }
 
-    func testClosingOrLeavingAnalyticsPromptKeepsSharingOff() throws {
-        for opensEditor in [false, true] {
-            let app = try makeApp(journal: JournalData(players: [me]))
-            app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "consent"
-            app.launch()
+    func testDismissingAnalyticsSheetKeepsSharingOff() throws {
+        let app = try makeApp(journal: JournalData(players: [me]))
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "consent"
+        app.launch()
 
-            let close = app.buttons["Close analytics prompt"]
-            let logGame = app.buttons["Log game"]
-            XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
-            if opensEditor {
-                logGame.tap()
-                let editor = app.navigationBars["Log a game"]
-                XCTAssertTrue(editor.waitForExistence(timeout: 8))
-                editor.buttons["Cancel"].tap()
-                app.buttons["Discard changes"].tap()
-                XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 8))
-            } else {
-                close.tap()
-            }
-            XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        let title = app.staticTexts["Share analytics?"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        let handle = app.buttons["Sheet Grabber"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        handle.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8))
+        let logGame = app.buttons["Log game"]
+        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.staticTexts["Recent sessions"].isHittable)
+        logGame.tap()
+        let editor = app.navigationBars["Log a game"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.buttons["Cancel"].tap()
+        app.buttons["Discard changes"].tap()
+        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(title.exists)
 
-            openMe(in: app)
-            openSettings(in: app)
-            let toggle = app.switches["share-usage-analytics"]
-            reveal(toggle, in: app)
-            XCTAssertEqual(toggle.value as? String, "0")
-            app.terminate()
-        }
+        app.launch()
+        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertFalse(title.exists)
+        openMe(in: app)
+        openSettings(in: app)
+        let toggle = app.switches["share-usage-analytics"]
+        reveal(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "0")
+    }
+
+    func testDeclineAndPolicyLinkAtAccessibilityTextSize() throws {
+        let app = try makeApp(journal: JournalData(players: [me]), textSize: .accessibilityExtraExtraExtraLarge)
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "consent"
+        app.launch()
+
+        let title = app.staticTexts["Share analytics?"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        let skip = app.buttons["Skip for now"]
+        XCTAssertTrue(skip.isHittable)
+        let skipY = skip.frame.midY
+        reveal(app.links["Privacy Policy"], in: app)
+        reveal(app.buttons["Share analytics"], in: app)
+        XCTAssertTrue(skip.isHittable)
+        XCTAssertEqual(skip.frame.midY, skipY, accuracy: 1)
+        skip.tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8))
+        openMe(in: app)
+        openSettings(in: app)
+        let toggle = app.switches["share-usage-analytics"]
+        reveal(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "0")
+        reveal(app.links["Privacy Policy"], in: app)
     }
 
     private func populatedJournal() -> JournalData {

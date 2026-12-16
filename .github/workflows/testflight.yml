@@ -9,66 +9,45 @@ on:
         description: Test authenticated catalog on iPhone (TestFlight Internal Only)
         type: boolean
         default: false
-  workflow_call:
-    # The caller must name each secret. The upload job's protected environment
-    # supplies the production values and takes precedence over caller values.
-    secrets:
-      ASC_KEY_ID:
-        required: true
-      ASC_ISSUER_ID:
-        required: true
-      ASC_PRIVATE_KEY:
-        required: true
-      APPLE_DISTRIBUTION_P12_BASE64:
-        required: true
-      APPLE_DISTRIBUTION_P12_PASSWORD:
-        required: true
-      APPLE_PROVISIONING_PROFILE_BASE64:
-        required: true
-    inputs:
-      release_candidate:
-        description: Prepare the Pacific week's App Store release candidate
-        type: boolean
-        default: false
-    outputs:
-      build_id:
-        description: App Store Connect ID of the processed build for the current inputs
-        value: ${{ jobs.upload.outputs.build_id }}
-      build_number:
-        description: Build number of the processed build for the current inputs
-        value: ${{ jobs.upload.outputs.build_number }}
 
 permissions:
-  actions: read
   contents: read
+
+# Hold the same lock as Monday's candidate through Apple's confirmation.
+concurrency:
+  group: testflight-app-luis-gamejournal
+  cancel-in-progress: false
 
 jobs:
   upload:
-    name: Prepare production app delivery
+    name: Plan and deliver Production TestFlight
     if: >-
-      github.repository_id == '1457903488' && github.ref == 'refs/heads/main' &&
+      github.repository_id == '1457903488' && github.repository == 'tabletop-ledger/tabletop-ledger' &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: xcode-27
-    timeout-minutes: 75
+    runs-on: nomac
+    timeout-minutes: 60
     environment: testflight-production
-    concurrency:
-      group: testflight-app-luis-gamejournal
-      cancel-in-progress: false
-    outputs:
-      build_id: ${{ steps.publish.outputs.build_id || steps.plan.outputs.build_id }}
-      build_number: ${{ steps.publish.outputs.build_number || steps.plan.outputs.build_number }}
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
     env:
-      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-      LEDGER_CATALOG_APPROVED_SHA256: ${{ vars.LEDGER_CATALOG_APPROVED_SHA256 }}
       LEDGER_CATALOG_INTERNAL_ONLY: ${{ inputs.attested_catalog_internal_only && 'true' || 'false' }}
       ASC_INTERNAL_GROUP_ID: ${{ vars.ASC_INTERNAL_GROUP_ID }}
-      TESTFLIGHT_RELEASE_CANDIDATE: ${{ inputs.release_candidate && 'true' || 'false' }}
+      LEDGER_CATALOG_APPROVED_SHA256: ${{ vars.LEDGER_CATALOG_APPROVED_SHA256 }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+    outputs:
+      confirm: ${{ steps.plan.outputs.confirm }}
+      planner: ${{ steps.plan.outputs.planner }}
+      intent: ${{ steps.plan.outputs.intent }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/main
           fetch-depth: 0
           persist-credentials: false
+      # The fingerprint includes this Mac's Xcode and device SDK builds and resolved app settings.
       - name: Plan production delivery with App Store Connect
         id: plan
         env:
@@ -82,44 +61,81 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: python3 -B scripts/ci/testflight.py plan
-      - name: Preserve build provenance before delivery
+      - name: Preserve the production reservation before signing
         if: steps.plan.outputs.reserve == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.plan.outputs.artifact }}
           path: ${{ runner.temp }}/testflight-intent.json
           if-no-files-found: error
           retention-days: 90
-      # Keep the current delivery scripts available when retrying a reserved commit.
-      - uses: actions/checkout@v7
+      # Keep the planner on trusted main even when the reserved source is older.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.plan.outputs.upload == 'true' && steps.plan.outputs.reserve != 'true'
         with:
           ref: ${{ steps.plan.outputs.source }}
           path: reserved-source
           persist-credentials: false
-      - name: Archive and upload to App Store Connect
+      - name: Prepare NoMac signing for app.luis.GameJournal
+        if: steps.plan.outputs.upload == 'true'
+        id: signing
+        uses: nomac-dot-app/actions/sign@d69b8c3c21f6ca8be9719edc2165eccbeee0473e
+        with:
+          path: ${{ steps.plan.outputs.reserve == 'true' && '.' || 'reserved-source' }}
+          container: GameJournal.xcodeproj
+          scheme: GameJournal
+      - name: Archive and verify the reserved production IPA
+        id: archive
         if: steps.plan.outputs.upload == 'true'
         working-directory: ${{ steps.plan.outputs.reserve == 'true' && '.' || 'reserved-source' }}
         env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
-          APPLE_DISTRIBUTION_P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_P12_BASE64 }}
-          APPLE_DISTRIBUTION_P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_P12_PASSWORD }}
-          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/testflight-signing.sh"
-      - name: Preserve the acknowledged release candidate upload
-        if: inputs.release_candidate && steps.plan.outputs.upload == 'true'
-        uses: actions/upload-artifact@v7
+          NOMAC_XCCONFIG: ${{ steps.signing.outputs.xcconfig }}
+          NOMAC_EXPORT_OPTIONS: ${{ steps.signing.outputs.export-options }}
+          NOMAC_TEAM_ID: ${{ steps.signing.outputs.team-id }}
+        run: python3 -B "$GITHUB_WORKSPACE/scripts/ci/nomac_candidate.py" archive
+      - name: Send to TestFlight with NoMac
+        id: send
+        if: steps.plan.outputs.upload == 'true'
+        uses: nomac-dot-app/actions/testflight@d69b8c3c21f6ca8be9719edc2165eccbeee0473e
+        with:
+          ipa: ${{ steps.archive.outputs.ipa }}
+          wait: sent
+      - name: Verify the acknowledged send against the reservation
+        id: acknowledge
+        if: always() && steps.send.outcome == 'success'
+        env:
+          SENT_UPLOAD_ID: ${{ steps.send.outputs.upload-id }}
+          SENT_STATE: ${{ steps.send.outputs.state }}
+          SENT_BUNDLE: ${{ steps.send.outputs.bundle-id }}
+          SENT_VERSION: ${{ steps.send.outputs.version }}
+          SENT_BUILD: ${{ steps.send.outputs.build-number }}
+        run: python3 -B scripts/ci/nomac_candidate.py acknowledge
+      - name: Preserve the verified receipt before waiting for Apple
+        if: always() && steps.acknowledge.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.plan.outputs.receipt }}
           path: ${{ runner.temp }}/testflight-intent.json
           if-no-files-found: error
           retention-days: 90
-      - name: Confirm Apple processing and delivery
-        id: publish
-        if: steps.plan.outputs.upload == 'true' || steps.plan.outputs.confirm == 'true'
+
+  confirm:
+    needs: upload
+    if: needs.upload.outputs.confirm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: testflight-production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.upload.outputs.planner }}
+          persist-credentials: false
+      - name: Confirm Apple processing, audience and internal group access
         env:
+          LEDGER_CATALOG_INTERNAL_ONLY: ${{ inputs.attested_catalog_internal_only && 'true' || 'false' }}
+          ASC_INTERNAL_GROUP_ID: ${{ vars.ASC_INTERNAL_GROUP_ID }}
+          LEDGER_CATALOG_APPROVED_SHA256: ${{ vars.LEDGER_CATALOG_APPROVED_SHA256 }}
+          TESTFLIGHT_INTENT: ${{ needs.upload.outputs.intent }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}

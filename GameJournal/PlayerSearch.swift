@@ -23,6 +23,7 @@ struct PlayerSearch {
         let choice: Choice
         let name: String
         var isInGame = false
+        var connected = false
 
         var id: ID {
             switch choice {
@@ -37,12 +38,14 @@ struct PlayerSearch {
 
     /// Contacts is nil until loading finishes. An unavailable source returns an empty list.
     func matches(query: String, players: [Player], journalPlayers: [Player],
-                 inGame: Set<UUID>, contacts: [Contact]?) -> [Match] {
+                 inGame: Set<UUID>, contacts: [Contact]?, connected: Set<UUID> = []) -> [Match] {
+        func savedMatch(_ player: Player) -> Match {
+            Match(choice: .player(player), name: Self.label(for: player, in: players),
+                  isInGame: inGame.contains(player.id), connected: !player.isMe && connected.contains(player.id))
+        }
         let query = Self.trimmedName(query)
         if query.isEmpty {
-            return journalPlayers.lazy.filter { !inGame.contains($0.id) }.prefix(3).map { player in
-                Match(choice: .player(player), name: Self.label(for: player, in: players))
-            }
+            return journalPlayers.lazy.filter { !inGame.contains($0.id) }.prefix(3).map(savedMatch)
         }
 
         let playersByID = Dictionary(players.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -52,7 +55,7 @@ struct PlayerSearch {
         let linkedPlayerIDs = Set(contactPlayerIDs.values)
         var contactOnlyPlayerIDs: Set<UUID> = []
 
-        // A full name can link the sources when it identifies one record in each.
+        // This is a candidate for the editor to ask about, never a sharing identity.
         func unambiguousPlayer(for contact: Contact) -> Player? {
             let name = Self.nameKey(contact.name)
             guard contactsByName[name]?.count == 1,
@@ -64,6 +67,10 @@ struct PlayerSearch {
         typealias Candidate = (match: Match, isExact: Bool)
         let contactMatches = (contacts ?? []).compactMap { contact -> Candidate? in
             let linkedPlayer = contactPlayerIDs[contact.id].flatMap { playersByID[$0] }
+            // After explicit reuse, keep only the badged saved result. A mere
+            // name match must never suppress a different person's contact.
+            if let linkedPlayer, journalPlayerIDs.contains(linkedPlayer.id), connected.contains(linkedPlayer.id),
+               linkedPlayer.name.localizedStandardContains(query) { return nil }
             guard contact.name.localizedStandardContains(query) ||
                     linkedPlayer?.name.localizedStandardContains(query) == true else {
                 return nil
@@ -75,7 +82,9 @@ struct PlayerSearch {
             let player = linkedPlayer ?? unambiguousPlayer(for: contact)
             let match = Match(choice: .contact(contact, playerID: player?.id),
                               name: player.map { Self.label(for: $0, in: players) } ?? contact.name,
-                              isInGame: player.map { inGame.contains($0.id) } ?? false)
+                              isInGame: player.map {
+                                  inGame.contains($0.id) && (linkedPlayer != nil || !connected.contains($0.id))
+                              } ?? false)
             let isExact = Self.isExactMatch(contact.name, query: query)
                 || player.map { Self.isExactMatch($0.name, query: query) } == true
             return (match, isExact)
@@ -84,9 +93,7 @@ struct PlayerSearch {
         let playerMatches = players.compactMap { player -> Candidate? in
             guard !contactOnlyPlayerIDs.contains(player.id),
                   player.name.localizedStandardContains(query) else { return nil }
-            let match = Match(choice: .player(player), name: Self.label(for: player, in: players),
-                              isInGame: inGame.contains(player.id))
-            return (match, Self.isExactMatch(player.name, query: query))
+            return (savedMatch(player), Self.isExactMatch(player.name, query: query))
         }
         let matches = playerMatches + contactMatches
         let resultLimit = 5
@@ -108,6 +115,17 @@ struct PlayerSearch {
     private static func isExactMatch(_ name: String, query: String) -> Bool {
         trimmedName(name).compare(query, options: [.caseInsensitive, .diacriticInsensitive],
                                   locale: .current) == .orderedSame
+    }
+
+    func needsConfirmation(_ match: Match) -> Bool {
+        guard case .contact(let contact, .some) = match.choice else { return false }
+        return contactPlayerIDs[contact.id] == nil
+    }
+
+    mutating func newPlayer(for contact: Contact) -> Player {
+        let player = Player(name: contact.name)
+        contactPlayerIDs[contact.id] = player.id
+        return player
     }
 
     mutating func player(for match: Match, in players: [Player]) -> Player {

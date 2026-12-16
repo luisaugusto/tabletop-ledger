@@ -97,6 +97,9 @@ extension EnvironmentValues {
                 guard store.localRevision > 0, scenePhase == .active else { return }
                 await sharing.refresh()
             }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { sharing.movedToBackground() }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
                 sharing.accountChanged()
                 Task { await sharing.refresh() }
@@ -276,7 +279,7 @@ struct JournalTabs: View {
 }
 enum SessionRoute: Hashable {
     case session(UUID, keepsNavigationAfterEdit: Bool = false)
-    case inviteToSession(UUID)
+    case inviteToSession(UUID, suggestedConnectionID: UUID? = nil)
     case sharedSession(String)
     case allSessions
     case gamesPlayed(window: Range<Date>? = nil)
@@ -288,8 +291,8 @@ enum SessionRoute: Hashable {
         switch self {
         case .session(let id, let keepsNavigationAfterEdit):
             SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit).postHogScreenView("Session Detail")
-        case .inviteToSession(let id):
-            InviteToSessionView(sessionID: id)
+        case .inviteToSession(let id, let requestID):
+            InviteToSessionView(sessionID: id, suggestedConnectionID: requestID)
         case .sharedSession(let id):
             ReceivedSessionView(id: id)
         case .allSessions:
@@ -904,7 +907,7 @@ struct SessionDetail: View {
                                         .foregroundStyle(entry.isWinner ? Theme.gold : Theme.forest.opacity(0.6))
                                         .frame(width: 26)
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(store.name(entry.playerID)).font(.body.weight(.medium))
+                                        Text(store.playerLabel(entry.playerID)).font(.body.weight(.medium))
                                         if entry.isWinner { Text("Winner").font(.caption).foregroundStyle(Theme.gold) }
                                     }
                                     if !stacked { Spacer() }

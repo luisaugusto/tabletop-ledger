@@ -10,11 +10,17 @@ You can attach a photo you select from the system photo picker or grant camera p
 
 Private session invitations use the Apple Account signed in to iCloud. After accepting, people you invite can see the game title, session date, displayed names, final scores, and winner flags shown in your preview. Notes, ratings, expansions, score breakdowns and saved player records stay private. Photos are excluded by default. If you enable **Include all photos**, everyone who accepts can view the full gallery for that session, including photos you save later. Choosing a main image does not limit what you share.
 
-You can remove individual photos from the session, stop sharing the gallery under **Photo sharing**, or revoke access under **Manage access**. When the change syncs, Ledger clears affected photos from the viewer’s in-memory cache. A disconnected device may still display previously downloaded photos until it reconnects. Screenshots and copies kept outside Ledger cannot be recalled.
+You can remove individual photos from the session, stop sharing the gallery under **Photo sharing**, or revoke access under **Manage access** or **Player suggestions**. When the change syncs, Ledger clears affected photos from the viewer’s in-memory cache. A disconnected device may still display previously downloaded photos until it reconnects. Screenshots and copies kept outside Ledger cannot be recalled.
+
+For group player suggestions, Ledger sends the Apple Account email addresses you enter to iCloud to identify the invited accounts. Ledger stores the recipient list and assignments in your private iCloud database. Each guest gets a separate invitation and can see only their own suggestion. Changing a suggestion requires that guest to confirm again before the play counts.
 
 If you suggest a player when inviting someone, the recap can include the suggested row and an identifier specific to that invitation. Accepting alone leaves the recipient’s stats unchanged. If you receive a suggestion, you can confirm or decline. Ledger stores your decision and identifiers for any matching entries you reviewed in your private iCloud database, even when journal sync is off. The sender cannot see your choice. Ledger does not match players by contact or name.
 
 Each player row has an identifier specific to the share. You can privately link a row to a player in your journal. Ledger saves the link on your device and syncs it with your saved players if you turn on iCloud Sync. The owner and other recipients cannot see your links. Removing a link leaves the saved player in your journal.
+
+Sharing connections are optional. After an invited guest accepts, you can ask to remember them as a particular player. Only that guest can confirm. Ledger uses a separate private iCloud invitation to record their consent. The player's saved ID and the account-specific link stay in the sender's private iCloud data. A declined request is dismissed privately. Ledger does not use address book identifiers, names or phone numbers to discover connections or check who installed the app.
+
+Picking a connected player never sends an invitation. You choose whether to create one for each session. Either person can disconnect in **Me → Settings → Sharing connections** without changing stats or existing session access. To revoke access to a session, use **Manage access** on that session.
 
 Usage analytics and diagnostics are optional and off by default. If you agree to share them, we use PostHog to measure app launches, screen visits and feature use, and diagnose errors and crashes.
 

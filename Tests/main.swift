@@ -347,6 +347,50 @@ func testPlayerSearchSharedIdentity() {
            "Two Contacts cards with the same name need independent identities")
 }
 
+func testSharingSearchUsesOnlySavedIDs() {
+    let first = Player(name: "Nori Leaf")
+    let second = Player(name: "Nori Leaf")
+    let roster = [me, first, second]
+    let contact = PlayerSearch.Contact(id: "local-only", name: "Nori Leaf")
+    var search = PlayerSearch()
+    for contacts: [PlayerSearch.Contact]? in [nil, [], [contact]] {
+        let recent = search.matches(query: "", players: roster, journalPlayers: roster,
+                                    inGame: [me.id], contacts: contacts, connected: [second.id])
+        assert(recent.map(\.connected) == [false, true])
+        let found = search.matches(query: "Nori Leaf", players: roster, journalPlayers: roster,
+                                   inGame: [second.id], contacts: contacts, connected: [second.id])
+        assert(found.filter(\.connected).map(\.id) == [.player(second.id)])
+        assert(found[1].isInGame && found[1].name == "Nori Leaf (2)")
+        assert(Set(found.map(\.id)).count == found.count)
+        if let contacts, !contacts.isEmpty {
+            assert(found.last?.id == .contact(contact.id) && found.last?.connected == false)
+        }
+    }
+    let single = [second]
+    let unique = search.matches(query: "Nori Leaf", players: single, journalPlayers: single,
+                                inGame: [], contacts: [contact], connected: [second.id])
+    assert(unique.map(\.connected) == [true, false])
+    assert(search.needsConfirmation(unique[1]))
+    let sameNameInGame = search.matches(query: "Nori Leaf", players: single, journalPlayers: single,
+                                        inGame: [second.id], contacts: [contact], connected: [second.id])
+    assert(sameNameInGame.map(\.isInGame) == [true, false])
+    var reuse = search
+    assert(reuse.player(for: unique[1], in: single) == second)
+    let linked = reuse.matches(query: "Nori", players: single, journalPlayers: single,
+                               inGame: [second.id], contacts: [contact], connected: [second.id])
+    assert(linked.map(\.id) == [.player(second.id), .create])
+    let separate = search.newPlayer(for: contact)
+    assert(separate.id != second.id)
+    let again = search.matches(query: "Nori Leaf", players: single + [separate], journalPlayers: single,
+                               inGame: [separate.id], contacts: [contact], connected: [second.id])
+    assert(again.map(\.connected) == [true, false] && again.map(\.isInGame) == [false, true])
+    assert(!search.needsConfirmation(again[1]))
+    let revoked = search.matches(query: "Nori", players: roster, journalPlayers: roster, inGame: [], contacts: [])
+    assert(!revoked.contains(where: \.connected))
+}
+
+testSharingSearchUsesOnlySavedIDs()
+print("PASS: confirmed player search with namesakes, no Contacts, explicit reuse, separate selection and revocation")
 testPlayerSearchResultLimit()
 testPlayerSearchSharedIdentity()
 print("PASS: five search rows, exact matches, and shared player identity across recent players and Contacts")

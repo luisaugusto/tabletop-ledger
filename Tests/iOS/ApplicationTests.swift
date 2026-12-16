@@ -309,6 +309,185 @@ final class ApplicationTests: XCTestCase {
         }
     }
 
+    func testCloudKitSessionShareUsesAnIsolatedRecapAndPrivateReadOnlyOptions() throws {
+        let (store, _, session) = try fixture()
+        let draft = SessionShareDraft(session: session, journal: store)
+        let zone = CKRecordZone.ID(zoneName: CloudKitSessionSharing.zonePrefix + "synthetic", ownerName: CKCurrentUserDefaultName)
+        let root = CKRecord(recordType: CloudKitSessionSharing.recapType,
+                            recordID: CKRecord.ID(recordName: "recap-synthetic", zoneID: zone))
+        try CloudKitSessionSharing.encode(draft.recap, into: root)
+        XCTAssertEqual(root.allKeys(), ["recap"])
+        XCTAssertNil(root.parent)
+        XCTAssertEqual(try CloudKitSessionSharing.recap(from: root), draft.recap)
+
+        let share = CloudKitSessionSharing.makeShare(root: root)
+        XCTAssertEqual(share.publicPermission, .none)
+        XCTAssertEqual(share[CKShare.SystemFieldKey.title] as? String, "Tabletop Ledger session")
+        XCTAssertNil(share[CKShare.SystemFieldKey.thumbnailImageData])
+        let options = SessionSharing.invitationOptions
+        XCTAssertEqual(options.allowedParticipantPermissionOptions, [.readOnly])
+        XCTAssertEqual(options.allowedParticipantAccessOptions, [.specifiedRecipientsOnly])
+
+        share.publicPermission = .readOnly
+        XCTAssertThrowsError(try CloudKitSessionSharing.privateShare(share))
+        root["notes"] = session.notes
+        XCTAssertThrowsError(try CloudKitSessionSharing.encode(draft.recap, into: root))
+        XCTAssertThrowsError(try CloudKitSessionSharing.recap(from: root))
+        let wrongZone = CKRecordZone.ID(zoneName: "TabletopLedger-private", ownerName: CKCurrentUserDefaultName)
+        let privateRecord = CKRecord(recordType: CloudKitSessionSharing.recapType,
+                                     recordID: CKRecord.ID(recordName: "recap-synthetic", zoneID: wrongZone))
+        XCTAssertThrowsError(try CloudKitSessionSharing.encode(draft.recap, into: privateRecord))
+
+        var edited = session
+        edited.entries[0].score = "96"
+        try store.save(edited, players: [])
+        let newer = SessionShareDraft(session: edited, journal: store, keepingDay: draft.recap.day)
+        XCTAssertTrue(newer.source.isNewer(than: draft.source))
+        XCTAssertFalse(draft.source.isNewer(than: newer.source))
+        XCTAssertEqual(newer.recap.players[0].score, "96")
+        XCTAssertEqual(newer.recap.day, draft.recap.day)
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    func testReceivedSessionLifecycleKeepsJournalAndStatsUnchanged() async throws {
+        let directory = try scratch()
+        let file = directory.appending(path: "viewer.json")
+        let (store, _, _) = try fixture(journalURL: file)
+        let saved = try Data(contentsOf: file)
+        let revision = store.localRevision
+        let original = store.data
+        let calendar = Calendar.current
+        let now = Date()
+        let removals = directory.appending(path: "removals.json")
+        let sharing = SessionSharing(journal: store, containerID: nil, removalsURL: removals)
+        let zone = CKRecordZone.ID(zoneName: "synthetic-zone", ownerName: "synthetic-owner")
+        func received(_ title: String, daysAgo: Int, score: String) -> ReceivedSession {
+            let date = calendar.date(byAdding: .day, value: -daysAgo, to: now)!
+            let owner = GameSession(game: title, date: date,
+                                    entries: [Entry(playerID: UUID(), score: score, isWinner: true)])
+            let recap = SharedSessionRecap(session: owner, playerName: { _ in store.me.name })
+            return ReceivedSession(id: "stable-share", zone: zone, recap: recap)
+        }
+        func rows() -> [SessionListItem] {
+            SessionFilters().listItems(in: store.data, shared: sharing.visibleRecaps, calendar: calendar)
+        }
+        func checkViewer() throws {
+            XCTAssertEqual(try Data(contentsOf: file), saved)
+            XCTAssertEqual(store.localRevision, revision)
+            XCTAssertEqual(store.data.players, original.players)
+            XCTAssertEqual(store.data.sessions, original.sessions)
+            let stats = PlayerStats.calculate(store.me.id, sessions: store.data.sessions)
+            XCTAssertEqual([stats.played, stats.decided, stats.wins], [3, 2, 1])
+            XCTAssertEqual(stats.rate, "50%")
+            let recent = HistorySummary(playerID: store.me.id, sessions: store.data.sessions, now: now, calendar: calendar)
+            XCTAssertEqual(recent.stats.played, 2)
+            XCTAssertEqual(recent.companionCount, 1)
+            let profile = MeProfileStats(journal: store.data, playerID: store.me.id, calendar: calendar, today: now)
+            XCTAssertEqual(profile.weeks.reduce(0) { $0 + $1.count }, 2)
+            XCTAssertEqual(profile.mostPlayedWith.count, 3)
+            XCTAssertEqual(profile.mostPlayedGame.count, 1)
+            XCTAssertEqual(GameTitleGroup.all(in: store.data.sessions, playerID: store.me.id).count, 3)
+        }
+
+        let initial = received("Lantern Grove", daysAgo: 1, score: "58")
+        let id = try await sharing.accept(.fixture(initial))
+        XCTAssertEqual(id, initial.id)
+        XCTAssertEqual(rows().count, 4)
+        XCTAssertEqual(rows()[2].route, .sharedSession(id))
+        try checkViewer()
+
+        let edited = received("New Grove", daysAgo: -1, score: "64")
+        sharing.simulateRefresh([edited])
+        XCTAssertEqual(rows().first?.route, .sharedSession(id))
+        XCTAssertEqual(rows().first?.game, edited.recap.game)
+        XCTAssertEqual(sharing.received.first?.recap.players.first?.score, "64")
+        XCTAssertFalse(rows().contains { $0.game == initial.recap.game })
+        try sharing.removeFromView(id)
+        sharing.simulateRefresh([edited])
+        XCTAssertTrue(sharing.receivedIDs.isEmpty)
+        XCTAssertEqual(rows().count, original.sessions.count)
+        _ = try await sharing.accept(.fixture(edited))
+        XCTAssertEqual(sharing.received, [edited])
+        sharing.simulateRefresh([])
+        XCTAssertFalse(sharing.receivedIDs.contains(id))
+        XCTAssertFalse(rows().contains { $0.route == .sharedSession(id) })
+        try checkViewer()
+    }
+    #endif
+
+    func testSharedRecapTracksProfileRenameWithoutEditingSession() throws {
+        let (store, _, session) = try fixture()
+        let initial = SessionShareDraft(session: session, journal: store)
+        let original = try JSONDecoder().decode(SessionShareDraft.Source.self, from: JSONEncoder().encode(initial.source))
+        XCTAssertFalse(initial.source.isNewer(than: original))
+        try store.renameMe("Rowan Vale")
+        let renamed = SessionShareDraft(session: session, journal: store, keepingDay: initial.recap.day)
+        XCTAssertEqual(renamed.source.version, initial.source.version)
+        XCTAssertEqual(renamed.recap.players[0].displayName, "Rowan Vale")
+        XCTAssertTrue(renamed.source.isNewer(than: original))
+        XCTAssertFalse(original.isNewer(than: renamed.source))
+
+        let saved = try JSONDecoder().decode(SessionShareDraft.Source.self, from: JSONEncoder().encode(renamed.source))
+        XCTAssertFalse(renamed.source.isNewer(than: saved))
+        try store.renameMe("River Vale")
+        let latest = SessionShareDraft(session: session, journal: store)
+        XCTAssertTrue(latest.source.isNewer(than: saved))
+        XCTAssertFalse(saved.isNewer(than: latest.source))
+    }
+
+    func testSharedRecapTracksOnlyParticipatingPlayersAndReadsLegacySources() throws {
+        let (store, alex, _) = try fixture()
+        try store.enableSync(account: "synthetic")
+        let session = GameSession(game: "Synthetic solo", entries: [Entry(playerID: alex.id)])
+        try store.save(session, players: [])
+        let original = SessionShareDraft(session: session, journal: store)
+        try store.renameMe("Rowan Vale")
+        let unrelated = SessionShareDraft(session: session, journal: store)
+        XCTAssertFalse(unrelated.source.isNewer(than: original.source))
+
+        var renamed = alex
+        renamed.name = "Alex Vale"
+        let key = JournalRecordKey.player(alex.id)
+        try store.merge([JournalChange(key: key, version: .next(after: store.version(for: key)), value: .player(renamed))])
+        let updated = SessionShareDraft(session: session, journal: store)
+        XCTAssertEqual(updated.recap.players.first?.displayName, renamed.name)
+        XCTAssertTrue(updated.source.isNewer(than: original.source))
+        XCTAssertFalse(original.source.isNewer(than: updated.source))
+
+        struct LegacySource: Encodable {
+            let version: JournalVersion?
+            let date: Date
+        }
+        let legacy = try JSONEncoder().encode(LegacySource(version: original.source.version, date: session.date))
+        let previous = try JSONDecoder().decode(SessionShareDraft.Source.self, from: legacy)
+        XCTAssertTrue(updated.source.isNewer(than: previous))
+        XCTAssertFalse(previous.isNewer(than: updated.source))
+    }
+
+    func testSharedRecapWaitsForConcurrentNameAndScoreEditsToConverge() throws {
+        let (owner, _, session) = try fixture()
+        let url = try scratch().appendingPathComponent("second-journal.json")
+        try JSONEncoder().encode(owner.data).write(to: url)
+        let second = JournalStore(url: url)
+        try second.enableSync(account: "synthetic")
+
+        try owner.renameMe("Rowan Vale")
+        let renamed = SessionShareDraft(session: session, journal: owner)
+        var edited = session
+        edited.entries[0].score = "96"
+        try second.save(edited, players: [])
+        let rescored = SessionShareDraft(session: edited, journal: second)
+        XCTAssertFalse(renamed.source.isNewer(than: rescored.source))
+        XCTAssertFalse(rescored.source.isNewer(than: renamed.source))
+
+        try second.merge([XCTUnwrap(owner.change(for: .profile))])
+        let combined = SessionShareDraft(session: edited, journal: second)
+        XCTAssertTrue(combined.source.isNewer(than: rescored.source))
+        XCTAssertTrue(combined.source.isNewer(than: renamed.source))
+        XCTAssertEqual(combined.recap.players[0].displayName, "Rowan Vale")
+        XCTAssertEqual(combined.recap.players[0].score, "96")
+    }
+
     func testSyncSettingsRendersPausedStatesAtAccessibilitySize() async throws {
         let (store, _, _) = try fixture()
         let cloud = SyntheticJournalCloud()

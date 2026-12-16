@@ -110,6 +110,9 @@ def verify_entitlements(values, team, *, profile):
         raise ValueError("Preview needs production App Attest authorization and signing.")
     containers = values.get("com.apple.developer.icloud-container-identifiers")
     services = values.get("com.apple.developer.icloud-services")
+    # Apple can encode a profile's wildcard as a scalar instead of a list.
+    if profile and services == "*":
+        services = ["*"]
     if (containers != [CLOUD] or not isinstance(services, list)
             or not ("CloudKit" in services or (profile and "*" in services))):
         raise ValueError("Expected the dedicated Preview CloudKit container and service.")

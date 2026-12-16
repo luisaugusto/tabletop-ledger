@@ -18,9 +18,11 @@ extension EnvironmentValues {
 }
 
 @main struct GameJournalApp: App {
+    @UIApplicationDelegateAdaptor(SessionSharingAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: JournalStore
     @State private var sync: JournalSync
+    @State private var sharing: SessionSharing
     private let catalog: BGDBClient?
 
     init() {
@@ -30,9 +32,11 @@ extension EnvironmentValues {
             #if targetEnvironment(simulator)
             let cloud = SimulatorJournalCloud()
             catalog = UITestJournal.gameCatalog
+            _sharing = State(initialValue: UITestJournal.sessionSharing(journal: store))
             #else
             catalog = nil
             let cloud = CloudKitJournal(containerID: nil)
+            _sharing = State(initialValue: SessionSharing(journal: store, containerID: nil))
             #endif
             _sync = State(initialValue: JournalSync(store: store, cloud: cloud))
             return
@@ -51,16 +55,21 @@ extension EnvironmentValues {
         catalog = .live(consent: store.analytics.consent)
         _store = State(initialValue: store)
         _sync = State(initialValue: JournalSync(store: store, cloud: CloudKitJournal(containerID: containerID)))
+        let removalsURL = containerID.map { _ in URL.documentsDirectory.appending(path: "shared-session-removals-v1.json") }
+        _sharing = State(initialValue: SessionSharing(journal: store, containerID: containerID, removalsURL: removalsURL))
     }
 
     var body: some Scene {
         WindowGroup {
             let journal = LaunchExperience {
-                JournalTabs(sync: sync)
+                JournalTabs(sync: sync, sharing: sharing)
             }
             .environment(\.gameCatalog, catalog)
-            .environment(store).tint(Theme.forest).preferredColorScheme(.light)
+            .environment(store).environment(sharing).tint(Theme.forest).preferredColorScheme(.light)
             .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
+            .alert("iCloud sharing unavailable", isPresented: Binding(get: { sharing.ownerError != nil }, set: { if !$0 { sharing.ownerError = nil } })) {
+                Button("OK") { sharing.ownerError = nil }
+            } message: { Text(sharing.ownerError ?? "") }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
                 while !Task.isCancelled {
@@ -72,7 +81,25 @@ extension EnvironmentValues {
             .task(id: store.localRevision) {
                 if store.syncEnabled { await sync.refresh() }
             }
+            .task(id: scenePhase) {
+                guard scenePhase == .active, sharing.isAvailable else { return }
+                while !Task.isCancelled {
+                    await sharing.refresh()
+                    do { try await Task.sleep(for: .seconds(30)) }
+                    catch { return }
+                }
+            }
+            .task(id: scenePhase) {
+                guard scenePhase == .active, sharing.isAvailable else { return }
+                for await connected in sessionSharingConnectivity() where connected { await sharing.refresh() }
+            }
+            .task(id: store.localRevision) {
+                guard store.localRevision > 0, scenePhase == .active else { return }
+                await sharing.refresh()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                sharing.accountChanged()
+                Task { await sharing.refresh() }
                 Task { await sync.accountChanged() }
             }
 
@@ -116,31 +143,30 @@ extension EnvironmentValues {
     }
 
     var editor: Editor?
-    private(set) var id: UUID?
+    private(set) var route: SessionRoute?
     var column = NavigationSplitViewColumn.sidebar
 
-    func open(_ id: UUID) {
-        self.id = id
+    func open(_ route: SessionRoute) {
+        self.route = route
         column = .detail
     }
 
-    func reconcile(with ids: [UUID]) {
-        if let id, ids.contains(id) { return }
-        id = ids.first
-        if id == nil { column = .sidebar }
+    func reconcile(with routes: [SessionRoute]) {
+        if let route, routes.contains(route) { return }
+        route = routes.first
+        if route == nil { column = .sidebar }
     }
 }
 
 struct SessionLink<Label: View>: View {
     @Environment(SessionSelection.self) private var selection: SessionSelection?
-    let id: UUID
-    var keepsNavigationAfterEdit = false
+    let route: SessionRoute
     @ViewBuilder let label: () -> Label
 
     var body: some View {
         if let selection {
-            let selected = selection.id == id
-            Button { selection.open(id) } label: {
+            let selected = selection.route == route
+            Button { selection.open(route) } label: {
                 label()
                     .background(selected ? Theme.sage : .clear, in: RoundedRectangle(cornerRadius: 16))
                     .overlay {
@@ -153,8 +179,14 @@ struct SessionLink<Label: View>: View {
             }
             .accessibilityAddTraits(selected ? .isSelected : [])
         } else {
-            NavigationLink(value: SessionRoute.session(id, keepsNavigationAfterEdit: keepsNavigationAfterEdit), label: label)
+            NavigationLink(value: route, label: label)
         }
+    }
+}
+
+extension SessionLink {
+    init(id: UUID, keepsNavigationAfterEdit: Bool, @ViewBuilder label: @escaping () -> Label) {
+        self.init(route: .session(id, keepsNavigationAfterEdit: keepsNavigationAfterEdit), label: label)
     }
 }
 
@@ -165,11 +197,16 @@ struct JournalTabs: View {
     @State private var historyPath: [SessionRoute] = []
     @State private var profileNavigationID: UUID?
     @State private var selection: SessionSelection? = UIDevice.current.userInterfaceIdiom == .pad ? SessionSelection() : nil
+    @State private var accepting: SessionInvitation?
+    @State private var invitationFailed = false
     let sync: JournalSync
+    let sharing: SessionSharing
 
     var body: some View {
+        let inbox = SessionSharingAppDelegate.inbox
+        let canPrompt = inbox.invitation == nil && accepting == nil && !invitationFailed
         TabView(selection: $selectedTab) {
-            HistoryView(path: $historyPath, isSelected: selectedTab == .history) {
+            HistoryView(path: $historyPath, isSelected: selectedTab == .history && canPrompt) {
                 profileNavigationID = UUID()
                 selectedTab = .profile
             }
@@ -187,15 +224,48 @@ struct JournalTabs: View {
                 .tabItem { Label("Me", systemImage: "person.crop.circle") }
                 .tag(Tab.profile)
         }
-        .environment(\.openSavedSession) { sessionID in
-            if let selection {
-                historyPath = []
-                selection.open(sessionID)
-            } else if historyPath != [.session(sessionID)] {
-                historyPath = [.session(sessionID)]
-            }
-            selectedTab = .history
+        .environment(\.openSavedSession) { showSession(.session($0)) }
+        .alert("Session invitation", isPresented: Binding(
+            get: { inbox.invitation != nil && accepting == nil },
+            set: { if !$0 { inbox.invitation = nil } }
+        ), presenting: inbox.invitation) { invitation in
+            Button("Accept invitation") { accepting = invitation }
+            Button("Not now", role: .cancel) { }
+        } message: { _ in
+            Text("Accept to add this read-only session to your sessions. It won’t affect your stats.")
         }
+        .alert("Couldn’t open invitation", isPresented: $invitationFailed) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text("Check your connection and reopen the invitation to try again.")
+        }
+        .overlay {
+            if accepting != nil {
+                ProgressView("Accepting invitation…")
+                    .padding(24)
+                    .background(.regularMaterial, in: .rect(cornerRadius: 18))
+            }
+        }
+        .task(id: accepting?.id) {
+            guard let accepting else { return }
+            defer { self.accepting = nil }
+            do {
+                let id = try await sharing.accept(accepting)
+                showSession(.sharedSession(id))
+            } catch where !Task.isCancelled {
+                invitationFailed = true
+            } catch { }
+        }
+    }
+
+    private func showSession(_ route: SessionRoute) {
+        if let selection {
+            historyPath = []
+            selection.open(route)
+        } else if historyPath != [route] {
+            historyPath = [route]
+        }
+        selectedTab = .history
     }
 
     private func showAllSessions() {
@@ -206,6 +276,8 @@ struct JournalTabs: View {
 }
 enum SessionRoute: Hashable {
     case session(UUID, keepsNavigationAfterEdit: Bool = false)
+    case inviteToSession(UUID)
+    case sharedSession(String)
     case allSessions
     case gamesPlayed(window: Range<Date>? = nil)
     case gameHistory(String, window: Range<Date>? = nil)
@@ -216,6 +288,10 @@ enum SessionRoute: Hashable {
         switch self {
         case .session(let id, let keepsNavigationAfterEdit):
             SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit).postHogScreenView("Session Detail")
+        case .inviteToSession(let id):
+            InviteToSessionView(sessionID: id)
+        case .sharedSession(let id):
+            ReceivedSessionView(id: id)
         case .allSessions:
             AllSessionsView().postHogScreenView("All Sessions")
         case .gamesPlayed(let window):
@@ -232,6 +308,7 @@ enum SessionRoute: Hashable {
 
 struct HistoryView: View {
     @Environment(JournalStore.self) private var store
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
     @Environment(\.calendar) private var calendar
     @Environment(\.launchHeaderVisible) private var launchFinished
     @Environment(\.scenePhase) private var scenePhase
@@ -249,18 +326,20 @@ struct HistoryView: View {
     private var isHistoryRoot: Bool { isSelected && path.isEmpty && editing == nil && selection?.editor == nil }
 
     var body: some View {
+        let sessions = SessionFilters().listItems(in: store.data, shared: sharing?.visibleRecaps ?? [], calendar: calendar)
+        // All Sessions owns the selection while its filters are active.
+        let historyRoutes = path == [.allSessions] ? nil : sessions.map(\.route)
         Group {
             if let selection {
                 @Bindable var selection = selection
                 NavigationSplitView(preferredCompactColumn: $selection.column) {
-                    history
+                    history(sessions)
                         .navigationSplitViewColumnWidth(min: 350, ideal: 400, max: 480)
                 } detail: {
                     NavigationStack {
-                        if let id = selection.id {
-                            SessionDetail(sessionID: id, keepsNavigationAfterEdit: true)
-                                .id(id)
-                                .postHogScreenView("Session Detail")
+                        if let route = selection.route {
+                            route.destination
+                                .navigationDestination(for: SessionRoute.self) { $0.destination }
                         } else {
                             ContentUnavailableView("No session selected", systemImage: "dice",
                                 description: Text("Choose a session from History or log a new game."))
@@ -268,10 +347,11 @@ struct HistoryView: View {
                                 .background(Theme.cream)
                         }
                     }
+                    .id(selection.route)
                 }
                 .navigationSplitViewStyle(.balanced)
-                .onChange(of: historyIDs, initial: true) { _, ids in
-                    if let ids { selection.reconcile(with: ids) }
+                .onChange(of: historyRoutes, initial: true) { _, routes in
+                    if let routes { selection.reconcile(with: routes) }
                 }
                 // The sidebar and detail may be rebuilt when a window narrows. Keep
                 // the editor above both columns so that unsaved changes survive.
@@ -284,7 +364,7 @@ struct HistoryView: View {
                     }
                 }
             } else {
-                history
+                history(sessions)
             }
         }
         .onChange(of: isHistoryRoot && launchFinished && scenePhase == .active && store.error == nil,
@@ -300,12 +380,7 @@ struct HistoryView: View {
         }
     }
 
-    // All Sessions owns the selection while its filters are active.
-    private var historyIDs: [UUID]? {
-        path == [.allSessions] ? nil : store.data.sessionsNewestFirst().map(\.id)
-    }
-
-    private var history: some View {
+    private func history(_ sessions: [SessionListItem]) -> some View {
         let height = selection == nil ? 165 : max(165, 89 + subtitleHeight)
         return NavigationStack(path: $path) {
             ScrollView {
@@ -330,7 +405,7 @@ struct HistoryView: View {
                                                          now: now, calendar: calendar)
                             HistorySummaryCard(summary: summary, openMe: openMe)
                         }
-                        recentSessions
+                        recentSessions(sessions)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 20)
@@ -361,15 +436,14 @@ struct HistoryView: View {
         self.savedSessionID = nil
         if let selection {
             path = []
-            selection.open(savedSessionID)
+            selection.open(.session(savedSessionID))
         } else {
             path = [.session(savedSessionID)]
         }
     }
 
-    private var recentSessions: some View {
-        let sessions = store.data.sessionsNewestFirst().prefix(3)
-        let count = store.data.sessions.count
+    private func recentSessions(_ sessions: [SessionListItem]) -> some View {
+        let count = sessions.count
         let footer: LocalizedStringKey = count == 1 ? "See all \(count) session" : "See all \(count) sessions"
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -386,10 +460,10 @@ struct HistoryView: View {
                         .padding(16)
                     rowSeparator
                 }
-                ForEach(sessions) { session in
-                    SessionLink(id: session.id) { sessionRow(session) }
+                ForEach(sessions.prefix(3)) { session in
+                    SessionLink(route: session.route) { sessionRow(session) }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("history-session-\(session.id.uuidString)")
+                        .accessibilityIdentifier(session.identifier(in: "history"))
                     rowSeparator
                 }
                 NavigationLink(value: SessionRoute.allSessions) {
@@ -419,13 +493,14 @@ struct HistoryView: View {
         }
     }
 
-    private func sessionRow(_ session: GameSession) -> some View {
-        let count = session.entries.count
+    private func sessionRow(_ session: SessionListItem) -> some View {
+        let count = session.playerCount
         let players: LocalizedStringKey = count == 1 ? "\(count) player" : "\(count) players"
         let date = session.date
+        let label = Text("\(session.game), \(date, format: .dateTime.month(.wide).day().year()), \(Text(players))")
 
         return HStack(spacing: 12) {
-            if let photo = session.primaryPhoto {
+            if let photo = session.loggedSession?.primaryPhoto {
                 PhotoTile(data: photo, maximumDimension: 160)
                     .frame(width: 44, height: 44)
                     .clipShape(RoundedRectangle(cornerRadius: 9))
@@ -438,6 +513,7 @@ struct HistoryView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if case .shared = session { SharedSessionBadge() }
             recentChevron
         }
         .padding(.horizontal, 16)
@@ -445,7 +521,7 @@ struct HistoryView: View {
         .frame(minHeight: 61)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(session.game), \(date, format: .dateTime.month(.wide).day().year()), \(Text(players))"))
+        .accessibilityLabel(session.loggedSession == nil ? Text("\(label), Shared, read-only") : label)
     }
 
     private var rowSeparator: some View {
@@ -723,14 +799,16 @@ struct SessionCard: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @Environment(\.dynamicTypeSize) private var textSize
-    var session: GameSession
+    let session: SessionListItem
+
     var body: some View {
         let stacked = textSize.isAccessibilitySize && UIDevice.current.userInterfaceIdiom == .pad
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                              : AnyLayout(HStackLayout(spacing: 13))
+        let photo = session.loggedSession?.primaryPhoto
         layout {
-            if !stacked || session.primaryPhoto != nil {
-                PhotoTile(data: session.primaryPhoto)
+            if !stacked || photo != nil {
+                PhotoTile(data: photo)
                     .frame(width: stacked ? nil : 82, height: 100)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
             }
@@ -738,10 +816,15 @@ struct SessionCard: View {
                 Text(session.game).font(.headline).foregroundStyle(Theme.forest)
                 Text(session.date, format: Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: timeZone))
                     .font(.caption).foregroundStyle(.secondary)
-                PlayerCountLabel(count: session.entries.count).font(.caption)
-                if session.rating > 0 { Stars(rating: session.rating).font(.caption) }
-                let winners = session.entries.filter(\.isWinner)
-                if !winners.isEmpty { Label(winners.map { store.name($0.playerID) }.joined(separator: ", "), systemImage: "trophy.fill").font(.caption2.bold()).foregroundStyle(Theme.forest).lineLimit(2) }
+                PlayerCountLabel(count: session.playerCount).font(.caption)
+                switch session {
+                case .logged(let logged):
+                    if logged.rating > 0 { Stars(rating: logged.rating).font(.caption) }
+                    let winners = logged.entries.filter(\.isWinner)
+                    if !winners.isEmpty { Label(winners.map { store.name($0.playerID) }.joined(separator: ", "), systemImage: "trophy.fill").font(.caption2.bold()).foregroundStyle(Theme.forest).lineLimit(2) }
+                case .shared:
+                    SharedSessionBadge()
+                }
             }
             if !stacked {
                 Spacer(minLength: 0)
@@ -795,6 +878,7 @@ struct SessionDetail: View {
                         }
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        OwnerSessionSharingRow(sessionID: sessionID)
                         if !session.expansions.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Label("Expansions played", systemImage: "square.3.layers.3d.top.filled")
@@ -1014,7 +1098,7 @@ struct PlayerDetail: View {
                     .accessibilityIdentifier("session-history-heading")
                 ForEach(sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { session in
                     SessionLink(id: session.id, keepsNavigationAfterEdit: window != nil) {
-                        SessionCard(session: session)
+                        SessionCard(session: .logged(session))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("player-session-\(session.id.uuidString)")

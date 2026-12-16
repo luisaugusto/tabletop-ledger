@@ -30,7 +30,7 @@ struct SessionRecap: Identifiable {
 struct SessionRecapSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var preview: RecapRendering
-    @State private var sharePresenter = RecapSharePresenter()
+    @State private var sharePresenter = SharePresenter()
     private let recap: SessionRecap
     private let analytics: ProductAnalytics
 
@@ -115,7 +115,7 @@ struct SessionRecapSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("share-recap-image")
                 .background {
-                    RecapShareAnchor(presenter: sharePresenter)
+                    SharePresentationAnchor(presenter: sharePresenter)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -171,22 +171,22 @@ struct RecapPNG {
 // Present the activity controller directly. Embedding it in another SwiftUI
 // sheet can leave the system share UI open after its own Close action.
 @MainActor
-private final class RecapSharePresenter {
+final class SharePresenter {
     weak var anchor: UIViewController?
 
-    func present(_ activity: UIActivityViewController) {
+    func present(_ controller: UIViewController) {
         guard let anchor, let source = anchor.viewIfLoaded, source.window != nil,
               anchor.presentedViewController == nil else { return }
-        if let popover = activity.popoverPresentationController {
+        if let popover = controller.popoverPresentationController {
             popover.sourceView = source
             popover.sourceRect = source.bounds
         }
-        anchor.present(activity, animated: true)
+        anchor.present(controller, animated: true)
     }
 }
 
-private struct RecapShareAnchor: UIViewControllerRepresentable {
-    let presenter: RecapSharePresenter
+struct SharePresentationAnchor: UIViewControllerRepresentable {
+    let presenter: SharePresenter
 
     func makeUIViewController(context: Context) -> UIViewController {
         let anchor = UIViewController()

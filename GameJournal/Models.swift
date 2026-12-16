@@ -405,28 +405,33 @@ enum SessionDateFilter {
     }
 }
 
+extension ClosedRange where Bound == Date {
+    func includesDay(of date: Date, calendar: Calendar) -> Bool {
+        calendar.compare(date, to: lowerBound, toGranularity: .day) != .orderedAscending &&
+        calendar.compare(date, to: upperBound, toGranularity: .day) != .orderedDescending
+    }
+}
+
 struct SessionFilters {
     var gameTitle: String?
     var outcome: SessionOutcome?
     var playerID: UUID?
     var playDate: SessionDateFilter?
+    var sharedOnly = false
 
     var count: Int {
-        [gameTitle != nil, outcome != nil, playerID != nil, playDate != nil].filter { $0 }.count
+        [gameTitle != nil, outcome != nil, playerID != nil, playDate != nil, sharedOnly].filter { $0 }.count
     }
 
     var isEmpty: Bool { count == 0 }
 
     func sessions(in journal: JournalData, calendar: Calendar, now: Date = .now) -> [GameSession] {
+        guard !sharedOnly else { return [] }
         let myID = journal.players.first(where: \.isMe)?.id
         let playDates = playDate?.dates(through: now, calendar: calendar)
         return journal.sessionsNewestFirst(matching: gameTitle.map(SessionFilter.gameTitle)).filter { session in
             if let playerID, !session.entries.contains(where: { $0.playerID == playerID }) { return false }
-            if let playDates {
-                guard calendar.compare(session.date, to: playDates.lowerBound, toGranularity: .day) != .orderedAscending,
-                      calendar.compare(session.date, to: playDates.upperBound, toGranularity: .day) != .orderedDescending
-                else { return false }
-            }
+            if let playDates, !playDates.includesDay(of: session.date, calendar: calendar) { return false }
             guard let outcome else { return true }
             guard let myID, session.entries.contains(where: { $0.playerID == myID }),
                   session.entries.contains(where: \.isWinner) else { return false }
@@ -458,10 +463,10 @@ struct JournalData: Codable {
         return matches.sorted { $0.date > $1.date }
     }
 
-    var sessionGameTitles: [String] {
+    func sessionGameTitles(including sharedTitles: [String] = []) -> [String] {
         var seen = Set<String>()
-        return sessionsNewestFirst().compactMap { session -> String? in
-            let title = Self.gameTitleLabel(session.game)
+        return (sessionsNewestFirst().map(\.game) + sharedTitles).compactMap { game -> String? in
+            let title = Self.gameTitleLabel(game)
             guard !title.isEmpty, seen.insert(Self.gameTitleKey(title)).inserted else { return nil }
             return title
         }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }

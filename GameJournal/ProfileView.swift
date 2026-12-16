@@ -188,10 +188,14 @@ struct AnalyticsConsentPrompt: View {
 }
 
 struct ProfileSessionsLink: View {
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
     let count: Int
     var showAllSessions: (() -> Void)? = nil
 
+    private var shared: Int { sharing?.received.count ?? 0 }
+
     var body: some View {
+        let loggedLabel = SessionHistoryCount.accessibilityLabel(for: count)
         Group {
             if let showAllSessions {
                 Button(action: showAllSessions) { label }
@@ -201,12 +205,13 @@ struct ProfileSessionsLink: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("See all sessions")
-        .accessibilityValue(Text(verbatim: SessionHistoryCount.accessibilityLabel(for: count)))
+        .accessibilityValue(shared == 0 ? Text(verbatim: loggedLabel) : Text("\(loggedLabel), \(shared) shared"))
         .accessibilityIdentifier("profile-all-sessions")
     }
 
     private var label: some View {
-        let countLabel = Text("\(count) logged").font(.subheadline).foregroundStyle(profileSecondary)
+        let countLabel = (shared == 0 ? Text("\(count) logged") : Text("\(count) logged · \(shared) shared"))
+            .font(.subheadline).foregroundStyle(profileSecondary)
         let shape = RoundedRectangle(cornerRadius: 16)
         return HStack(spacing: 12) {
             Image(systemName: "list.bullet").accessibilityHidden(true)

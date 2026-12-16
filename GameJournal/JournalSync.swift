@@ -2,18 +2,30 @@ import Foundation
 import Observation
 
 enum JournalRecordKey: Hashable {
-    case profile, player(UUID), session(UUID)
+    case profile, player(UUID), session(UUID), photo(sessionID: UUID, photoID: UUID)
 
     var name: String {
         switch self {
         case .profile: "profile"
         case .player(let id): "player-\(id.uuidString)"
         case .session(let id): "session-\(id.uuidString)"
+        case .photo(let sessionID, let photoID): "photo-\(sessionID.uuidString).\(photoID.uuidString)"
         }
+    }
+
+    var isPhoto: Bool {
+        if case .photo = self { true } else { false }
     }
 
     init?(name: String) {
         if name == "profile" { self = .profile; return }
+        if name.hasPrefix("photo-") {
+            let ids = name.dropFirst("photo-".count).split(separator: ".", omittingEmptySubsequences: false)
+            guard ids.count == 2, let sessionID = UUID(uuidString: String(ids[0])),
+                  let photoID = UUID(uuidString: String(ids[1])) else { return nil }
+            self = .photo(sessionID: sessionID, photoID: photoID)
+            return
+        }
         let parts = name.split(separator: "-", maxSplits: 1)
         guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { return nil }
         switch parts[0] {
@@ -27,6 +39,7 @@ enum JournalRecordKey: Hashable {
 enum JournalRecordValue: Codable, Equatable {
     case player(Player)
     case session(GameSession)
+    case photo(SessionPhoto)
 
     // Each device keeps its existing Me UUID. Only session entries on the wire use this ID.
     static let profileID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
@@ -65,8 +78,8 @@ enum JournalCloudError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .signedOut: "Sign in to iCloud in Settings and try again."
-        case .accountChanged: "The Apple Account changed. Check iCloud in Settings and try again."
+        case .signedOut: "Sign in to iCloud in the iPhone Settings app and try again."
+        case .accountChanged: "The Apple Account changed. Check iCloud in the iPhone Settings app and try again."
         case .offline: "Check your connection and try again."
         case .unavailable, .conflict, .invalidRecord, .diagnostic: "iCloud Sync is temporarily unavailable. Try again later."
         }
@@ -81,7 +94,7 @@ enum JournalCloudError: LocalizedError, Equatable {
 }
 
 enum JournalSyncStatus: Equatable {
-    case off, syncing, upToDate, offline, signedOut, accountChanged, unavailable
+    case off, syncing, upToDate, offline, signedOut, accountChanged, photoLimit, unavailable
 
     var title: String {
         switch self {
@@ -91,6 +104,7 @@ enum JournalSyncStatus: Equatable {
         case .offline: "Waiting for a connection"
         case .signedOut: "iCloud sign-in needed"
         case .accountChanged: "Apple Account changed"
+        case .photoLimit: "Session photo limit reached"
         case .unavailable: "iCloud Sync unavailable"
         }
     }
@@ -101,8 +115,9 @@ enum JournalSyncStatus: Equatable {
         case .syncing: "You can keep logging games while your journal syncs."
         case .upToDate: "Your journal is in sync across your devices."
         case .offline: "Keep logging on this iPhone. Sync resumes when you’re back online."
-        case .signedOut: "Keep logging on this iPhone. To turn on sync, sign in to iCloud in Settings."
+        case .signedOut: "Keep logging on this iPhone. To turn on sync, sign in to iCloud in the iPhone Settings app."
         case .accountChanged: "Sync is paused. Your journal stays on this iPhone. Return to the previous Apple Account to resume sync."
+        case .photoLimit: "Photos added on different devices exceed the \(SessionPhoto.limit)-photo limit for a session. Each device keeps its photos. Remove an attachment from that session to resume sync."
         case .unavailable: "Keep logging on this iPhone. Sync will try again while the app is open."
         }
     }
@@ -113,7 +128,7 @@ enum JournalSyncStatus: Equatable {
         case .syncing: "arrow.clockwise"
         case .upToDate: "checkmark.icloud"
         case .offline: "wifi.slash"
-        case .signedOut, .accountChanged, .unavailable: "exclamationmark.icloud"
+        case .signedOut, .accountChanged, .photoLimit, .unavailable: "exclamationmark.icloud"
         }
     }
 
@@ -246,38 +261,75 @@ enum JournalSyncStatus: Equatable {
         step = .listChanges
         var remote = try await cloud.versions(account: account)
         try Task.checkCancellation()
-        var incoming: [JournalChange] = []
-        for (key, version) in remote where store.version(for: key).map({ $0 < version }) ?? true {
-            if version.deleted {
-                incoming.append(JournalChange(key: key, version: version, value: nil))
-            } else {
-                step = .readRecord
-                let change = try await cloud.read(key, account: account)
-                try Task.checkCancellation()
-                guard change.key == key, change.version >= version else { throw JournalCloudError.conflict }
-                incoming.append(change)
-                remote[key] = change.version
-            }
+        do {
+            let incoming = try await readChanges(account: account, remote: &remote, step: &step)
+            step = .verifyAccount
+            guard try await verifyAccount() == account else { throw JournalCloudError.accountChanged }
+            step = .applyChanges
+            if !incoming.isEmpty { status = .syncing }
+            try store.merge(incoming)
+        } catch SessionPhotoError.limit {
+            // Either device can resolve an over-capacity merge by removing photos.
+            // Send those deletions even while the full gallery is waiting to merge.
+            step = .writeRecord
+            try await writeChanges(account: account, remote: remote, photoDeletionsOnly: true)
+            throw SessionPhotoError.limit
         }
-        step = .verifyAccount
-        guard try await verifyAccount() == account else { throw JournalCloudError.accountChanged }
-        step = .applyChanges
-        if !incoming.isEmpty { status = .syncing }
-        try store.merge(incoming)
 
         step = .writeRecord
-        for key in store.syncKeys {
-            guard let version = store.version(for: key), remote[key].map({ $0 < version }) ?? true,
-                  let change = try store.change(for: key) else { continue }
-            try Task.checkCancellation()
-            try await cloud.write(change, replacing: remote[key], account: account)
-        }
+        try await writeChanges(account: account, remote: remote)
         step = .verifyAccount
         guard try await verifyAccount() == account else { throw JournalCloudError.accountChanged }
     }
 
+    private func readChanges(account: String, remote: inout [JournalRecordKey: JournalVersion],
+                             step: inout JournalSyncStep) async throws -> [JournalChange] {
+        var incoming: [JournalChange] = []
+        var imageCounts: [UUID: Int] = [:]
+        for (key, version) in remote where store.version(for: key).map({ $0 < version }) ?? true {
+            if version.deleted {
+                incoming.append(JournalChange(key: key, version: version, value: nil))
+                continue
+            }
+            if case .photo(let sessionID, _) = key {
+                let parent = JournalRecordKey.session(sessionID)
+                if store.version(for: parent)?.deleted == true || remote[parent]?.deleted == true {
+                    // Clear late attachments to a deleted session without downloading the image.
+                    incoming.append(JournalChange(key: key, version: .next(after: version, deleted: true), value: nil))
+                    continue
+                }
+                imageCounts[sessionID, default: 0] += 1
+                guard imageCounts[sessionID, default: 0] <= SessionPhoto.limit else { throw SessionPhotoError.limit }
+            }
+            step = .readRecord
+            let change = try await cloud.read(key, account: account)
+            try Task.checkCancellation()
+            guard change.key == key, change.version >= version else { throw JournalCloudError.conflict }
+            incoming.append(change)
+            remote[key] = change.version
+        }
+        return incoming
+    }
+
+    private func writeChanges(account: String, remote: [JournalRecordKey: JournalVersion],
+                              photoDeletionsOnly: Bool = false) async throws {
+        for key in store.syncKeys {
+            guard let version = store.version(for: key),
+                  !photoDeletionsOnly || (key.isPhoto && version.deleted),
+                  remote[key].map({ $0 < version }) ?? true,
+                  let change = try store.change(for: key) else { continue }
+            try Task.checkCancellation()
+            try await cloud.write(change, replacing: remote[key], account: account)
+        }
+    }
+
     private func report(_ error: Error, step: JournalSyncStep) {
         verifiedAccount = nil
+        if case SessionPhotoError.limit = error {
+            lastDiagnostic = nil
+            status = .photoLimit
+            return
+        }
         let cloudError = error as? JournalCloudError
         switch cloudError {
         case .diagnostic(let code): lastDiagnostic = code

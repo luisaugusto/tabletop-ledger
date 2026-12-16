@@ -25,12 +25,12 @@ final class ApplicationTests: XCTestCase {
         let photo = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { context in
             UIColor.systemOrange.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
-        }.pngData()
+        }.pngData().map { SessionPhoto(data: $0) }
         let session = GameSession(game: "Synthetic tie", date: Date(timeIntervalSince1970: 1_700_000_000),
                                   entries: [Entry(playerID: store.me.id, score: "42", isWinner: true),
                                             Entry(playerID: alex.id, score: "42", isWinner: true),
                                             Entry(playerID: bea.id)],
-                                  rating: 4, notes: "Synthetic rematch notes", photo: photo)
+                                  rating: 4, notes: "Synthetic rematch notes", photos: photo.map { [$0] } ?? [])
         try store.save(session, players: [alex, bea])
         try store.save(GameSession(game: "Synthetic loss", entries: [Entry(playerID: store.me.id),
                        Entry(playerID: alex.id, isWinner: true)]), players: [])
@@ -70,9 +70,9 @@ final class ApplicationTests: XCTestCase {
         return try XCTUnwrap(image.pngData())
     }
 
-    private func render<V: View>(_ view: V, settle: TimeInterval = 0.25) throws -> Data {
+    private func render<V: View>(_ view: V) throws -> Data {
         try withHostedWindow(view) { window in
-            try snapshot(window, settle: settle)
+            try snapshot(window)
         }
     }
 
@@ -90,14 +90,46 @@ final class ApplicationTests: XCTestCase {
 
     func testCloudRecordAssetAndTombstoneEncoding() throws {
         let photo = Data(repeating: 0xF2, count: 1_100_000)
-        let session = GameSession(game: "Synthetic CloudKit asset", notes: "Synthetic notes", photo: photo)
+        var session = GameSession(game: "Synthetic CloudKit asset", notes: "Synthetic notes")
+        session.photos = [.legacy(photo, sessionID: session.id)]
         let key = JournalRecordKey.session(session.id)
         let record = CKRecord(recordType: "LedgerRecord", recordID: CKRecord.ID(recordName: key.name))
-        let change = JournalChange(key: key, version: .next(after: nil), value: .session(session))
+        let version = JournalVersion.next(after: nil)
         XCTAssertThrowsError(try CloudKitJournal.version(of: record))
-        let staging = try scratch().appendingPathComponent("asset.json")
+        let root = try scratch()
+        let staging = root.appendingPathComponent("asset.json")
+        let change = JournalChange(key: key, version: version, value: .session(session.withoutPhotos))
         try CloudKitJournal.encode(change, in: record, staging: staging)
         XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), change)
+        let legacy = try SyncStorageScenarios.legacySessionValue(session)
+        try legacy.write(to: staging, options: .atomic)
+        let legacyRecord = CKRecord(recordType: "LedgerRecord", recordID: record.recordID)
+        legacyRecord["revision"] = NSNumber(value: version.revision)
+        legacyRecord["edit"] = version.edit.uuidString
+        legacyRecord["deleted"] = NSNumber(value: false)
+        legacyRecord["contents"] = CKAsset(fileURL: staging)
+        XCTAssertEqual(try CloudKitJournal.change(from: legacyRecord, key: key).value, .session(session))
+
+        try session.appendPhoto(Data(repeating: 0x10, count: SessionPhoto.maxBytes))
+        try session.appendPhoto(Data([0x12, 0x45]))
+        session.coverPhotoID = session.photos.last?.id
+        session.selectGame(GameTitleSuggestion(name: session.game, bgdb: BGDBReference(id: "base", yearPublished: nil)))
+        session.expansions = [SessionExpansion(bgdbID: "linked", name: "Tower"),
+                              SessionExpansion(bgdbID: nil, name: "Harbor")]
+        let selection = JournalChange(key: key, version: .next(after: version), value: .session(session.withoutPhotos))
+        try CloudKitJournal.encode(selection, in: record, staging: staging)
+        XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), selection)
+        for attachment in session.photos {
+            let key = JournalRecordKey.photo(sessionID: session.id, photoID: attachment.id)
+            let record = CKRecord(recordType: "LedgerRecord", recordID: CKRecord.ID(recordName: key.name))
+            let change = JournalChange(key: key, version: version, value: .photo(attachment))
+            let file = root.appendingPathComponent(attachment.id.uuidString)
+            try CloudKitJournal.encode(change, in: record, staging: file)
+            XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), change)
+        }
+        XCTAssertThrowsError(try CloudKitJournal.encode(
+            JournalChange(key: key, version: version, value: .session(session)), in: record, staging: staging
+        ))
         let deleted = JournalChange(key: key, version: .next(after: change.version, deleted: true), value: nil)
         try CloudKitJournal.encode(deleted, in: record, staging: staging)
         XCTAssertNil(record["contents"])
@@ -106,6 +138,64 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(CloudKitJournal.translate(CKError(.notAuthenticated)), .signedOut)
         XCTAssertEqual(CloudKitJournal.translate(CKError(.serverRecordChanged)), .conflict)
         XCTAssertEqual(CloudKitJournal.translate(CKError(.quotaExceeded)), .unavailable)
+    }
+
+    func testCloudPhotoWithSlashHeavyBase64RoundTripsAtByteLimit() throws {
+        let root = try scratch()
+        let sessionID = UUID()
+        let photos = [
+            SessionPhoto(data: Data(repeating: .max, count: SessionPhoto.maxBytes)),
+            .legacy(Data(repeating: .max, count: SessionPhoto.maxLegacyBytes), sessionID: sessionID)
+        ]
+        for photo in photos {
+            let key = JournalRecordKey.photo(sessionID: sessionID, photoID: photo.id)
+            let record = CKRecord(recordType: "LedgerRecord", recordID: CKRecord.ID(recordName: key.name))
+            let change = JournalChange(key: key, version: .next(after: nil), value: .photo(photo))
+            let file = root.appendingPathComponent(photo.id.uuidString)
+            try CloudKitJournal.encode(change, in: record, staging: file)
+            let size = try XCTUnwrap(file.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            XCTAssertLessThanOrEqual(size, ((photo.data.count + 2) / 3) * 4 + 1_024)
+            XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), change)
+
+            func readPreviousEncoding(_ data: Data) throws -> JournalChange {
+                let attachment = SessionPhoto(id: photo.id, position: photo.position, data: data)
+                let url = root.appendingPathComponent(UUID().uuidString)
+                try JSONEncoder().encode(JournalRecordValue.photo(attachment)).write(to: url)
+                record["contents"] = CKAsset(fileURL: url)
+                return try CloudKitJournal.change(from: record, key: key)
+            }
+            XCTAssertEqual(try readPreviousEncoding(photo.data), change)
+            // Unescaped Base64 can fit in the file budget even when the image exceeds its byte limit.
+            XCTAssertThrowsError(try readPreviousEncoding(Data(repeating: 0, count: photo.data.count + 1))) {
+                XCTAssertEqual($0 as? JournalCloudError, .invalidRecord)
+            }
+        }
+    }
+
+    func testPhotoPreparationStripsMetadataAndDownsamples() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let source = UIGraphicsImageRenderer(size: CGSize(width: 2_400, height: 1_600), format: format).image { context in
+            UIColor.systemIndigo.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2_400, height: 1_600))
+        }
+        let url = try scratch().appendingPathComponent("synthetic-photo.jpg")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        let metadata = [kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 1, kCGImagePropertyGPSLatitudeRef: "N"]]
+        CGImageDestinationAddImage(destination, try XCTUnwrap(source.cgImage), metadata as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let unprepared = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let sourceProperties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(unprepared, 0, nil) as? [CFString: Any])
+        XCTAssertNotNil(sourceProperties[kCGImagePropertyGPSDictionary])
+        let prepared = try PreparedSessionPhoto(file: url)
+        XCTAssertLessThanOrEqual(prepared.data.count, SessionPhoto.maxBytes)
+        let original = try XCTUnwrap(UIImage(data: prepared.data)?.cgImage)
+        XCTAssertEqual(original.width, PreparedSessionPhoto.maximumDimension)
+        let thumbnail = try XCTUnwrap(PreparedSessionPhoto.thumbnail(prepared.data, maximumDimension: 312)?.cgImage)
+        XCTAssertEqual(thumbnail.width, 312)
+        let jpeg = try XCTUnwrap(CGImageSourceCreateWithData(prepared.data as CFData, nil))
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(jpeg, 0, nil) as? [CFString: Any])
+        XCTAssertNil(properties[kCGImagePropertyGPSDictionary])
     }
 
     func testPrivateCloudKitCreatorAliasStillRequiresTheBoundZone() throws {
@@ -175,6 +265,79 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(newer.recap.day, draft.recap.day)
     }
 
+    func testSharedRecapTracksProfileRenameWithoutEditingSession() throws {
+        let (store, _, session) = try fixture()
+        let initial = SessionShareDraft(session: session, journal: store)
+        let original = try JSONDecoder().decode(SessionShareDraft.Source.self, from: JSONEncoder().encode(initial.source))
+        XCTAssertFalse(initial.source.isNewer(than: original))
+        try store.renameMe("Rowan Vale")
+        let renamed = SessionShareDraft(session: session, journal: store, keepingDay: initial.recap.day)
+        XCTAssertEqual(renamed.source.version, initial.source.version)
+        XCTAssertEqual(renamed.recap.players[0].displayName, "Rowan Vale")
+        XCTAssertTrue(renamed.source.isNewer(than: original))
+        XCTAssertFalse(original.isNewer(than: renamed.source))
+
+        let saved = try JSONDecoder().decode(SessionShareDraft.Source.self, from: JSONEncoder().encode(renamed.source))
+        XCTAssertFalse(renamed.source.isNewer(than: saved))
+        try store.renameMe("River Vale")
+        let latest = SessionShareDraft(session: session, journal: store)
+        XCTAssertTrue(latest.source.isNewer(than: saved))
+        XCTAssertFalse(saved.isNewer(than: latest.source))
+    }
+
+    func testSharedRecapTracksOnlyParticipatingPlayersAndReadsLegacySources() throws {
+        let (store, alex, _) = try fixture()
+        try store.enableSync(account: "synthetic")
+        let session = GameSession(game: "Synthetic solo", entries: [Entry(playerID: alex.id)])
+        try store.save(session, players: [])
+        let original = SessionShareDraft(session: session, journal: store)
+        try store.renameMe("Rowan Vale")
+        let unrelated = SessionShareDraft(session: session, journal: store)
+        XCTAssertFalse(unrelated.source.isNewer(than: original.source))
+
+        var renamed = alex
+        renamed.name = "Alex Vale"
+        let key = JournalRecordKey.player(alex.id)
+        try store.merge([JournalChange(key: key, version: .next(after: store.version(for: key)), value: .player(renamed))])
+        let updated = SessionShareDraft(session: session, journal: store)
+        XCTAssertEqual(updated.recap.players.first?.displayName, renamed.name)
+        XCTAssertTrue(updated.source.isNewer(than: original.source))
+        XCTAssertFalse(original.source.isNewer(than: updated.source))
+
+        struct LegacySource: Encodable {
+            let version: JournalVersion?
+            let date: Date
+        }
+        let legacy = try JSONEncoder().encode(LegacySource(version: original.source.version, date: session.date))
+        let previous = try JSONDecoder().decode(SessionShareDraft.Source.self, from: legacy)
+        XCTAssertTrue(updated.source.isNewer(than: previous))
+        XCTAssertFalse(previous.isNewer(than: updated.source))
+    }
+
+    func testSharedRecapWaitsForConcurrentNameAndScoreEditsToConverge() throws {
+        let (owner, _, session) = try fixture()
+        let url = try scratch().appendingPathComponent("second-journal.json")
+        try JSONEncoder().encode(owner.data).write(to: url)
+        let second = JournalStore(url: url)
+        try second.enableSync(account: "synthetic")
+
+        try owner.renameMe("Rowan Vale")
+        let renamed = SessionShareDraft(session: session, journal: owner)
+        var edited = session
+        edited.entries[0].score = "96"
+        try second.save(edited, players: [])
+        let rescored = SessionShareDraft(session: edited, journal: second)
+        XCTAssertFalse(renamed.source.isNewer(than: rescored.source))
+        XCTAssertFalse(rescored.source.isNewer(than: renamed.source))
+
+        try second.merge([XCTUnwrap(owner.change(for: .profile))])
+        let combined = SessionShareDraft(session: edited, journal: second)
+        XCTAssertTrue(combined.source.isNewer(than: rescored.source))
+        XCTAssertTrue(combined.source.isNewer(than: renamed.source))
+        XCTAssertEqual(combined.recap.players[0].displayName, "Rowan Vale")
+        XCTAssertEqual(combined.recap.players[0].score, "96")
+    }
+
     func testSyncSettingsRendersPausedStatesAtAccessibilitySize() async throws {
         let (store, _, _) = try fixture()
         let cloud = SyntheticJournalCloud()
@@ -214,6 +377,43 @@ final class ApplicationTests: XCTestCase {
                        Entry(playerID: alex.id, isWinner: true)], rating: 3), players: [alex])
         XCTAssertNotEqual(emptyHistory, try render(history))
         XCTAssertNotEqual(emptyPlayers, try render(PlayersView().environment(store)))
+    }
+
+    func testSessionListsRenderCoverAfterSyncAndReopen() async throws {
+        let root = try scratch()
+        let source = JournalStore(url: root.appendingPathComponent("source.json"))
+        let destination = root.appendingPathComponent("destination.json")
+        let receiver = JournalStore(url: destination)
+        let cloud = SyntheticJournalCloud()
+        let upload = JournalSync(store: source, cloud: cloud)
+        let download = JournalSync(store: receiver, cloud: cloud)
+        var session = GameSession(game: "Synthetic covers", entries: [Entry(playerID: source.me.id)])
+        for color in [UIColor.orange, UIColor.blue] {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).pngData { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+            }
+            try session.appendPhoto(image)
+        }
+        try source.save(session, players: [])
+        try await upload.turnOn(expectedAccount: nil)
+        try await download.turnOn(expectedAccount: nil)
+        await upload.refresh()
+        await download.refresh()
+        let history = try render(HistoryView(path: .constant([]), openMe: {}).environment(receiver))
+        let all = try render(NavigationStack { AllSessionsView() }.environment(receiver))
+        let player = try render(NavigationStack { PlayerDetail(player: receiver.me) }.environment(receiver))
+
+        session.coverPhotoID = session.photos[1].id
+        try source.save(session, players: [])
+        await upload.refresh()
+        await download.refresh()
+        let reopened = JournalStore(url: destination)
+        XCTAssertEqual(reopened.data.sessions.first?.photos, session.photos)
+        XCTAssertEqual(reopened.data.sessions.first?.primaryPhoto, session.photos[1].data)
+        XCTAssertNotEqual(history, try render(HistoryView(path: .constant([]), openMe: {}).environment(reopened)))
+        XCTAssertNotEqual(all, try render(NavigationStack { AllSessionsView() }.environment(reopened)))
+        XCTAssertNotEqual(player, try render(NavigationStack { PlayerDetail(player: reopened.me) }.environment(reopened)))
     }
 
     func testProfileStatsCardKeepsItsHeightAtNarrowWidth() {
@@ -271,7 +471,7 @@ final class ApplicationTests: XCTestCase {
         }.environment(store))
         XCTAssertNotEqual(recorded, newEditor)
         var unrecorded = session
-        unrecorded.photo = nil
+        unrecorded.photos = []
         unrecorded.notes = ""
         unrecorded.rating = 0
         unrecorded.entries = unrecorded.entries.map { var entry = $0; entry.isWinner = false; return entry }
@@ -283,9 +483,12 @@ final class ApplicationTests: XCTestCase {
 
     #if DEBUG && targetEnvironment(simulator)
     func testPostHogSDKEventMappingKeepsTheProductionEventNames() {
-        let saved = ProductEvent.sessionCreated(source: .playAgain, scoreMode: .breakdown).sdkCapture
+        let saved = ProductEvent.sessionCreated(source: .playAgain, scoreMode: .breakdown,
+                                                gameName: .playAgain, catalogLinked: true).sdkCapture
         XCTAssertEqual(saved.name, "session_created")
-        XCTAssertEqual(Set(saved.properties.keys), ["source", "score_mode"])
+        XCTAssertEqual(Set(saved.properties.keys), ["source", "score_mode", "game_name_source", "catalog_linked"])
+        XCTAssertEqual(saved.properties["game_name_source"] as? String, "play_again")
+        XCTAssertEqual(saved.properties["catalog_linked"] as? Bool, true)
         XCTAssertEqual(saved.properties["source"] as? String, "play_again")
         XCTAssertEqual(saved.properties["score_mode"] as? String, "breakdown")
         let replay = ProductEvent.playAgainUsed.sdkCapture
@@ -405,17 +608,29 @@ final class ApplicationTests: XCTestCase {
         XCTAssertFalse(withoutPhoto.includesPhoto)
         XCTAssertTrue(withPhoto.includesPhoto)
 
+        var gallery = session
+        let otherPhoto = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).jpegData(withCompressionQuality: 0.8) {
+            UIColor.systemBlue.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        }
+        try gallery.appendPhoto(otherPhoto)
+        gallery.coverPhotoID = gallery.photos.last?.id
+        XCTAssertEqual(gallery.primaryPhoto, otherPhoto)
+        let galleryRecap = SessionRecap(session: gallery, store: store)
+        XCTAssertEqual(try XCTUnwrap(RecapRendering(recap: galleryRecap, includePhoto: false).output).item.data, plain.item.data)
+        XCTAssertEqual(try XCTUnwrap(RecapRendering(recap: galleryRecap, includePhoto: true).output).item.data, png)
+
         var edited = session
         edited.id = UUID()
         edited.date = .distantFuture
         edited.notes = "Different synthetic notes"
         edited.rating = 1
-        edited.photo = nil
+        edited.photos = []
         let editedRecap = SessionRecap(session: edited, store: store)
         XCTAssertNil(editedRecap.photo)
         let editedPreview = RecapRendering(recap: editedRecap, includePhoto: false)
         XCTAssertEqual(try XCTUnwrap(editedPreview.output).item.data, plain.item.data)
-        edited.photo = Data([0x00])
+        edited.photos = [SessionPhoto(data: Data([0x00]))]
         let unreadable = SessionRecap(session: edited, store: store)
         XCTAssertNil(unreadable.photo)
         let unreadablePreview = RecapRendering(recap: unreadable, includePhoto: true)
@@ -443,20 +658,39 @@ final class ApplicationTests: XCTestCase {
         try store.save(GameSession(game: "Synthetic win", entries: [Entry(playerID: store.me.id, isWinner: true),
                        Entry(playerID: alex.id)]), players: [])
         XCTAssertNotEqual(before, try render(NavigationStack { PlayerDetail(player: alex) }.environment(store)))
-        let profile = try render(ProfileView(onShowPlayers: {}).environment(store))
+        let sync = JournalSync(store: store, cloud: SyntheticJournalCloud())
+        let profileView = ProfileView(sync: sync, onShowPlayers: {}).environment(store)
+        let profile = try render(profileView)
         try store.renameMe("Synthetic renamed player")
-        XCTAssertNotEqual(profile, try render(ProfileView(onShowPlayers: {}).environment(store)))
+        XCTAssertNotEqual(profile, try render(profileView))
     }
 
     func testArtworkRatingsPhotosAndLaunch() throws {
         let (_, _, session) = try fixture()
         XCTAssertNotEqual(try render(Stars(rating: 0)), try render(Stars(rating: 5)))
-        XCTAssertNotEqual(try render(PhotoTile(data: nil)), try render(PhotoTile(data: session.photo)))
+        XCTAssertNotEqual(try render(PhotoTile(data: nil)), try render(PhotoTile(data: session.primaryPhoto)))
         XCTAssertEqual(try render(PhotoTile(data: nil)), try render(PhotoTile(data: Data([0x00]))))
         XCTAssertNotEqual(try render(ForestHeader(stretch: 0)), try render(ForestHeader(stretch: 160)))
-        let initial = try render(LaunchExperience { Text("Synthetic launch complete") }, settle: 0.01)
-        let finished = try render(LaunchExperience { Text("Synthetic launch complete") }, settle: 1.5)
-        XCTAssertNotEqual(initial, finished)
+
+        // Compare the same launch before and after the real header handoff, even on a busy Simulator.
+        let finished = expectation(description: "Launch reveals the journal header")
+        try withHostedWindow(LaunchExperience { LaunchProbe(finished: finished) }) { window in
+            let initial = try snapshot(window, settle: 0)
+            wait(for: [finished], timeout: 10)
+            XCTAssertNotEqual(initial, try snapshot(window, settle: 0))
+        }
+    }
+
+    private struct LaunchProbe: View {
+        @Environment(\.launchHeaderVisible) private var headerVisible
+        let finished: XCTestExpectation
+
+        var body: some View {
+            Text("Synthetic launch complete")
+                .onChange(of: headerVisible) { _, visible in
+                    if visible { finished.fulfill() }
+                }
+        }
     }
 
     func testCameraCoordinatorDeliversCancellationAndSyntheticImage() {

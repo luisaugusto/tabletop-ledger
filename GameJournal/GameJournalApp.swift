@@ -13,12 +13,17 @@ private extension EnvironmentValues {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var gameCatalog: BGDBClient? = nil
+}
+
 @main struct GameJournalApp: App {
     @UIApplicationDelegateAdaptor(SessionSharingAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: JournalStore
     @State private var sync: JournalSync
     @State private var sharing: SessionSharing
+    private let catalog: BGDBClient?
 
     init() {
         #if DEBUG
@@ -26,7 +31,9 @@ private extension EnvironmentValues {
             _store = State(initialValue: store)
             #if targetEnvironment(simulator)
             let cloud = SimulatorJournalCloud()
+            catalog = UITestJournal.gameCatalog
             #else
+            catalog = nil
             let cloud = CloudKitJournal(containerID: nil)
             #endif
             _sync = State(initialValue: JournalSync(store: store, cloud: cloud))
@@ -44,6 +51,7 @@ private extension EnvironmentValues {
         #else
         let containerID = Bundle.main.object(forInfoDictionaryKey: "JournalCloudContainer") as? String
         #endif
+        catalog = .live(consent: store.analytics.consent)
         _store = State(initialValue: store)
         _sync = State(initialValue: JournalSync(store: store, cloud: CloudKitJournal(containerID: containerID)))
         let removalsURL = containerID.map { _ in URL.documentsDirectory.appending(path: "shared-session-removals-v1.json") }
@@ -55,6 +63,7 @@ private extension EnvironmentValues {
             let journal = LaunchExperience {
                 JournalTabs(sync: sync, sharing: sharing)
             }
+            .environment(\.gameCatalog, catalog)
             .environment(store).environment(sharing).tint(Theme.forest).preferredColorScheme(.light)
             .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
             .alert("iCloud sharing unavailable", isPresented: Binding(get: { sharing.ownerError != nil }, set: { if !$0 { sharing.ownerError = nil } })) {
@@ -242,8 +251,13 @@ struct HistoryView: View {
                                 }
                         }
                         TimelineView(.everyMinute) { context in
+                            #if DEBUG && targetEnvironment(simulator)
+                            let now = UITestJournal.historyReferenceDate ?? context.date
+                            #else
+                            let now = context.date
+                            #endif
                             let summary = HistorySummary(playerID: store.me.id, sessions: store.data.sessions,
-                                                         now: context.date, calendar: calendar)
+                                                         now: now, calendar: calendar)
                             HistorySummaryCard(summary: summary, openMe: openMe)
                         }
                         recentSessions
@@ -349,6 +363,11 @@ struct HistoryView: View {
         let date = session.date
 
         return HStack(spacing: 12) {
+            if let photo = session.primaryPhoto {
+                PhotoTile(data: photo, maximumDimension: 160)
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(session.game).font(.headline).foregroundStyle(Theme.forest)
                 Text("\(date, format: .dateTime.month(.abbreviated).day()) · \(Text(players))")
@@ -631,7 +650,7 @@ struct SessionCard: View {
     var session: GameSession
     var body: some View {
         HStack(spacing: 13) {
-            PhotoTile(data: session.photo).frame(width: 82, height: 100).clipShape(RoundedRectangle(cornerRadius: 14))
+            PhotoTile(data: session.primaryPhoto).frame(width: 82, height: 100).clipShape(RoundedRectangle(cornerRadius: 14))
             VStack(alignment: .leading, spacing: 6) {
                 Text(session.game).font(.headline).foregroundStyle(Theme.forest)
                 Text(session.date, format: Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: timeZone))
@@ -675,14 +694,19 @@ struct SessionDetail: View {
             if let session {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
-                        if let photo = session.photo {
-                            PhotoTile(data: photo).frame(height: 230).clipShape(RoundedRectangle(cornerRadius: 22))
-                        }
                         VStack(alignment: .leading, spacing: 9) {
                             Label(session.date.formatted(date: .long, time: .omitted), systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
                             Label("\(session.entries.count) players", systemImage: "person.2").font(.subheadline).foregroundStyle(.secondary)
                         }
                         OwnerSessionSharingRow(sessionID: sessionID)
+                        if !session.expansions.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Expansions played", systemImage: "square.3.layers.3d.top.filled")
+                                    .font(.headline).foregroundStyle(Theme.forest)
+                                Text(verbatim: session.expansionNames)
+                            }
+                        }
+                        if !session.photos.isEmpty { SessionGallery(photos: session.photos) }
                         VStack(alignment: .leading, spacing: 14) {
                             Text("Players & scores").font(.headline)
                             ForEach(session.entries) { entry in
@@ -719,6 +743,7 @@ struct SessionDetail: View {
                         }
                     }.padding(22)
                 }
+                .accessibilityIdentifier("session-detail-scroll")
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
@@ -729,7 +754,7 @@ struct SessionDetail: View {
                             .accessibilityHint("Opens a new session with the same game and players")
 
                             Button("Share recap", systemImage: "square.and.arrow.up") {
-                                PostHogSDK.shared.capture("session_recap_opened", properties: ["has_photo": session.photo != nil])
+                                PostHogSDK.shared.capture("session_recap_opened", properties: ["has_photo": !session.photos.isEmpty])
                                 sheet = .recap(SessionRecap(session: session, store: store))
                             }
 
@@ -763,7 +788,7 @@ struct SessionDetail: View {
                     catch { deletionError = error.localizedDescription }
                 }
             } message: {
-                Text("This removes the session and its attached photo from your journal.")
+                Text("This removes the session and its attached photos from your journal.")
             }
             .alert("Couldn’t delete session", isPresented: Binding(get: { deletionError != nil }, set: { if !$0 { deletionError = nil } })) {
                 Button("OK") { deletionError = nil }

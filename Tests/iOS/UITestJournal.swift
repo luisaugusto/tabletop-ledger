@@ -1,10 +1,74 @@
 #if DEBUG
 import Foundation
+#if targetEnvironment(simulator)
+import UIKit
+#endif
 
 /// Selects a scratch journal when the UI test runner supplies a fixture.
 @MainActor
 enum UITestJournal {
     #if targetEnvironment(simulator)
+    // Scratch journals never use the public catalog, even while UI tests type.
+    static var gameCatalog: BGDBClient? {
+        let environment = ProcessInfo.processInfo.environment
+        let titles = environment["TABLETOP_LEDGER_TEST_CATALOG"]
+        let expansions = environment["TABLETOP_LEDGER_TEST_EXPANSIONS"]
+        guard titles != nil || expansions != nil else { return nil }
+        return BGDBClient(report: { failure in
+            precondition(expansions == "offline" && failure == .init(.transport, endpoint: .game),
+                         "Invalid catalog fixture")
+        }) { request in
+            let url = request.url!
+            let fixture: String?
+            if url.path == "/v1/suggest" {
+                fixture = titles
+            } else {
+                precondition(url.path.hasPrefix("/v1/games/"))
+                if expansions == "offline" { throw URLError(.notConnectedToInternet) }
+                fixture = expansions
+            }
+            let response = HTTPURLResponse(url: url, statusCode: fixture == nil ? 204 : 200,
+                                           httpVersion: nil, headerFields: nil)!
+            return (Data((fixture ?? "").utf8), response)
+        }
+    }
+
+    static var usesSyntheticPhotoSources: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil &&
+            environment["TABLETOP_LEDGER_TEST_PHOTOS"] == "1"
+    }
+
+    static func libraryPhotos() -> [UIImage] {
+        [photo(number: 1, color: .systemTeal), photo(number: 2, color: .systemIndigo)]
+    }
+
+    static func cameraPhoto(number: Int) -> UIImage {
+        photo(number: number, color: .systemOrange)
+    }
+
+    private static func photo(number: Int, color: UIColor) -> UIImage {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 240)
+        return UIGraphicsImageRenderer(size: bounds.size).image { context in
+            color.setFill()
+            context.fill(bounds)
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: 100, weight: .bold), .foregroundColor: UIColor.white
+            ]
+            (String(number) as NSString).draw(at: CGPoint(x: 128, y: 56), withAttributes: attributes)
+        }
+    }
+
+    static let historyReferenceDate: Date? = {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil,
+              let value = environment["TABLETOP_LEDGER_TEST_HISTORY_DATE"] else { return nil }
+        guard let seconds = TimeInterval(value), seconds.isFinite else {
+            preconditionFailure("Invalid UI test History reference date")
+        }
+        return Date(timeIntervalSince1970: seconds)
+    }()
+
     static var playerContacts: PlayerContacts {
         let environment = ProcessInfo.processInfo.environment
         guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil ||
@@ -28,11 +92,7 @@ enum UITestJournal {
         if journal == "temporary",
            let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)) {
             let url = URL.temporaryDirectory.appending(path: "ledger-ui-test-\(id.uuidString).json")
-            if let seed = environment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"],
-               !FileManager.default.fileExists(atPath: url.path) {
-                try? Data(seed.utf8).write(to: url, options: .atomic)
-            }
-            return JournalStore(url: url)
+            return openScratchJournal(at: url, id: id, environment: environment)
         }
 
         if let journal, let fixtureID = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] {
@@ -65,7 +125,10 @@ enum UITestJournal {
         let id = journalID ?? UUID()
         let url = URL.temporaryDirectory.appending(path: "test-journal-\(id.uuidString).json")
         #if targetEnvironment(simulator)
-        if journalID == nil, journal != "empty", journal != "temporary" {
+        if let journalID {
+            return openScratchJournal(at: url, id: journalID, environment: environment)
+        }
+        if journal != "empty", journal != "temporary" {
             return openFixture(Data(journal.utf8), at: url, verifyOnly: false)
         }
         #endif
@@ -73,6 +136,18 @@ enum UITestJournal {
     }
 
     #if targetEnvironment(simulator)
+    private static func openScratchJournal(at url: URL, id: UUID, environment: [String: String]) -> JournalStore {
+        do {
+            if let seed = environment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"],
+               !FileManager.default.fileExists(atPath: url.path) {
+                try Data(seed.utf8).write(to: url, options: .atomic)
+            }
+            return JournalStore(url: url, analytics: try analytics(for: id, environment: environment))
+        } catch {
+            preconditionFailure("Could not prepare the UI test journal or its analytics")
+        }
+    }
+
     private static func openFixture(_ bytes: Data, at url: URL, verifyOnly: Bool,
                                     analytics: () throws -> ProductAnalytics = { .disabled }) -> JournalStore {
         do {
@@ -94,12 +169,15 @@ enum UITestJournal {
         func capture(_ event: ProductEvent) {}
         func captureWriteFailure(_ operation: JournalWriteOperation) {}
         func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {}
+        func captureCatalogFailure(_ failure: CatalogFailure) {}
         func stopAndDiscard() {}
     }
 
     private struct CapturedEvent: Codable {
         struct Properties: Codable {
             let source: String?
+            let gameNameSource: String?
+            let searchOutcome: String?
         }
         let event: String
         let properties: Properties
@@ -119,7 +197,10 @@ enum UITestJournal {
             let url = URL.temporaryDirectory.appending(path: "ui-test-analytics-\(id.uuidString).json")
             if let expected = environment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] {
                 let captured = try JSONDecoder().decode([CapturedEvent].self, from: Data(contentsOf: url))
-                let events = captured.map { [$0.event, $0.properties.source].compactMap { $0 }.joined(separator: "/") }
+                let events = captured.map { event in
+                    [event.event, event.properties.source, event.properties.gameNameSource, event.properties.searchOutcome]
+                        .compactMap { $0 }.joined(separator: "/")
+                }
                 precondition(events == expected.split(separator: ",").map(String.init), "Unexpected synthetic analytics events")
                 try FileManager.default.removeItem(at: url)
                 return .disabled
@@ -129,7 +210,11 @@ enum UITestJournal {
             try JSONEncoder().encode(captured).write(to: url, options: .atomic)
             return ProductAnalytics { event in
                 let value = event.sdkCapture
-                captured.append(CapturedEvent(event: value.name, properties: .init(source: value.properties["source"] as? String)))
+                captured.append(CapturedEvent(event: value.name, properties: .init(
+                    source: value.properties["source"] as? String,
+                    gameNameSource: value.properties["game_name_source"] as? String,
+                    searchOutcome: value.properties["catalog_search_outcome"] as? String
+                )))
                 do {
                     try JSONEncoder().encode(captured).write(to: url, options: .atomic)
                 } catch {

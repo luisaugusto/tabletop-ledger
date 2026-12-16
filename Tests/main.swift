@@ -9,19 +9,62 @@ assert(stats.played == 3 && stats.wins == 1 && stats.decided == 2 && stats.rate 
 assert(PlayerStats.calculate(friend.id, sessions: [both, loss]).rate == "100%")
 assert(PlayerStats.calculate(me.id, sessions: [undecided]).rate == "—")
 var withPhoto = both
-withPhoto.photo = Data([0xFF, 0xD8, 0xFF, 0xE0])
+try withPhoto.appendPhoto(Data([0xFF, 0xD8, 0xFF, 0xE0]))
+try withPhoto.appendPhoto(Data([0xFF, 0xD8, 0xFF, 0xE1]))
 let journal = JournalData(players: [me, friend], sessions: [withPhoto, loss, undecided])
 let data = try JSONEncoder().encode(journal)
 let roundtrip = try JSONDecoder().decode(JournalData.self, from: data)
 assert(roundtrip.sessions == journal.sessions && roundtrip.players == journal.players)
-assert(roundtrip.sessions[0].photo == withPhoto.photo)
+assert(roundtrip.sessions[0].photos == withPhoto.photos)
 let scratchPath = CommandLine.arguments.dropFirst().first ?? NSTemporaryDirectory()
 let url = URL(fileURLWithPath: scratchPath, isDirectory: true).appendingPathComponent(UUID().uuidString)
 try data.write(to: url, options: .atomic)
 let disk = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url))
-assert(disk.sessions[0].photo == withPhoto.photo)
+assert(disk.sessions[0].photos == withPhoto.photos)
+assert(disk.sessions[0].coverPhotoID == nil && disk.sessions[0].coverPhoto == withPhoto.photos.first)
 try FileManager.default.removeItem(at: url)
-print("PASS: photo byte persistence, atomic disk read/write, multiple winners, loss, no-result exclusion, empty denominator, JSON round-trip")
+var fullGallery = withPhoto
+for index in fullGallery.photos.count..<SessionPhoto.limit { try fullGallery.appendPhoto(Data([UInt8(index)])) }
+assert(fullGallery.photos.map(\.position) == Array(1...SessionPhoto.limit))
+assert(Set(fullGallery.photos.map(\.id)).count == SessionPhoto.limit)
+do {
+    try fullGallery.appendPhoto(Data([0xFF]))
+    assertionFailure("An over-capacity append should fail")
+} catch SessionPhotoError.limit {}
+assert(fullGallery.photos.count == SessionPhoto.limit)
+let orderedPhotos = fullGallery.photos
+for photo in orderedPhotos {
+    fullGallery.coverPhotoID = photo.id
+    assert(fullGallery.coverPhoto == photo && fullGallery.primaryPhoto == photo.data)
+    assert(fullGallery.photos == orderedPhotos)
+}
+assert(fullGallery.playAgainDraft().coverPhotoID == nil)
+fullGallery.coverPhotoID = UUID()
+assert(fullGallery.coverPhoto == orderedPhotos.first)
+assert(fullGallery.withoutPhotos.primaryPhoto == nil)
+do {
+    var empty = GameSession()
+    try empty.appendPhoto(Data(repeating: 0, count: SessionPhoto.maxBytes + 1))
+    assertionFailure("An oversized image should fail")
+} catch SessionPhotoError.invalid {}
+print("PASS: photo bytes, order, IDs and limits, atomic disk read/write, player statistics, JSON round-trip")
+
+func testGalleryPaging() {
+    let photos = (1...3).map { SessionPhoto(position: $0, data: Data([UInt8($0)])) }
+    let empty = SessionPhotoPage(photos: [], selected: photos[0].id)
+    assert(empty.number == 0 && !empty.showsControls && empty.previousID == nil && empty.nextID == nil)
+    let single = SessionPhotoPage(photos: [photos[0]], selected: photos[0].id)
+    assert(single.number == 1 && !single.showsControls && single.previousID == nil && single.nextID == nil)
+
+    let first = SessionPhotoPage(photos: photos, selected: photos[0].id)
+    let middle = SessionPhotoPage(photos: photos, selected: photos[1].id)
+    let last = SessionPhotoPage(photos: photos, selected: photos[2].id)
+    assert(first.showsControls && first.number == 1 && first.previousID == nil && first.nextID == photos[1].id)
+    assert(middle.showsControls && middle.number == 2 && middle.previousID == photos[0].id && middle.nextID == photos[2].id)
+    assert(last.showsControls && last.number == 3 && last.previousID == photos[1].id && last.nextID == nil)
+}
+testGalleryPaging()
+print("PASS: gallery controls, page numbers and adjacent photo IDs for zero, one and many photos")
 
 func testGameTitleGroups() {
     let recent = Date(timeIntervalSince1970: 1_700_000_000)
@@ -81,6 +124,7 @@ for invalid in ["-", "1.5", "text", "\(Int.max)0"] {
     breakdown.entries[0].subtotals[penalties.id] = invalid
     assert(breakdown.entries[0].subtotal(for: penalties.id) == .invalid)
     assert(breakdown.finalScore(for: breakdown.entries[0]) == nil, "Invalid subtotal masks the total")
+    assert(breakdown.blockingSubtotal == SubtotalField(entryID: breakdown.entries[0].id, categoryID: penalties.id))
 }
 breakdown.entries[0].subtotals = [buildings.id: String(Int.max), milestones.id: "1", penalties.id: "-1"]
 assert(breakdown.breakdownTotal(for: breakdown.entries[0]) == Decimal(Int.max), "Totals avoid intermediate overflow")
@@ -105,7 +149,7 @@ func testSharedSessionRecap() throws {
         entries: [Entry(playerID: friend.id, score: "Synthetic old score", isWinner: true, subtotals: [category.id: "27"]),
                   Entry(playerID: me.id, isWinner: true, subtotals: [category.id: "0"]),
                   Entry(playerID: blankPlayer.id)],
-        rating: 4, notes: "Synthetic private note", photo: Data([12, 13]),
+        rating: 4, notes: "Synthetic private note", photos: [SessionPhoto(data: Data([12, 13]))],
         scoreFormat: .breakdown, scoreCategories: [category]
     )
     let names = [me.id: me.name, friend.id: friend.name, blankPlayer.id: blankPlayer.name]
@@ -129,6 +173,29 @@ func testSharedSessionRecap() throws {
 try testSharedSessionRecap()
 print("PASS: shared recap date, saved order, displayed breakdown totals, blank scores, winner flags and payload allowlist")
 
+func testSubtotalValidationOrder() {
+    var draft = GameSession(entries: [
+        Entry(playerID: me.id, score: "17", subtotals: [penalties.id: "-"]),
+        Entry(playerID: friend.id, subtotals: [buildings.id: "1.5", penalties.id: "text"])
+    ], scoreCategories: [buildings, penalties])
+    assert(draft.blockingSubtotal == nil, "Inactive subtotals do not block a single score")
+    draft.scoreFormat = .breakdown
+    assert(draft.blockingSubtotal == SubtotalField(entryID: draft.entries[0].id, categoryID: penalties.id))
+    draft.entries[0].subtotals[penalties.id] = "-4"
+    assert(draft.blockingSubtotal == SubtotalField(entryID: draft.entries[1].id, categoryID: buildings.id))
+    draft.removeScoreCategory(buildings.id)
+    assert(draft.blockingSubtotal == SubtotalField(entryID: draft.entries[1].id, categoryID: penalties.id))
+    draft.entries[1].subtotals[penalties.id] = nil
+    assert(draft.blockingSubtotal == nil && draft.finalScore(for: draft.entries[1]) == nil)
+    draft.removeScoreCategory(penalties.id)
+    assert(draft.scoreCategories.isEmpty && draft.entries.allSatisfy { $0.subtotals.isEmpty })
+    assert(draft.entries.allSatisfy { draft.finalScore(for: $0) == nil })
+    draft.scoreFormat = .single
+    assert(draft.finalScore(for: draft.entries[0]) == "17")
+}
+testSubtotalValidationOrder()
+print("PASS: invalid fields follow player and category order, correction, clearing and last-category removal")
+
 let scoringReplay = breakdown.playAgainDraft()
 assert(scoringReplay.scoreFormat == .single && scoringReplay.scoreCategories.isEmpty, "Replay starts with the default scoring format")
 assert(scoringReplay.entries.map(\.playerID) == breakdown.entries.map(\.playerID), "Replay keeps the players")
@@ -149,12 +216,12 @@ let history = [
     GameSession(game: "Cloud Orchard", date: newest),
     GameSession(game: "hillstar station", date: tied)
 ]
-assert(GameSession.recentTitles(in: history, matching: " \n") ==
+assert(GameSession.recentTitles(in: history, matching: " \n").map(\.name) ==
        ["  North Star \n", "Cloud Orchard", "Hillstar Station"])
-assert(GameSession.recentTitles(in: history, matching: " StAr\t") ==
+assert(GameSession.recentTitles(in: history, matching: " StAr\t").map(\.name) ==
        ["  North Star \n", "Hillstar Station", "Starfall Ferry"])
-assert(GameSession.recentTitles(in: history, matching: "NORTH STAR") == ["  North Star \n"])
-assert(GameSession.recentTitles(in: history, matching: "hillstar") == ["Hillstar Station"])
+assert(GameSession.recentTitles(in: history, matching: "NORTH STAR").map(\.name) == ["  North Star \n"])
+assert(GameSession.recentTitles(in: history, matching: "hillstar").map(\.name) == ["Hillstar Station"])
 assert(GameSession.recentTitles(in: history, matching: "unplayed game").isEmpty)
 assert(GameSession.recentTitles(in: [], matching: "").isEmpty)
 print("PASS: recent title substring and empty-query matching, original spelling, stable date order, deduplication, limit, empty and unmatched history")
@@ -496,7 +563,7 @@ assert(replay.game == original.game && replay.entries.map(\.playerID) == origina
 assert(Calendar.current.isDate(replay.date, inSameDayAs: beforeReplay) ||
        Calendar.current.isDate(replay.date, inSameDayAs: afterReplay))
 assert(replay.entries.allSatisfy { $0.score.isEmpty && !$0.isWinner })
-assert(replay.rating == 0 && replay.notes.isEmpty && replay.photo == nil)
+assert(replay.rating == 0 && replay.notes.isEmpty && replay.photos.isEmpty)
 let anotherReplay = original.playAgainDraft()
 assert(Set([original.id, replay.id, anotherReplay.id]).count == 3)
 let allReplayEntries = original.entries + replay.entries + anotherReplay.entries

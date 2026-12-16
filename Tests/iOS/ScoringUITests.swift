@@ -7,90 +7,35 @@ final class ScoringUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testNewSessionDefaultsToSingleScore() throws {
-        let me = Player(name: "Me", isMe: true)
-        let guest = Player(name: "Calla Moss")
-        let history = GameSession(game: "Synthetic valley game", date: Date(timeIntervalSince1970: 1_700_000_000),
-                                  entries: [Entry(playerID: me.id), Entry(playerID: guest.id)])
-        let seed = try JSONEncoder().encode(JournalData(players: [me, guest], sessions: [history]))
-        let app = launch(seed: String(decoding: seed, as: UTF8.self), contacts: #"["Callum Alder"]"#)
+    func testNewSessionDefaultsToSingleScore() {
+        let app = launch()
+        defer { app.terminate() }
+
         let log = app.buttons["Log game"]
         XCTAssertTrue(log.waitForExistence(timeout: 15))
         log.tap()
-        enter("Synthetic trail game\n", into: app.textFields["Game name"], in: app)
-        enter("18\n", into: app.textFields["Score for Me"], in: app)
-
-        let search = app.textFields["player-search"]
-        let keyboard = app.keyboards.firstMatch
-        enter("  cAl  ", into: search, in: app)
-        let journalMatch = app.buttons["Add Calla Moss"]
-        let contactMatch = app.buttons["Add Callum Alder"]
-        XCTAssertTrue(journalMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        XCTAssertTrue(contactMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        XCTAssertEqual(journalMatch.value as? String, "Played before")
-        XCTAssertEqual(contactMatch.value as? String, "Contacts")
-        attachEditor("GH85-Player-Search-Matches", in: app)
-        contactMatch.tap()
-        let contactScore = app.textFields["Score for Callum Alder"]
-        assertBlank(contactScore)
-        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
-        assertBlank(search)
-
-        enter("callum", into: search, in: app)
-        let inGame = app.buttons["Callum Alder"]
-        XCTAssertTrue(inGame.waitForExistence(timeout: 5))
-        XCTAssertEqual(inGame.value as? String, "In this game")
-        XCTAssertFalse(inGame.isEnabled)
-        XCTAssertEqual(app.buttons.matching(identifier: "Callum Alder").count, 1)
-        app.buttons["Clear player search"].tap()
-        XCTAssertTrue(keyboard.exists)
-        assertBlank(search)
-        XCTAssertTrue(journalMatch.exists)
-        search.typeText("\n")
-        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
-        XCTAssertFalse(journalMatch.exists)
-
-        enter("moss", into: search, in: app)
-        XCTAssertTrue(journalMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        journalMatch.tap()
-        assertBlank(app.textFields["Score for Calla Moss"])
-        tap(app.buttons["Save session"], in: app)
-
-        // Reopen the same synthetic journal with Contacts unavailable.
-        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_CONTACTS")
-        reopen(app)
-        openSession("Synthetic trail game", in: app)
-        XCTAssertTrue(app.staticTexts["18"].exists)
-        XCTAssertTrue(app.staticTexts["Callum Alder"].exists)
-        XCTAssertTrue(app.staticTexts["Calla Moss"].exists)
-        let persistedScore = app.textFields["Score for Me"]
-        openEditor(in: app)
-        XCTAssertTrue(persistedScore.waitForExistence(timeout: 12))
-        XCTAssertEqual(persistedScore.value as? String, "18")
-        assertBlank(contactScore)
-
-        selectScoreFormat("Score breakdown", in: app)
-        enter("  Vesper Ix  ", into: search, in: app)
-        let create = app.buttons["Create Vesper Ix"]
-        XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        attachEditor("GH85-Player-Search-Create", in: app)
-        create.tap()
-        XCTAssertTrue(app.buttons["Remove Vesper Ix"].exists)
-        tap(app.buttons["Save session"], in: app)
-        XCTAssertTrue(app.staticTexts["Vesper Ix"].exists)
+        XCTAssertTrue(app.navigationBars["Log a game"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Single score"].isSelected)
+        let breakdown = app.buttons["Score breakdown"]
+        XCTAssertTrue(breakdown.exists)
+        XCTAssertFalse(breakdown.isSelected)
+        assertBlank(app.textFields["Score for Me"])
+        XCTAssertFalse(app.buttons["Add score categories"].exists)
     }
 
     func testEditingAndReopeningScoringFormats() throws {
         let nora = Player(name: "Nora Flint", isMe: true)
         let ellis = Player(name: "Ellis Reed")
         let juno = Player(name: "Juno Vale")
-        let penalties = ScoreCategory(name: "Penalties")
-        // Keep the inactive breakdown from a previous edit. Only Base is new.
-        let session = GameSession(game: "Synthetic scoring game", entries: [
-            Entry(playerID: nora.id, score: "17", isWinner: true, subtotals: [penalties.id: "-4"]),
-            Entry(playerID: ellis.id, score: "7", subtotals: [penalties.id: "37"]),
-            Entry(playerID: juno.id)
-        ], scoreCategories: [penalties])
+        let session = GameSession(
+            game: "Synthetic scoring game",
+            date: Date(timeIntervalSince1970: 1_700_000_000),
+            entries: [
+                Entry(playerID: nora.id, score: "17", isWinner: true),
+                Entry(playerID: ellis.id, score: "7"),
+                Entry(playerID: juno.id)
+            ]
+        )
         let seed = try JSONEncoder().encode(JournalData(players: [nora, ellis, juno], sessions: [session]))
         let app = launch(seed: String(decoding: seed, as: UTF8.self))
         defer { app.terminate() }
@@ -102,19 +47,42 @@ final class ScoringUITests: XCTestCase {
         let singleScore = app.textFields["Score for Nora Flint"]
         XCTAssertEqual(singleScore.value as? String, "17")
         selectScoreFormat("Score breakdown", in: app)
-        let categories = openCategories(in: app)
-        enter(" Base ", into: app.textFields["New category name"], in: app)
-        tap(app.buttons["Add"].firstMatch, in: app)
-        categories.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["Add score categories"].exists)
+        XCTAssertFalse(app.buttons["Nora Flint"].exists, "There is no disclosure without categories")
+        addCategory(in: app)
 
         let base = app.textFields["Base subtotal for Nora Flint"]
         assertBlank(base)
-        enter("36\n", into: base, in: app)
+        // One bad field checks both UI routes to the error. The model suite covers
+        // parsing, ordering, clearing and changing formats with inactive scores.
+        enter("-\n", into: base, in: app)
+        let error = app.staticTexts["Enter a whole number."]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["Nora Flint"].value as? String, "Expanded, total No score")
+        tap(app.buttons["Juno Vale"], in: app)
+        XCTAssertFalse(base.exists)
+        assertBlank(app.textFields["Base subtotal for Juno Vale"])
+        selectScoreFormat("Single score", in: app, expectSelection: false)
+        XCTAssertFalse(singleScore.exists)
+        XCTAssertTrue(app.buttons["Score breakdown"].isSelected)
+        XCTAssertTrue(base.wait(for: \.isHittable, toEqual: true, timeout: 5), "Switching opens the card with the error")
+        app.tapSaveSession()
+        XCTAssertTrue(app.navigationBars["Edit session"].exists)
+        XCTAssertTrue(base.wait(for: \.isHittable, toEqual: true, timeout: 5), "Save reveals the invalid field")
+        enter("32\n", into: base, in: app, replacing: "-")
+        XCTAssertTrue(error.waitForNonExistence(timeout: 5))
         XCTAssertEqual(app.buttons["Nora Flint"].value as? String, "Expanded, total 32")
-        XCTAssertEqual(app.buttons["Ellis Reed"].value as? String, "Collapsed, total 37")
+        XCTAssertEqual(app.buttons["Ellis Reed"].value as? String, "Collapsed, total No score")
         XCTAssertEqual(app.buttons["Winner for Nora Flint"].value as? String, "Selected")
         XCTAssertEqual(app.buttons["Winner for Ellis Reed"].value as? String, "Unselected")
-        verifyInvalidSubtotal(in: app, otherField: base)
+        tap(app.buttons["Winner for Ellis Reed"], in: app)
+        tap(app.buttons["Remove Ellis Reed"], in: app)
+        let alert = app.alerts["Remove player?"]
+        XCTAssertTrue(alert.buttons["Remove player"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Ellis Reed")).firstMatch.exists)
+        alert.buttons["Cancel"].tap()
+        XCTAssertEqual(app.buttons["Winner for Ellis Reed"].value as? String, "Selected")
+        addPlayerWithoutContacts(in: app)
 
         app.tapSaveSession()
         assertBreakdownSummary(in: app)
@@ -123,143 +91,65 @@ final class ScoringUITests: XCTestCase {
         assertBreakdownSummary(in: app)
         openEditor(in: app)
         XCTAssertTrue(app.buttons["Score breakdown"].isSelected)
+        XCTAssertTrue(app.buttons["Manage categories"].exists)
         XCTAssertEqual(app.buttons["Nora Flint"].value as? String, "Expanded, total 32")
-        XCTAssertEqual(base.value as? String, "36")
+        XCTAssertEqual(base.value as? String, "32")
 
-        selectScoreFormat("Single score", in: app)
-        XCTAssertEqual(singleScore.value as? String, "17")
-        XCTAssertEqual(app.textFields["Score for Ellis Reed"].value as? String, "7")
-        enter("71\n", into: singleScore, in: app, replacing: "17")
-        tap(app.buttons["Winner for Ellis Reed"], in: app)
-        app.tapSaveSession()
-        XCTAssertTrue(app.staticTexts["71"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["7"].exists)
-        XCTAssertFalse(app.staticTexts["32"].exists)
-        XCTAssertEqual(app.staticTexts.matching(identifier: "Winner").count, 2)
-
-        openEditor(in: app)
-        XCTAssertEqual(singleScore.value as? String, "71")
-        selectScoreFormat("Score breakdown", in: app)
-        XCTAssertEqual(base.value as? String, "36")
-        verifyCategoryAndPlayerRemoval(in: app)
+        // Only the UI can verify that confirming removal dismisses the expanded card.
+        tap(app.buttons["Remove Nora Flint"], in: app)
+        let confirm = alert.buttons["Remove player"]
+        XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.buttons["Nora Flint"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(base.exists)
+        XCTAssertEqual(app.buttons["Ellis Reed"].value as? String, "Collapsed, total No score")
     }
 
-    private func verifyInvalidSubtotal(in app: XCUIApplication, otherField: XCUIElement) {
-        let juno = app.buttons["Juno Vale"]
-        let junoPenalties = app.textFields["Penalties subtotal for Juno Vale"]
-        tap(juno, in: app)
-        XCTAssertFalse(otherField.exists)
-        assertBlank(junoPenalties)
-        enter("-\n", into: junoPenalties, in: app)
-        XCTAssertEqual(juno.value as? String, "Expanded, total No score")
-        XCTAssertTrue(app.staticTexts["Enter a whole number."].exists)
-
-        tap(app.buttons["Nora Flint"], in: app)
-        selectScoreFormat("Single score", in: app, expectSelection: false)
-        XCTAssertFalse(app.textFields["Score for Nora Flint"].exists)
-        XCTAssertTrue(app.buttons["Score breakdown"].isSelected)
-        XCTAssertTrue(junoPenalties.wait(for: \.isHittable, toEqual: true, timeout: 5),
-                      "Switching opens the card containing the error")
-        app.tapSaveSession()
-        XCTAssertTrue(app.navigationBars["Edit session"].exists)
-        XCTAssertTrue(junoPenalties.wait(for: \.isHittable, toEqual: true, timeout: 5),
-                      "Saving brings the field back into view")
-        enter("\n", into: junoPenalties, in: app, replacing: "-")
-        assertBlank(junoPenalties)
-        XCTAssertFalse(app.staticTexts["Enter a whole number."].exists)
+    private func addPlayerWithoutContacts(in app: XCUIApplication) {
+        enter("  Vesper Ix  ", into: app.textFields["player-search"], in: app)
+        let create = app.buttons["Create Vesper Ix"]
+        XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        attachEditor("GH85-Player-Search-Create", in: app)
+        create.tap()
+        XCTAssertTrue(app.buttons["Remove Vesper Ix"].exists)
     }
 
-    private func verifyCategoryAndPlayerRemoval(in app: XCUIApplication) {
-        let nora = app.buttons["Nora Flint"]
-        let ellis = app.buttons["Ellis Reed"]
-        let penalties = app.textFields["Penalties subtotal for Nora Flint"]
+    private func addCategory(in app: XCUIApplication) {
         let categories = openCategories(in: app)
+        enter(" Base ", into: app.textFields["New category name"], in: app)
+        tap(app.buttons["Add"].firstMatch, in: app)
+
         let done = categories.buttons["Done"]
-        let rename = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Category name")).element(boundBy: 1)
-        XCTAssertEqual(rename.value as? String, "Base")
-        enter("", into: rename, in: app, replacing: "Base")
+        let name = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Category name")).firstMatch
+        XCTAssertEqual(name.value as? String, "Base")
+        enter("", into: name, in: app, replacing: "Base")
         XCTAssertTrue(done.wait(for: \.isEnabled, toEqual: false, timeout: 5))
-        rename.typeText("Sites")
-        XCTAssertTrue(done.isEnabled)
+        name.typeText("Base")
+        XCTAssertTrue(done.wait(for: \.isEnabled, toEqual: true, timeout: 5))
 
-        tap(app.buttons["Remove Penalties"], in: app)
-        let removeCategory = app.alerts["Remove category?"]
-        XCTAssertTrue(removeCategory.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Penalties")).firstMatch.exists)
-        removeCategory.buttons["Cancel"].tap()
+        tap(app.buttons["Remove Base"], in: app)
+        let alert = app.alerts["Remove category?"]
+        XCTAssertTrue(alert.buttons["Remove category"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Base")).firstMatch.exists)
+        alert.buttons["Cancel"].tap()
         done.tap()
-        XCTAssertEqual(app.textFields["Sites subtotal for Nora Flint"].value as? String, "36")
-        XCTAssertEqual(penalties.value as? String, "-4")
-        XCTAssertEqual(nora.value as? String, "Expanded, total 32")
-
-        tap(app.buttons["Remove Ellis Reed"], in: app)
-        let removePlayer = app.alerts["Remove player?"]
-        XCTAssertTrue(removePlayer.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Ellis Reed")).firstMatch.exists)
-        removePlayer.buttons["Cancel"].tap()
-        XCTAssertEqual(ellis.value as? String, "Collapsed, total 37")
-        XCTAssertEqual(nora.value as? String, "Expanded, total 32")
-        app.buttons["Remove Ellis Reed"].tap()
-        removePlayer.buttons["Remove player"].tap()
-        XCTAssertFalse(ellis.exists)
-
-        let search = app.textFields["player-search"]
-        enter(" lLi ", into: search, in: app)
-        let ellisMatch = app.buttons["Add Ellis Reed"]
-        XCTAssertTrue(ellisMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        ellisMatch.tap()
-        tap(ellis, in: app)
-        assertBlank(app.textFields["Penalties subtotal for Ellis Reed"])
-        assertBlank(app.textFields["Sites subtotal for Ellis Reed"])
-        tap(nora, in: app)
-
-        openCategories(in: app)
-        tap(app.buttons["Remove Penalties"], in: app)
-        removeCategory.buttons["Remove category"].tap()
-        done.tap()
-        XCTAssertFalse(penalties.exists)
-        XCTAssertEqual(nora.value as? String, "Expanded, total 36")
-
-        openCategories(in: app)
-        tap(app.buttons["Remove Sites"], in: app)
-        removeCategory.buttons["Remove category"].tap()
-        done.tap()
-        XCTAssertTrue(app.buttons["Add score categories"].exists)
-        XCTAssertFalse(nora.exists, "There is no disclosure without categories")
-        selectScoreFormat("Single score", in: app)
-        assertBlank(app.textFields["Score for Ellis Reed"])
+        XCTAssertTrue(app.buttons["Manage categories"].waitForExistence(timeout: 5))
     }
 
-    private func launch(seed: String, contacts: String? = nil) -> XCUIApplication {
+    private func launch(seed: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"] = seed
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_CONTACTS"] = contacts
         app.launch()
         return app
-    }
-
-    private func attachEditor(_ name: String, in app: XCUIApplication) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     private func reopen(_ app: XCUIApplication) {
         app.terminate()
         app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_JOURNAL_JSON")
         app.launch()
-    }
-
-    private func openSession(_ name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let session = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
-                                  "history-session-", "\(name),"))
-            .firstMatch
-        XCTAssertTrue(session.waitForExistence(timeout: 15), file: file, line: line)
-        tap(session, in: app, file: file, line: line)
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), file: file, line: line)
     }
 
     private func openSession(_ session: GameSession, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
@@ -277,10 +167,9 @@ final class ScoringUITests: XCTestCase {
         XCTAssertTrue(app.scrollViews["session-editor-scroll"].waitForExistence(timeout: 8), file: file, line: line)
     }
 
-    @discardableResult
     private func openCategories(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let editor = app.scrollViews["session-editor-scroll"]
-        let manage = editor.buttons["Manage categories"]
+        let manage = editor.buttons["Add score categories"]
         let bar = editorNavigationBar(in: app)
         XCTAssertTrue(manage.waitForExistence(timeout: 8), file: file, line: line)
         // XCTest can mark the edge of a row hittable even when its center is
@@ -297,7 +186,7 @@ final class ScoringUITests: XCTestCase {
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
         }
         XCTAssertTrue(manage.isHittable && manage.frame.minY >= safeTop && manage.frame.maxY <= safeBottom,
-                      "Manage categories must be completely visible in the editor", file: file, line: line)
+                      "Add score categories must be completely visible in the editor", file: file, line: line)
         manage.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let categories = app.navigationBars["Score categories"]
         XCTAssertTrue(categories.waitForExistence(timeout: 5), file: file, line: line)
@@ -335,20 +224,23 @@ final class ScoringUITests: XCTestCase {
 
     private func assertBreakdownSummary(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(app.staticTexts["32"].waitForExistence(timeout: 8), file: file, line: line)
-        XCTAssertTrue(app.staticTexts["37"].exists, file: file, line: line)
-        XCTAssertTrue(app.staticTexts["No score"].exists, file: file, line: line)
+        XCTAssertFalse(app.staticTexts["7"].exists, file: file, line: line)
+        XCTAssertTrue(app.staticTexts["Vesper Ix"].exists, file: file, line: line)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "No score").count, 3, file: file, line: line)
         XCTAssertFalse(app.staticTexts["17"].exists, file: file, line: line)
-        XCTAssertEqual(app.staticTexts.matching(identifier: "Winner").count, 1, file: file, line: line)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Winner").count, 2, file: file, line: line)
     }
 
-    private func assertBlank(_ field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(field.exists, field.debugDescription, file: file, line: line)
-        let value = field.value as? String ?? ""
-        XCTAssertTrue(value.isEmpty || value == field.placeholderValue, "Expected a blank \(field.label), found \(value)", file: file, line: line)
+    private func tap(_ control: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        reveal(control, in: app, file: file, line: line)
+        control.tap()
     }
+}
 
-    private func enter(_ text: String, into field: XCUIElement, in app: XCUIApplication, replacing previous: String = "",
-                       file: StaticString = #filePath, line: UInt = #line) {
+@MainActor
+extension XCTestCase {
+    func enter(_ text: String, into field: XCUIElement, in app: XCUIApplication, replacing previous: String = "",
+               file: StaticString = #filePath, line: UInt = #line) {
         reveal(field, in: app, file: file, line: line)
         if previous.isEmpty {
             field.tap()
@@ -359,12 +251,7 @@ final class ScoringUITests: XCTestCase {
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + text)
     }
 
-    private func tap(_ control: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        reveal(control, in: app, file: file, line: line)
-        control.tap()
-    }
-
-    private func reveal(_ control: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    func reveal(_ control: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(control.exists, control.debugDescription, file: file, line: line)
         guard !control.isHittable else { return }
         let scroll = app.scrollViews.firstMatch
@@ -376,5 +263,18 @@ final class ScoringUITests: XCTestCase {
             start.press(forDuration: 0.05, thenDragTo: end)
         }
         XCTAssertTrue(control.isHittable, control.debugDescription, file: file, line: line)
+    }
+
+    func attachEditor(_ name: String, in app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func assertBlank(_ field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(field.exists, field.debugDescription, file: file, line: line)
+        let value = field.value as? String ?? ""
+        XCTAssertTrue(value.isEmpty || value == field.placeholderValue, "Expected a blank \(field.label), found \(value)", file: file, line: line)
     }
 }

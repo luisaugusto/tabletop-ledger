@@ -5,6 +5,21 @@ on:
     - cron: '23 17 * * *'
   workflow_dispatch:
   workflow_call:
+    # The caller must name each secret. The upload job's protected environment
+    # supplies the production values and takes precedence over caller values.
+    secrets:
+      ASC_KEY_ID:
+        required: true
+      ASC_ISSUER_ID:
+        required: true
+      ASC_PRIVATE_KEY:
+        required: true
+      APPLE_DISTRIBUTION_P12_BASE64:
+        required: true
+      APPLE_DISTRIBUTION_P12_PASSWORD:
+        required: true
+      APPLE_PROVISIONING_PROFILE_BASE64:
+        required: true
     inputs:
       release_candidate:
         description: Prepare the Pacific week's App Store release candidate
@@ -26,7 +41,7 @@ jobs:
   upload:
     name: Prepare production app delivery
     if: >-
-      github.repository == 'luisaugusto/tabletop-ledger' && github.ref == 'refs/heads/main' &&
+      github.repository_id == '1457903488' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: xcode-27
     timeout-minutes: 75
@@ -57,7 +72,7 @@ jobs:
         run: python3 -B scripts/ci/testflight.py plan
       - name: Preserve build provenance before delivery
         if: steps.plan.outputs.reserve == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.plan.outputs.artifact }}
           path: ${{ runner.temp }}/testflight-intent.json
@@ -83,7 +98,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/scripts/ci/testflight-signing.sh"
       - name: Preserve the acknowledged release candidate upload
         if: inputs.release_candidate && steps.plan.outputs.upload == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.plan.outputs.receipt }}
           path: ${{ runner.temp }}/testflight-intent.json

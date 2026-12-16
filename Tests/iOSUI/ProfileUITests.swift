@@ -13,10 +13,11 @@ final class ProfileUITests: XCTestCase {
         let app = try launch(journal: populatedJournal())
         let profile = app.navigationBars[me.name]
         let profileTitle = profile.staticTexts[me.name]
-        let editName = profile.buttons["Edit name"]
+        let settings = profile.buttons["profile-settings"]
         XCTAssertTrue(profileTitle.exists)
-        XCTAssertTrue(editName.exists)
-        XCTAssertEqual(profileTitle.frame.midY, editName.frame.midY, accuracy: 4)
+        XCTAssertTrue(settings.exists)
+        XCTAssertEqual(settings.label, "Settings")
+        XCTAssertEqual(profileTitle.frame.midY, settings.frame.midY, accuracy: 4)
         XCTAssertTrue(app.staticTexts["Sessions per week"].exists)
         assertWeeklyActivity(in: app, summary: "2 sessions over 12 weeks. 2 weeks with play. 1 session this week.")
 
@@ -45,6 +46,30 @@ final class ProfileUITests: XCTestCase {
         browser.buttons.firstMatch.tap()
         XCTAssertTrue(profile.waitForExistence(timeout: 8))
         XCTAssertTrue(link.exists)
+
+        openSettings(in: app)
+        let editName = app.buttons["settings-display-name"]
+        XCTAssertTrue(editName.isHittable)
+        XCTAssertEqual(editName.value as? String, me.name)
+        editName.tap()
+        let rename = app.alerts["Your name"]
+        XCTAssertTrue(rename.waitForExistence(timeout: 5))
+        let name = rename.textFields["Name"]
+        XCTAssertEqual(name.value as? String, me.name)
+        // The alert focuses its text field. Tapping it again can open the edit menu over Save.
+        let newName = "Robin Reed"
+        let draft = "  \(newName)  "
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: me.name.count) + draft)
+        let draftEntered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", draft), object: name)
+        wait(for: [draftEntered], timeout: 5)
+
+        let save = rename.buttons["Save"]
+        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        save.tap()
+        XCTAssertTrue(rename.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(editName.value as? String, newName)
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars[newName].waitForExistence(timeout: 8))
     }
 
     func testAccessibilityTextShowsDatedWeeksAndSummary() throws {
@@ -86,7 +111,7 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No sessions yet"].exists)
     }
 
-    func testExpandedAnalyticsConsentFromHistoryAndMe() throws {
+    func testExpandedAnalyticsConsentFromHistoryAndSettings() throws {
         let app = try makeApp(journal: JournalData(players: [me]))
         app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "consent"
         app.launchEnvironment["TABLETOP_LEDGER_TEST_LEGACY_OPT_IN"] = "1"
@@ -99,13 +124,18 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Diagnostics"].exists)
         XCTAssertTrue(app.buttons["Log game"].isHittable)
         let share = app.buttons["Share analytics"]
+        let decline = app.buttons["Not now"]
         reveal(share, in: app)
         XCTAssertGreaterThanOrEqual(share.frame.height, 44)
+        XCTAssertTrue(decline.isHittable)
+        XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
         share.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 8))
 
         openMe(in: app)
         let toggle = app.switches["share-usage-analytics"]
+        XCTAssertFalse(toggle.exists)
+        openSettings(in: app)
         reveal(toggle, in: app)
         XCTAssertEqual(toggle.label, "Share usage analytics")
         XCTAssertEqual(toggle.value as? String, "1")
@@ -114,13 +144,7 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["App usage"].exists)
         XCTAssertTrue(app.staticTexts["Diagnostics"].exists)
 
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 10))
-        XCTAssertFalse(close.exists)
-        openMe(in: app)
-        reveal(toggle, in: app)
-        XCTAssertEqual(toggle.value as? String, "0")
+        // A fresh consent store and sender are exercised in StoreTests.testAnalyticsConsent.
         toggleAnalytics(toggle)
         XCTAssertEqual(toggle.value as? String, "1")
     }
@@ -146,11 +170,8 @@ final class ProfileUITests: XCTestCase {
             }
             XCTAssertTrue(close.waitForNonExistence(timeout: 8))
 
-            app.terminate()
-            app.launch()
-            XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 10))
-            XCTAssertFalse(close.exists)
             openMe(in: app)
+            openSettings(in: app)
             let toggle = app.switches["share-usage-analytics"]
             reveal(toggle, in: app)
             XCTAssertEqual(toggle.value as? String, "0")
@@ -200,6 +221,13 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(tab.wait(for: \.isHittable, toEqual: true, timeout: 10))
         tab.tap()
         XCTAssertTrue(app.navigationBars[me.name].waitForExistence(timeout: 8))
+    }
+
+    private func openSettings(in app: XCUIApplication) {
+        let gear = app.navigationBars[me.name].buttons["profile-settings"]
+        XCTAssertTrue(gear.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        gear.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
     }
 
     private func toggleAnalytics(_ toggle: XCUIElement) {

@@ -13,9 +13,27 @@ struct SessionShareDraft {
         let version: JournalVersion?
         let date: Date
 
+        // Older stamps omitted this field. A nil value within the map is a
+        // participating player with no version yet (such as the default Me).
+        let playerVersions: [String: JournalVersion?]?
+
+        func canReplace(_ previous: Source) -> Bool {
+            if let prior = previous.version {
+                guard let version, version >= prior else { return false }
+            }
+            guard let previousPlayers = previous.playerVersions else { return true }
+            guard let playerVersions else { return false }
+            // An edit may remove players, but must not roll back a retained name.
+            for (key, prior) in previousPlayers {
+                guard let prior, let current = playerVersions[key] else { continue }
+                guard let current, current >= prior else { return false }
+            }
+            return true
+        }
+
         func isNewer(than previous: Source) -> Bool {
-            guard let version else { return false }
-            return previous.version.map { $0 < version } ?? true
+            let changed = version != previous.version || playerVersions != previous.playerVersions
+            return changed && canReplace(previous)
         }
     }
 
@@ -25,7 +43,14 @@ struct SessionShareDraft {
 
     @MainActor init(session: GameSession, journal: JournalStore, keepingDay: Date? = nil) {
         sessionID = session.id
-        source = Source(version: journal.version(for: .session(session.id)), date: session.date)
+        let profileID = journal.me.id
+        var playerVersions: [String: JournalVersion?] = [:]
+        for entry in session.entries {
+            let key: JournalRecordKey = entry.playerID == profileID ? .profile : .player(entry.playerID)
+            playerVersions.updateValue(journal.version(for: key), forKey: key.name)
+        }
+        source = Source(version: journal.version(for: .session(session.id)), date: session.date,
+                        playerVersions: playerVersions)
         recap = SharedSessionRecap(session: session, playerName: journal.name, keepingDay: keepingDay)
     }
 }
@@ -89,7 +114,7 @@ struct SessionShareDraft {
         let existingSource = try await recordIfPresent(sourceID, in: database)
         if let existingRoot { try validateOwner(of: existingRoot, account: account) }
         if let existingSource { try validateOwner(of: existingSource, account: account) }
-        if let existingSource, try source(from: existingSource).isNewer(than: draft.source) {
+        if let existingSource, try !draft.source.canReplace(source(from: existingSource)) {
             throw JournalCloudError.conflict
         }
 

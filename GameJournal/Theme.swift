@@ -92,11 +92,21 @@ struct Stars: View {
 }
 struct PhotoTile: View {
     var data: Data?
+    var maximumDimension = 400
+
     var body: some View {
         ZStack {
             Theme.sage
-            if let data, let image = UIImage(data: data) { Image(uiImage: image).resizable().scaledToFill() }
-            else { VStack(spacing: 6) { Image(systemName: "dice.fill").font(.title); Image(systemName: "leaf").font(.caption) }.foregroundStyle(Theme.forest.opacity(0.6)) }
+            if let data, let image = PreparedSessionPhoto.thumbnail(data, maximumDimension: maximumDimension) {
+                GeometryReader { geometry in
+                    Image(uiImage: image)
+                        .resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+            } else {
+                VStack(spacing: 6) { Image(systemName: "dice.fill").font(.title); Image(systemName: "leaf").font(.caption) }
+                    .foregroundStyle(Theme.forest.opacity(0.6))
+            }
         }.clipped().accessibilityHidden(true)
     }
 }

@@ -61,6 +61,8 @@ class ScopedSigningTests(unittest.TestCase):
             self.assertEqual(current["PROVISIONING_PROFILE_SPECIFIER"], "PROFILE")
             self.assertNotIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS", current)
             self.assertNotIn("INFOPLIST_FILE", current)
+            self.assertNotIn("LEDGER_FIREBASE_APP_DIR", current)
+            self.assertNotIn("INCLUDED_SOURCE_FILE_NAMES", current)
             self.assertEqual(current["CODE_SIGN_ENTITLEMENTS"], "Existing.entitlements")
             raise RuntimeError("fixture failure")
 
@@ -69,13 +71,25 @@ class ScopedSigningTests(unittest.TestCase):
                                         "/tmp/unused.xcarchive", "/tmp/unused-derived")
         self.assertEqual(self.path.read_bytes(), self.original)
 
-    def test_attested_preview_scopes_the_flag_and_resource_and_restores_the_project(self):
+    def preview_project(self):
         fixture = copy.deepcopy(PROJECT)
         objects = fixture["objects"]
         objects["app"].update(packageProductDependencies=["firebase"], buildPhases=["resources"])
         objects["firebase"] = {"productName": "FirebaseAppCheck"}
-        objects["resources"] = {"isa": "PBXResourcesBuildPhase", "files": ["asset"]}
+        objects["resources"] = {"isa": "PBXResourcesBuildPhase", "files": ["asset", "config"]}
+        objects["asset"] = {"fileRef": "icon"}
+        objects["icon"] = {"path": "Assets.xcassets"}
+        objects["config"] = {"fileRef": "plist"}
+        objects["plist"] = {"path": "GoogleService-Info.plist", "sourceTree": "LEDGER_FIREBASE_APP_DIR"}
+        return fixture
+
+    def test_attested_preview_scopes_the_flag_and_resource_and_restores_the_project(self):
+        fixture = self.preview_project()
+        objects = fixture["objects"]
         release = objects["app-release"]["buildSettings"]
+        release["EXCLUDED_SOURCE_FILE_NAMES"] = "$(inherited) GoogleService-Info.plist"
+        release["LEDGER_FIREBASE_APP_DIR[sdk=iphoneos*]"] = "STALE"
+        release["INCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]"] = "STALE"
         release["SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]"] = "STALE"
         release["CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]"] = "Old.entitlements"
         directory = self.root / "private"
@@ -96,10 +110,12 @@ class ScopedSigningTests(unittest.TestCase):
             self.assertEqual(settings["PROVISIONING_PROFILE_SPECIFIER"], "PROFILE")
             for name in ("app-debug", "package-release", "project-release"):
                 self.assertEqual(current[name], objects[name])
-            asset, addition = current["resources"]["files"]
-            self.assertEqual(asset, "asset")
-            reference = current[current[addition]["fileRef"]]
-            self.assertEqual(reference["path"], str(resource.resolve()))
+            self.assertEqual(current["resources"], objects["resources"])
+            self.assertNotIn("LEDGER_FIREBASE_APP_DIR[sdk=iphoneos*]", settings)
+            self.assertNotIn("INCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]", settings)
+            self.assertEqual(settings["INCLUDED_SOURCE_FILE_NAMES"], "$(inherited) GoogleService-Info.plist")
+            reference = current[current["config"]["fileRef"]]
+            self.assertEqual(Path(settings[reference["sourceTree"]]) / reference["path"], resource.resolve())
             self.assertFalse(any("LEDGER_ATTESTED_CATALOG" in arg for arg in arguments))
 
         with patch.object(app_signing.subprocess, "check_output", return_value=plistlib.dumps(fixture)), \
@@ -109,12 +125,27 @@ class ScopedSigningTests(unittest.TestCase):
             build.assert_called_once()
         self.assertEqual(self.path.read_bytes(), self.original)
 
-    def test_rejects_non_preview_bundle_or_source_without_app_check(self):
+    def test_rejects_non_preview_bundle_or_incomplete_catalog_source(self):
+        def archive(bundle):
+            app_signing.archive_preview(self.root, "TEAM", "PROFILE", "42", bundle, "unused", "unused", self.root)
+
+        fixture = self.preview_project()
+        objects = fixture["objects"]
+        objects["resources"]["files"].remove("config")
         with patch.object(app_signing.subprocess, "run") as build:
-            for bundle in ("app.luis.GameJournal", "app.luis.GameJournal.preview"):
-                with self.subTest(bundle=bundle), self.assertRaises(ValueError):
-                    app_signing.archive_preview(self.root, "TEAM", "PROFILE", "42", bundle,
-                                                "unused", "unused", self.root)
+            with self.assertRaisesRegex(ValueError, "dedicated Preview bundle"):
+                archive("app.luis.GameJournal")
+            with self.assertRaisesRegex(ValueError, "Missing protected"):
+                archive(app_signing.PREVIEW_BUNDLE)
+            (self.root / "GoogleService-Info.plist").write_bytes(plistlib.dumps({}))
+            with patch.object(app_signing.subprocess, "check_output", return_value=plistlib.dumps(fixture)):
+                with self.assertRaisesRegex(ValueError, "Firebase resource"):
+                    archive(app_signing.PREVIEW_BUNDLE)
+            objects["app"]["packageProductDependencies"] = []
+            objects["resources"]["files"].append("config")
+            with patch.object(app_signing.subprocess, "check_output", return_value=plistlib.dumps(fixture)):
+                with self.assertRaisesRegex(ValueError, "App Check"):
+                    archive(app_signing.PREVIEW_BUNDLE)
             build.assert_not_called()
         self.assertEqual(self.path.read_bytes(), self.original)
 

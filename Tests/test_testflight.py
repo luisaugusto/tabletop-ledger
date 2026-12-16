@@ -62,11 +62,23 @@ class TestFlightWorkflowTests(unittest.TestCase):
         archive = next(step for step in steps if "iphone-preview-sign.sh archive" in step.get("run", ""))
         self.assertLess(steps.index(prepare), steps.index(archive))
         self.assertEqual(prepare["if"], "inputs.attested_catalog")
+        for name in ("LEDGER_FIREBASE_PROJECT_ID", "LEDGER_FIREBASE_PROJECT_NUMBER",
+                     "LEDGER_FIREBASE_PREVIEW_APP_ID", "LEDGER_FIREBASE_PRODUCTION_APP_ID"):
+            binding = "${{ vars." + name + " }}"
+            self.assertEqual(prepare["env"][name], binding)
+            self.assertEqual(json.dumps(workflow).count(binding), 1)
+        self.assertNotIn("LEDGER_LOCAL_CATALOG_DEBUG", json.dumps(workflow))
+        self.assertNotIn("LEDGER_PRODUCTION_FIREBASE_PLIST_BASE64", json.dumps(workflow))
         secret = "${{ secrets.PREVIEW_GOOGLE_SERVICE_INFO_BASE64 }}"
         self.assertEqual(prepare["env"]["PREVIEW_GOOGLE_SERVICE_INFO_BASE64"], secret)
         self.assertEqual(json.dumps(workflow).count(secret), 1)
         self.assertEqual(archive["env"]["PREVIEW_CATALOG_SHA256"], "${{ steps.catalog.outputs.sha256 }}")
         self.assertEqual(upload["outputs"]["catalog_sha256"], "${{ steps.catalog.outputs.sha256 }}")
+        publish = next(step for step in steps if step.get("id") == "publish")
+        self.assertLess(steps.index(archive), steps.index(publish))
+        script = (REPO / "scripts/ci/iphone-preview-sign.sh").read_text()
+        self.assertLess(script.index("codesign --verify --strict"), script.index('preview_catalog.py" verify'))
+        self.assertIn('preview_catalog.py" verify "$app_path"', script)
         for filename in ("testflight.yml", "monday-release.yml", "pr-tests.yml"):
             self.assertNotIn("PREVIEW_GOOGLE_SERVICE_INFO_BASE64", json.dumps(load_workflow(filename)))
 
@@ -125,6 +137,32 @@ class TestFlightWorkflowTests(unittest.TestCase):
         for upload in (reservation, receipt):
             self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/testflight-intent.json")
             self.assertEqual(upload["with"]["if-no-files-found"], "error")
+
+    def test_only_daily_dispatch_can_request_the_internal_catalog_smoke_build(self):
+        daily = load_workflow("testflight.yml")
+        monday = load_workflow("monday-release.yml")
+        name = "attested_catalog_internal_only"
+        opt_in = daily["on"]["workflow_dispatch"]["inputs"][name]
+        self.assertEqual(opt_in["type"], "boolean")
+        self.assertIs(opt_in["default"], False)
+        self.assertNotIn(name, daily["on"]["workflow_call"]["inputs"])
+        self.assertNotIn(name, json.dumps(monday))
+        self.assertIn(f"inputs.{name}", daily["jobs"]["upload"]["env"]["LEDGER_CATALOG_INTERNAL_ONLY"])
+        for job in (daily["jobs"]["upload"], monday["jobs"]["candidate"], monday["jobs"]["confirm"]):
+            approval = "LEDGER_CATALOG_APPROVED_SHA256"
+            self.assertEqual(job.get("env", {}).get(approval) or job["steps"][-1]["env"][approval],
+                             "${{ vars.LEDGER_CATALOG_APPROVED_SHA256 }}")
+            secret = "LEDGER_PRODUCTION_FIREBASE_PLIST_BASE64"
+            self.assertNotIn(secret, job.get("env", {}))
+            for step in job["steps"]:
+                if step.get("id") == "plan":
+                    self.assertIn("vars." + approval, step["env"][secret])
+                    self.assertIn("secrets." + secret, step["env"][secret])
+                    for variable in ("LEDGER_FIREBASE_PROJECT_ID", "LEDGER_FIREBASE_PROJECT_NUMBER",
+                                     "LEDGER_FIREBASE_PRODUCTION_APP_ID", "LEDGER_FIREBASE_PREVIEW_APP_ID"):
+                        self.assertEqual(step["env"][variable], "${{ vars." + variable + " }}")
+                else:
+                    self.assertNotIn(secret, json.dumps(step))
 
     def test_production_secrets_stay_scoped_to_their_consumers(self):
         delivery = load_workflow("testflight.yml")
@@ -199,6 +237,15 @@ class FingerprintTests(unittest.TestCase):
         value, configuration = fingerprint(self.root, sorted(self.tracked), [toolchain], "TEAM")
         self.assertEqual(configuration, "Release")
         return value
+
+    def test_catalog_config_and_internal_only_export_each_change_the_fingerprint(self):
+        def digest(selection):
+            return fingerprint(self.root, sorted(self.tracked), ["Xcode fixture"], "TEAM", selection)[0]
+
+        production = {"firebase_sha256": "a" * 64, "internal_only": False}
+        self.assertEqual(self.digest(), digest(None))
+        self.assertEqual(len({self.digest(), digest(production), digest(dict(production, internal_only=True)),
+                              digest(dict(production, firebase_sha256="b" * 64))}), 4)
 
     def test_excludes_documentation_non_app_sources_ci_and_test_edits(self):
         before = self.digest()
@@ -360,6 +407,30 @@ class UploadPlanTests(unittest.TestCase):
             self.assertEqual(self.plan("b"), ("unchanged", None, processed))
         self.store.distribute.assert_called_once_with(processed, intent, "internal")
 
+    def test_internal_only_requires_apple_confirmation_even_on_reuse(self):
+        intent = dict(current("a"), build="4", catalog={"firebase_sha256": "d" * 64, "internal_only": True})
+        for audience in (None, "APP_STORE_ELIGIBLE"):
+            with self.subTest(audience=audience), patch.dict(self.last["attributes"], buildAudienceType=audience):
+                with self.assertRaisesRegex(ValueError, "Internal Only"):
+                    testflight.choose_upload(self.store, {}, intent, "internal", False, TODAY)
+                with self.assertRaisesRegex(ValueError, "Internal Only"):
+                    testflight.publish(self.store, intent, "internal", timeout=0)
+        self.store.assign_internal_group.assert_not_called()
+        self.store.distribute.assert_not_called()
+        self.last["attributes"]["buildAudienceType"] = "INTERNAL_ONLY"
+        self.assertEqual(testflight.choose_upload(self.store, {}, intent, "internal", False, TODAY)[0], "unchanged")
+        with self.assertRaisesRegex(ValueError, "Internal Only"):
+            self.plan("a")
+
+    def test_keyless_run_does_not_distribute_or_retry_incomplete_internal_upload(self):
+        selection = {"firebase_sha256": "a" * 64, "internal_only": True}
+        self.intents["4"] = dict(current("b"), catalog=selection, build="4", reserved=YESTERDAY)
+        self.intents["5"] = dict(self.intents["4"], build="5")
+        self.store.notes.return_value = None
+        decision, intent, _ = self.plan("b")
+        self.assertEqual((decision, intent["build"]), ("new", "6"))
+        self.store.distribute.assert_not_called()
+
     def test_unmanaged_build_has_no_fingerprint_and_bootstraps(self):
         self.store.notes.return_value = None
         self.assertEqual(self.plan("a")[0], "new")
@@ -399,7 +470,7 @@ class ReleaseCandidateTests(unittest.TestCase):
              patch.object(testflight, "command", return_value=self.latest["sha"]), \
              patch.object(testflight, "archive_inputs", self.inputs), \
              patch.object(testflight.subprocess, "run", self.git), redirect_stdout(io.StringIO()):
-            testflight.plan_release(self.store, self.path, self.intents)
+            testflight.plan_release(self.store, self.path, self.intents, *testflight.catalog.plan_catalog())
         return json.loads(self.path.read_text())
 
     def confirm(self, intent=None, timeout=0):
@@ -439,6 +510,38 @@ class ReleaseCandidateTests(unittest.TestCase):
         for detail in ("0.1.0 (6)", self.latest["sha"], "https://appstoreconnect.apple.com/apps/app/distribution"):
             self.assertIn(detail, self.summary.read_text())
         self.store.write.assert_not_called()
+
+    def test_rollout_change_blocks_pinned_candidate_before_draft_receipt_or_selection(self):
+        approved = "a" * 64
+        selection = {"firebase_sha256": approved, "internal_only": False}
+        for stored, approval in ((None, approved), (selection, ""), (selection, "b" * 64),
+                                 (dict(selection, internal_only=True), approved)):
+            intent = self.saved if stored is None else dict(self.saved, catalog=stored)
+            self.intents.weekly.return_value = intent
+            self.env["LEDGER_CATALOG_APPROVED_SHA256"] = approval
+            with self.subTest(stored=stored, approval=approval), \
+                 patch.object(testflight.catalog, "plan_catalog", return_value=(selection if approval else None, None)):
+                with self.assertRaisesRegex(ValueError, "approved rollout"):
+                    self.plan()
+                with self.assertRaisesRegex(ValueError, "approved rollout"):
+                    self.confirm(intent)
+        self.store.builds.assert_not_called()
+        self.store.list.assert_not_called()
+        self.store.write.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_same_approved_catalog_resumes_the_exact_weekly_receipt(self):
+        selection = {"firebase_sha256": "c" * 64, "internal_only": False}
+        intent = dict(self.saved, catalog=selection)
+        self.intents.weekly.return_value = intent
+        self.intents.get.return_value = intent
+        self.env["LEDGER_CATALOG_APPROVED_SHA256"] = selection["firebase_sha256"]
+        with patch.object(testflight.catalog, "plan_catalog", return_value=(selection, b"unused")):
+            self.assertEqual(self.plan(), intent)
+        self.assertIn("upload=false", self.outputs.read_text())
+        self.assertIn("Authenticated catalog", self.summary.read_text())
+        self.assertFalse((self.path.parent / testflight.catalog.PREPARED).exists())
+        self.inputs.assert_not_called()
 
     def test_unaccepted_retry_keeps_the_original_commit_version_and_number(self):
         self.latest["version"] = "0.2.0"

@@ -95,8 +95,10 @@ jobs:
         if: inputs.attested_catalog
         run: python3 -B scripts/ci/preview_catalog.py prepare
         env:
-          PREVIEW_FIREBASE_PROJECT_ID: ${{ vars.PREVIEW_FIREBASE_PROJECT_ID }}
-          PREVIEW_FIREBASE_APP_ID: ${{ vars.PREVIEW_FIREBASE_APP_ID }}
+          LEDGER_FIREBASE_PROJECT_ID: ${{ vars.LEDGER_FIREBASE_PROJECT_ID }}
+          LEDGER_FIREBASE_PROJECT_NUMBER: ${{ vars.LEDGER_FIREBASE_PROJECT_NUMBER }}
+          LEDGER_FIREBASE_PREVIEW_APP_ID: ${{ vars.LEDGER_FIREBASE_PREVIEW_APP_ID }}
+          LEDGER_FIREBASE_PRODUCTION_APP_ID: ${{ vars.LEDGER_FIREBASE_PRODUCTION_APP_ID }}
           PREVIEW_GOOGLE_SERVICE_INFO_BASE64: ${{ secrets.PREVIEW_GOOGLE_SERVICE_INFO_BASE64 }}
       - name: Archive the approved commit for iPhone
         run: bash scripts/ci/iphone-preview-sign.sh archive preview-source

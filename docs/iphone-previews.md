@@ -65,11 +65,21 @@ cannot be used for this check.
    Attest** for Preview. Enable the App Attest capability for the dedicated
    Apple Preview ID, retain its own CloudKit container, and refresh its App Store
    Connect profile in `PREVIEW_PROFILE_BASE64`.
-2. Set the environment variable `PREVIEW_FIREBASE_PROJECT_ID` to the shared
-   Firebase project ID and `PREVIEW_FIREBASE_APP_ID` to the exact Preview
-   Firebase iOS app ID (`1:<project number>:ios:<identifier>`). Read these
-   independently from the registration. `PREVIEW_APP_ID` remains the numeric
-   App Store Connect ID.
+2. Set all four variables in the protected `iphone-preview` environment.
+   Use the same values as the [authenticated catalog client](authenticated-catalog.md#configure-an-isolated-build).
+   Read them independently from the approved Firebase project and registrations.
+   `PREVIEW_APP_ID` remains the numeric App Store Connect ID.
+
+   | Variable | Field in `LedgerCatalogFirebase` | Expected value |
+   | --- | --- | --- |
+   | `LEDGER_FIREBASE_PROJECT_ID` | `ProjectID` | Shared Firebase project ID (`PROJECT_ID`) |
+   | `LEDGER_FIREBASE_PROJECT_NUMBER` | `ProjectNumber` | Shared decimal project number (`GCM_SENDER_ID`) |
+   | `LEDGER_FIREBASE_PREVIEW_APP_ID` | `PreviewAppID` | Full `GOOGLE_APP_ID` for `app.luis.GameJournal.preview` |
+   | `LEDGER_FIREBASE_PRODUCTION_APP_ID` | `ProductionAppID` | Distinct `GOOGLE_APP_ID` for `app.luis.GameJournal` in that project |
+
+   Both app IDs must have the form `1:<project number>:ios:<identifier>`.
+   Replace any earlier `PREVIEW_FIREBASE_PROJECT_ID` and `PREVIEW_FIREBASE_APP_ID`
+   settings with the four variables above.
 3. Put single-line base64 of the **Preview** registration's
    `GoogleService-Info.plist` in the environment secret
    `PREVIEW_GOOGLE_SERVICE_INFO_BASE64`. Keep it out of the repository,
@@ -82,20 +92,30 @@ cannot be used for this check.
    deployment or endpoint override is needed. Keep the provider key on
    the backend.
 
-With the checkbox selected, a protected step validates the bundle, project,
-sender number, Firebase app ID and client key format. It writes only the
-required Firebase client options to a temporary plist. The app Release target
-gets the `LEDGER_ATTESTED_CATALOG` Swift condition, the plist as a resource,
-and production App Attest alongside the existing CloudKit entitlements.
-The job checks the distribution profile, signed entitlements, Preview app
-and container IDs, and bundled configuration before upload. Correct any
-mismatch in the protected environment or reviewed source and dispatch again.
+Only the opt-in preparation step receives these values and the encoded plist.
+It writes the four resolved strings to `LedgerCatalogFirebase` in a temporary
+`PreviewInfo.plist`. It checks the Preview bundle, project, sender number, app
+ID and client key format, and keeps only the required Firebase client options.
+The app Release target enables the client's existing `GoogleService-Info.plist`
+resource with `LEDGER_FIREBASE_APP_DIR` and `INCLUDED_SOURCE_FILE_NAMES`. It
+uses `LEDGER_ATTESTED_CATALOG` and production App Attest alongside the existing
+Preview CloudKit entitlements. Leave the local Simulator debug provider off.
+
+Before upload the job checks the distribution profile, signature, entitlements,
+Preview app and container IDs, and Release conditions. It reads the signed
+app's `Info.plist` and requires all four resolved values and exactly one
+matching Preview plist. A missing value, placeholder, wrong registration or
+configuration mismatch stops the run. Correct the protected inputs or reviewed
+source and dispatch again.
 
 Compare the flag and SHA-256 in the Actions summary and PR comment with the
-build under test. The digest covers the canonical bundled Firebase options,
-so plist format conversion does not change it. Each Preview attempt archives
-a new build. There is no Preview reuse key. Production TestFlight, Monday
-releases and unsigned Simulator downloads keep their existing defaults.
+build under test. The digest covers the opt-in, all four runtime fields and
+the canonical contents of the bundled Preview plist. Changing only the
+production app ID changes the digest. Converting the plist from XML to binary
+preserves it. Each Preview attempt archives a new build, so there is no
+separate reuse key. With the checkbox off, no Firebase configuration is required or bundled.
+Production TestFlight, Monday releases and unsigned Simulator downloads keep
+their existing defaults.
 
 ## Request and install a preview
 

@@ -17,6 +17,12 @@ FIREBASE = {
     "API_KEY": "AIza" + "x" * 35,
     "PLIST_VERSION": "1",
 }
+PINS = {
+    "ProjectID": PROJECT,
+    "ProjectNumber": FIREBASE["GCM_SENDER_ID"],
+    "PreviewAppID": APP_ID,
+    "ProductionAppID": "1:123456789:ios:f00d",
+}
 SIGNED = {
     "application-identifier": "TEAM." + catalog.BUNDLE,
     "com.apple.developer.team-identifier": "TEAM",
@@ -32,9 +38,18 @@ def encode(config):
     return base64.b64encode(plistlib.dumps(config)).decode()
 
 
+ENV = {
+    "PREVIEW_GOOGLE_SERVICE_INFO_BASE64": encode(FIREBASE),
+    "LEDGER_FIREBASE_PROJECT_ID": PROJECT,
+    "LEDGER_FIREBASE_PROJECT_NUMBER": PINS["ProjectNumber"],
+    "LEDGER_FIREBASE_PREVIEW_APP_ID": APP_ID,
+    "LEDGER_FIREBASE_PRODUCTION_APP_ID": PINS["ProductionAppID"],
+}
+
+
 class PreviewCatalogTests(unittest.TestCase):
     def test_exact_registration_and_client_options_only(self):
-        config = catalog.firebase_config(encode(dict(FIREBASE, unexpected="discard")), PROJECT, APP_ID)
+        config = catalog.firebase_config(dict(FIREBASE, unexpected="discard"), PINS)
         self.assertEqual(config, FIREBASE)
         for changes in (
             {"BUNDLE_ID": "app.luis.GameJournal"}, {"GCM_SENDER_ID": "123"},
@@ -42,15 +57,46 @@ class PreviewCatalogTests(unittest.TestCase):
             {"API_KEY": ""}, {"API_KEY": ["invalid"]},
         ):
             with self.subTest(fields=list(changes)), self.assertRaises(ValueError):
-                catalog.firebase_config(encode(dict(FIREBASE, **changes)), PROJECT, APP_ID)
-        for encoded, project, app in (
-            ("", PROJECT, APP_ID), ("!!", PROJECT, APP_ID),
-            (encode([]), PROJECT, APP_ID), (encode(FIREBASE), "", APP_ID),
-            (encode(FIREBASE), PROJECT, ""), (encode(FIREBASE), PROJECT, "1:123456789:web:ff"),
+                catalog.firebase_config(dict(FIREBASE, **changes), PINS)
+
+    def test_preparation_requires_all_protected_inputs_and_distinct_registrations(self):
+        root = Path(__file__).resolve().parents[1]
+        invalid = [{k: v for k, v in ENV.items() if k != missing} for missing in ENV]
+        for name, value in (
+            ("PREVIEW_GOOGLE_SERVICE_INFO_BASE64", "!!"),
+            ("PREVIEW_GOOGLE_SERVICE_INFO_BASE64", encode([])),
+            ("LEDGER_FIREBASE_PROJECT_ID", ""),
+            ("LEDGER_FIREBASE_PROJECT_NUMBER", "123"),
+            ("LEDGER_FIREBASE_PREVIEW_APP_ID", "1:123456789:web:ff"),
+            ("LEDGER_FIREBASE_PRODUCTION_APP_ID", APP_ID),
+            ("LEDGER_FIREBASE_PRODUCTION_APP_ID", "1:987654321:ios:ff"),
+            ("LEDGER_FIREBASE_PRODUCTION_APP_ID", "$(UNRESOLVED)"),
         ):
-            with self.assertRaises(ValueError) as error:
-                catalog.firebase_config(encoded, project, app)
-            self.assertNotIn(FIREBASE["API_KEY"], str(error.exception))
+            invalid.append({**ENV, name: value})
+        with TemporaryDirectory() as temp:
+            directory = Path(temp) / "private"
+            for index, env in enumerate(invalid):
+                with self.subTest(case=index), self.assertRaises(ValueError) as error:
+                    catalog.prepare(directory, root, env)
+                self.assertFalse(directory.exists())
+                self.assertNotIn(FIREBASE["API_KEY"], str(error.exception))
+
+    def test_client_bindings_resolve_and_production_id_alone_changes_fingerprint(self):
+        root = Path(__file__).resolve().parents[1]
+        source = plistlib.loads((root / "GameJournal/Info.plist").read_bytes())
+        self.assertEqual(source["LedgerCatalogFirebase"],
+                         {key: f"$({name})" for key, name in catalog.FIREBASE_SETTINGS.items()})
+        with TemporaryDirectory() as temp:
+            first, second = Path(temp) / "first", Path(temp) / "second"
+            sha = catalog.prepare(first, root, ENV)
+            info = plistlib.loads((first / "PreviewInfo.plist").read_bytes())
+            self.assertEqual(info["LedgerCatalogFirebase"], PINS)
+            self.assertIs(info["FirebaseAppCheckTokenAutoRefreshEnabled"], False)
+            self.assertIs(info["FirebaseDataCollectionDefaultEnabled"], False)
+            self.assertNotIn(FIREBASE["API_KEY"], str(info))
+            other = dict(ENV, LEDGER_FIREBASE_PRODUCTION_APP_ID="1:123456789:ios:ffff")
+            self.assertNotEqual(sha, catalog.prepare(second, root, other))
+            self.assertEqual((first / catalog.CONFIG).read_bytes(), (second / catalog.CONFIG).read_bytes())
 
     def test_distribution_profile_and_signed_app_reject_identity_or_capability_drift(self):
         catalog.verify_profile({"Entitlements": SIGNED}, "TEAM")
@@ -87,16 +133,14 @@ class PreviewCatalogTests(unittest.TestCase):
             (app / "Info.plist").write_bytes(plistlib.dumps(original))
             (app / "GameJournal.entitlements").write_bytes(plistlib.dumps(capabilities))
             directory = source / "private"
-            sha = catalog.prepare(directory, source, {
-                "PREVIEW_GOOGLE_SERVICE_INFO_BASE64": encode(FIREBASE),
-                "PREVIEW_FIREBASE_PROJECT_ID": PROJECT, "PREVIEW_FIREBASE_APP_ID": APP_ID,
-            })
+            sha = catalog.prepare(directory, source, ENV)
             self.assertEqual(plistlib.loads((app / "Info.plist").read_bytes()), original)
             self.assertEqual(plistlib.loads((app / "GameJournal.entitlements").read_bytes()), capabilities)
             self.assertEqual(plistlib.loads((directory / "Preview.entitlements").read_bytes()),
                              {**capabilities, catalog.ATTEST: "production"})
             info = plistlib.loads((directory / "PreviewInfo.plist").read_bytes())
             self.assertEqual(info["Existing"], "value")
+            self.assertEqual(info["LedgerCatalogFirebase"], PINS)
             self.assertEqual(info["LedgerPreviewCatalogSHA256"], sha)
             self.assertIs(info[catalog.FLAG], True)
 
@@ -113,6 +157,7 @@ class PreviewCatalogTests(unittest.TestCase):
                            {"JournalCloudContainer": "iCloud.app.luis.GameJournal"},
                            {"LedgerPreviewCatalogConditions": "DEBUG " + catalog.FLAG},
                            {"LedgerPreviewCatalogConditions": "UNRELATED"},
+                           {"LedgerPreviewCatalogConditions": catalog.FLAG + " LEDGER_LOCAL_CATALOG_DEBUG"},
                            {catalog.FLAG: False}, {"LedgerPreviewCatalogSHA256": "0" * 64}):
                 (product / "Info.plist").write_bytes(plistlib.dumps({**info, **change}))
                 with self.assertRaises(ValueError):
@@ -120,10 +165,42 @@ class PreviewCatalogTests(unittest.TestCase):
             (product / "Info.plist").write_bytes(plistlib.dumps(info))
             catalog.verify_archive(product, SIGNED, "TEAM", sha)
             changed = dict(FIREBASE, API_KEY="AIza" + "y" * 35)
-            self.assertNotEqual(sha, catalog.digest(changed))
+            self.assertNotEqual(sha, catalog.digest(changed, PINS))
             resource.write_bytes(plistlib.dumps(changed))
             with self.assertRaises(ValueError):
                 catalog.verify_archive(product, SIGNED, "TEAM", sha)
             resource.unlink()
             with self.assertRaises(ValueError):
                 catalog.verify_archive(product, SIGNED, "TEAM", sha)
+
+    def test_archive_requires_the_exact_resolved_client_dictionary_and_preview_resource(self):
+        root = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as temp:
+            app = Path(temp) / "GameJournal.app"
+            sha = catalog.prepare(app, root, ENV)
+            info = plistlib.loads((app / "PreviewInfo.plist").read_bytes())
+            info.update(CFBundleIdentifier=catalog.BUNDLE, JournalCloudContainer=catalog.CLOUD,
+                        CFBundleDisplayName="Ledger Preview", LedgerPreviewCatalogConditions=catalog.FLAG)
+            del info["LedgerCatalogFirebase"]
+            cases = [info, dict(info, LedgerCatalogFirebase="unresolved")]
+            for field in PINS:
+                partial = PINS.copy()
+                del partial[field]
+                cases.append(dict(info, LedgerCatalogFirebase=partial))
+                for bad in ("", "$(UNRESOLVED)", 123):
+                    cases.append(dict(info, LedgerCatalogFirebase={**PINS, field: bad}))
+            for change in ({"ProjectID": "other-project"}, {"ProjectNumber": "987654321"},
+                           {"PreviewAppID": "1:123456789:ios:ff"}, {"ProductionAppID": APP_ID},
+                           {"ProductionAppID": "1:123456789:ios:ff"}, {"extra": "unexpected"}):
+                cases.append(dict(info, LedgerCatalogFirebase={**PINS, **change}))
+            for index, invalid in enumerate(cases):
+                with self.subTest(case=index), self.assertRaises(ValueError):
+                    (app / "Info.plist").write_bytes(plistlib.dumps(invalid))
+                    catalog.verify_archive(app, SIGNED, "TEAM", sha)
+
+            (app / "Info.plist").write_bytes(plistlib.dumps(dict(info, LedgerCatalogFirebase=PINS)))
+            catalog.verify_archive(app, SIGNED, "TEAM", sha)
+            production = dict(FIREBASE, BUNDLE_ID="app.luis.GameJournal", GOOGLE_APP_ID=PINS["ProductionAppID"])
+            (app / catalog.CONFIG).write_bytes(plistlib.dumps(production))
+            with self.assertRaises(ValueError):
+                catalog.verify_archive(app, SIGNED, "TEAM", sha)

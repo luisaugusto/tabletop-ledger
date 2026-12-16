@@ -134,14 +134,81 @@ struct GameTitleSuggestion: Identifiable, Equatable {
     }
 }
 
+struct SessionExpansion: Identifiable, Codable, Hashable {
+    enum ID: Hashable {
+        case bgdb(String)
+        case manual(String)
+    }
+
+    let bgdbID: String?
+    let name: String
+
+    var id: ID {
+        if let bgdbID { return .bgdb(bgdbID) }
+        return .manual(JournalData.gameTitleKey(name))
+    }
+}
+
+/// The sheet edits a copy. Keep unchecked saved and manual choices available until Done.
+struct ExpansionSelection {
+    private(set) var selected: [SessionExpansion]
+    private var local: [SessionExpansion]
+
+    init(_ saved: [SessionExpansion]) {
+        selected = saved
+        local = saved
+    }
+
+    func choices(with catalog: [SessionExpansion]) -> [SessionExpansion] {
+        var seen = Set<SessionExpansion.ID>()
+        return (catalog + local).filter { seen.insert($0.id).inserted }
+    }
+
+    func contains(_ expansion: SessionExpansion) -> Bool {
+        selected.contains { $0.id == expansion.id }
+    }
+
+    mutating func toggle(_ expansion: SessionExpansion) {
+        if contains(expansion) {
+            selected.removeAll { $0.id == expansion.id }
+        } else {
+            // A matching catalog option may have arrived after manual entry.
+            // Only an explicit tap can replace that entry with a catalog ID.
+            selected.removeAll {
+                ($0.bgdbID == nil || expansion.bgdbID == nil) &&
+                JournalData.gameTitleKey($0.name) == JournalData.gameTitleKey(expansion.name)
+            }
+            selected.append(expansion)
+        }
+    }
+
+    func canAdd(_ name: String, catalog: [SessionExpansion]) -> Bool {
+        let key = JournalData.gameTitleKey(name)
+        return !key.isEmpty && !(local + catalog).contains { JournalData.gameTitleKey($0.name) == key }
+    }
+
+    mutating func add(_ name: String, catalog: [SessionExpansion]) {
+        guard canAdd(name, catalog: catalog) else { return }
+        let item = SessionExpansion(bgdbID: nil, name: JournalData.gameTitleLabel(name))
+        local.append(item)
+        selected.append(item)
+    }
+}
+
 struct GameSession: Identifiable, Codable, Hashable {
     var id = UUID()
     var game: String = "" {
         didSet {
-            if game != oldValue { bgdb = nil }
+            // Saving trims the title. Don't discard choices just for that cleanup.
+            let trim = CharacterSet.whitespacesAndNewlines
+            if game.trimmingCharacters(in: trim) != oldValue.trimmingCharacters(in: trim) {
+                bgdb = nil
+                expansions = []
+            }
         }
     }
     private(set) var bgdb: BGDBReference?
+    var expansions: [SessionExpansion] = []
     var date = Date()
     var entries: [Entry] = []
     var rating = 0
@@ -150,6 +217,8 @@ struct GameSession: Identifiable, Codable, Hashable {
     var coverPhotoID: UUID?
     var scoreFormat: ScoreFormat = .single
     var scoreCategories: [ScoreCategory] = []
+
+    var expansionNames: String { expansions.map(\.name).joined(separator: ", ") }
 
     // The private session record can arrive before its photo assets.
     // Resolve against this gallery without losing a pending selection.
@@ -226,8 +295,12 @@ struct GameSession: Identifiable, Codable, Hashable {
     }
 
     mutating func selectGame(_ suggestion: GameTitleSuggestion) {
+        // Different editions can have the same name, and a linked title can be renamed.
+        let current = GameTitleSuggestion(name: game, bgdb: bgdb)
+        let retained = current.id == suggestion.id ? expansions : []
         game = suggestion.name
         bgdb = suggestion.bgdb
+        expansions = retained
     }
 
     static func recentTitles(in sessions: [GameSession], matching query: String) -> [GameTitleSuggestion] {
@@ -273,6 +346,7 @@ extension GameSession {
         id = try container.decode(UUID.self, forKey: .id)
         game = try container.decode(String.self, forKey: .game)
         bgdb = try container.decodeIfPresent(BGDBReference.self, forKey: .bgdb)
+        expansions = try container.decodeIfPresent([SessionExpansion].self, forKey: .expansions) ?? []
         date = try container.decode(Date.self, forKey: .date)
         entries = try container.decode([Entry].self, forKey: .entries)
         rating = try container.decode(Int.self, forKey: .rating)

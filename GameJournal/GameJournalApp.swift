@@ -196,12 +196,6 @@ struct HistoryView: View {
                     .frame(height: 165)
 
                     VStack(alignment: .leading, spacing: 18) {
-                        if let consent = store.analytics.consent, shouldShowAnalyticsPrompt(consent) {
-                            AnalyticsConsentPrompt(choose: consent.setSharing)
-                                .onAppear {
-                                    if consent.recordPromptShown() { analyticsPromptVisible = true }
-                                }
-                        }
                         TimelineView(.everyMinute) { context in
                             #if DEBUG && targetEnvironment(simulator)
                             let now = UITestJournal.historyReferenceDate ?? context.date
@@ -238,17 +232,16 @@ struct HistoryView: View {
                 }
             }
         }
-        .onChange(of: isHistoryRoot) { _, atRoot in
-            if !atRoot { analyticsPromptVisible = false }
+        .onChange(of: isHistoryRoot && launchFinished && scenePhase == .active && store.error == nil,
+                  initial: true) { _, ready in
+            if ready, store.analytics.consent?.choice == .unprompted {
+                analyticsPromptVisible = true
+            }
         }
-    }
-
-    private func shouldShowAnalyticsPrompt(_ consent: AnalyticsConsent) -> Bool {
-        guard isHistoryRoot else { return false }
-        switch consent.choice {
-        case .unprompted: return launchFinished && scenePhase == .active
-        case .shown: return analyticsPromptVisible
-        case .declined, .granted: return false
+        .sheet(isPresented: $analyticsPromptVisible) {
+            if let consent = store.analytics.consent {
+                AnalyticsConsentSheet(consent: consent)
+            }
         }
     }
 
@@ -644,6 +637,13 @@ struct SessionDetail: View {
                         VStack(alignment: .leading, spacing: 9) {
                             Label(session.date.formatted(date: .long, time: .omitted), systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
                             Label("\(session.entries.count) players", systemImage: "person.2").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        if !session.expansions.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Expansions played", systemImage: "square.3.layers.3d.top.filled")
+                                    .font(.headline).foregroundStyle(Theme.forest)
+                                Text(verbatim: session.expansionNames)
+                            }
                         }
                         if !session.photos.isEmpty { SessionGallery(photos: session.photos) }
                         VStack(alignment: .leading, spacing: 14) {

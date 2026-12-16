@@ -1,11 +1,18 @@
 # Product analytics and diagnostics
 
-Use the pinned PostHog iOS package in production. No SDK setup or requests occur
-before the expanded one-time choice, and old consent is not carried forward.
-The choice is reversible under **Me → Settings → Privacy → Share usage analytics**. Declining
-does not change how the journal works. No production setup is compiled for
-Debug or Simulator builds; the distinct signed Preview bundle also cannot
-initialize the production project.
+The production app starts the pinned PostHog iOS package only after explicit
+opt-in. The one-time sheet uses the existing expanded consent preference.
+Choosing **Skip for now**, dismissing the sheet or quitting while it is visible
+leaves analytics off and prevents another prompt on relaunch. An earlier
+choice for the expanded scope still applies. The older two-event preference
+cannot enable expanded analytics.
+
+Use **Me → Settings → Privacy → Share usage analytics** to change the choice.
+The sheet and Settings both link to the [Privacy Policy](https://tabletop-ledger.github.io/tabletop-ledger/privacy/).
+Settings keeps the link available even in builds without analytics.
+
+Debug and Simulator builds omit production setup. The distinct signed
+Preview bundle also cannot initialize the production project.
 
 Supported signals:
 - PostHog app lifecycle, and named SwiftUI screens (History, Players, Me,
@@ -21,12 +28,13 @@ Supported signals:
   errors for failed session saves and profile renames; explicit app launch,
   successful session save, and local journal write failure logs. No OSLog
   forwarding, network tracing, replay, surveys, or ad tracking.
-- Handled game suggestion errors use the same consent gate. The only custom
-  properties are `provider` (`bgdb`), `endpoint` (`suggest`), `failure_category`
-  (`transport`, `http`, `rate_limited` or `decoding`) and an optional numeric
-  `http_status`. A cooldown suppresses repeated rate-limit reports. Empty
-  results and cancellations are silent. The SDK receives a fixed error without
-  search text, URLs, response bodies, catalog IDs or journal data.
+- Game suggestion and expansion lookup errors use the same consent gate. The only custom
+  properties are `provider` (`bgdb`), `endpoint` (`suggest` or `game`), `failure_category`
+  (`transport`, `http`, `rate_limited`, `unavailable` or `decoding`) and an optional
+  numeric `http_status`. Separate cooldowns for search and individual game reads
+  suppress repeated rate-limit reports. Empty results and cancellations are
+  silent. The SDK receives a fixed error without search text, URLs, response
+  bodies, catalog IDs or journal data.
 
 ## Wizard dashboard mapping
 

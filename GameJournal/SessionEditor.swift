@@ -14,6 +14,8 @@ struct SessionEditor: View {
     @State private var selectedScoreFormat: ScoreFormat
     @Environment(\.gameCatalog) private var gameCatalog
     @State private var titleSearch = GameTitleSearch()
+    @State private var expansionLookup = ExpansionLookup()
+    @State private var showingExpansions = false
     @FocusState private var gameNameFocused: Bool
     @State private var expandedEntryID: UUID?
     @State private var showingCategories = false
@@ -51,7 +53,19 @@ struct SessionEditor: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    section("Game name") { gameNameField }
+                    section("Game name") {
+                        gameNameField
+                        if !session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            ExpansionRow(session: session) {
+                                finishTitleEntry()
+                                expansionLookup.select(session.bgdb, catalog: gameCatalog)
+                                showingExpansions = true
+                            }
+                            .sheet(isPresented: $showingExpansions, onDismiss: expansionLookup.cancel) {
+                                ExpansionPicker(session: $session, lookup: expansionLookup)
+                            }
+                        }
+                    }
                     section("Date") { DatePicker("Played on", selection: $session.date, displayedComponents: .date).datePickerStyle(.compact) }
                     photoSection
                     playersAndScores(scroll: scroll)
@@ -83,6 +97,7 @@ struct SessionEditor: View {
             Button("Discard changes", role: .destructive) {
                 photoWork?.cancel()
                 titleSearch.cancel()
+                expansionLookup.cancel()
                 store.recordDiscard(of: session, creationSource: creationSource)
                 dismiss()
             }
@@ -226,9 +241,12 @@ struct SessionEditor: View {
     private var gameNameField: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField("e.g. Everdell", text: Binding(get: { session.game }, set: { value in
-                // Only typing starts a search. Focusing or choosing a saved title stays local.
+                // Only typing starts a title search. Expansion reads require a selected link.
                 guard session.game != value else { return }
                 session.game = value
+                // Trimming a linked title preserves its selection and attribution.
+                guard session.bgdb == nil else { return }
+                expansionLookup.cancel()
                 titleSearch.update(value, catalog: gameNameFocused ? gameCatalog : nil)
             }))
                 .accessibilityLabel("Game name")
@@ -259,17 +277,19 @@ struct SessionEditor: View {
                     GameTitleSuggestions(titles: titles) { selectTitle($0, from: .recent) }
                 }
                 if !titleSearch.matches.isEmpty {
-                    Link(destination: URL(string: "https://theboardgamedb.com/")!) {
-                        Label("Data from theboardgamedb.com", systemImage: "arrow.up.right.square")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Theme.forest)
-                    }
+                    CatalogAttribution()
                     GameTitleSuggestions(titles: titleSearch.matches) { selectTitle($0, from: .catalog) }
                         .onAppear { titleSearch.didShowMatches() }
-                } else if gameCatalog != nil {
-                    Text("Searches go to [The Board Game Database](https://theboardgamedb.com/).")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                } else if let gameCatalog {
+                    Group {
+                        if gameCatalog.usesBackend {
+                            Text("Searches go through Ledger’s server to [The Board Game Database](https://theboardgamedb.com/).")
+                        } else {
+                            Text("Searches go to [The Board Game Database](https://theboardgamedb.com/).")
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 }
             }
         }
@@ -278,6 +298,7 @@ struct SessionEditor: View {
     private func selectTitle(_ suggestion: GameTitleSuggestion, from list: GameTitleSearch.Selection) {
         titleSearch.select(suggestion, from: list, in: &session)
         gameNameFocused = false
+        expansionLookup.select(session.bgdb, catalog: gameCatalog)
     }
 
     private func finishTitleEntry() {
@@ -602,6 +623,7 @@ struct SessionEditor: View {
                 "player_count": session.entries.count
             ])
             titleSearch.cancel()
+            expansionLookup.cancel()
             onSave(session.id)
             dismiss()
         } catch {

@@ -51,39 +51,61 @@ struct SessionEditor: View {
 
     var body: some View {
         ScrollViewReader { scroll in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    section("Game name") {
-                        gameNameField
-                        if !session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            ExpansionRow(session: session) {
-                                finishTitleEntry()
-                                expansionLookup.select(session.bgdb, catalog: gameCatalog)
-                                showingExpansions = true
+            GeometryReader { area in
+                let wide = area.size.width >= 800 && !typeSize.isAccessibilitySize
+                let columns = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 32))
+                                   : AnyLayout(VStackLayout(spacing: 22))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        columns {
+                            VStack(alignment: .leading, spacing: 22) {
+                                section("Game name") {
+                                    gameNameField
+                                    if !session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        ExpansionRow(session: session) {
+                                            finishTitleEntry()
+                                            expansionLookup.select(session.bgdb, catalog: gameCatalog)
+                                            showingExpansions = true
+                                        }
+                                        .sheet(isPresented: $showingExpansions, onDismiss: expansionLookup.cancel) {
+                                            ExpansionPicker(session: $session, lookup: expansionLookup)
+                                        }
+                                    }
+                                }
+                                section("Date") {
+                                    DatePicker("Played on", selection: $session.date, displayedComponents: .date)
+                                        .datePickerStyle(.compact)
+                                }
+                                photoSection
                             }
-                            .sheet(isPresented: $showingExpansions, onDismiss: expansionLookup.cancel) {
-                                ExpansionPicker(session: $session, lookup: expansionLookup)
+                            .frame(maxWidth: .infinity)
+                            VStack(alignment: .leading, spacing: 22) {
+                                playersAndScores(scroll: scroll)
+                                section("Session enjoyment") { ratingPicker }
+                                section("Notes · optional") {
+                                    TextField("The highlights, the rivalries, the rematch…", text: $session.notes, axis: .vertical)
+                                        .lineLimit(4...8).padding(13).background(fieldBackground)
+                                }
                             }
+                            .frame(maxWidth: .infinity)
                         }
+                        Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }
+                            .disabled(session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                      session.entries.isEmpty || preparingPhotos)
+                            .frame(maxWidth: wide ? 420 : .infinity)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    section("Date") { DatePicker("Played on", selection: $session.date, displayedComponents: .date).datePickerStyle(.compact) }
-                    photoSection
-                    playersAndScores(scroll: scroll)
-                    section("Session enjoyment") {
-                        ratingPicker
+                    .frame(maxWidth: wide ? 1060 : 620)
+                    .padding(22)
+                    .frame(maxWidth: .infinity)
+                }
+                .accessibilityIdentifier("session-editor-scroll")
+                .scrollDismissesKeyboard(.interactively)
+                .task(id: subtotalToReveal) {
+                    if let field = subtotalToReveal {
+                        scroll.scrollTo(field, anchor: .center)
+                        subtotalToReveal = nil
                     }
-                    section("Notes · optional") { TextField("The highlights, the rivalries, the rematch…", text: $session.notes, axis: .vertical).lineLimit(4...8).padding(13).background(fieldBackground) }
-                    Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }
-                        .disabled(session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                  session.entries.isEmpty || preparingPhotos)
-                }.padding(22)
-            }
-            .accessibilityIdentifier("session-editor-scroll")
-            .scrollDismissesKeyboard(.interactively)
-            .task(id: subtotalToReveal) {
-                if let field = subtotalToReveal {
-                    scroll.scrollTo(field, anchor: .center)
-                    subtotalToReveal = nil
                 }
             }
         }
@@ -381,7 +403,7 @@ struct SessionEditor: View {
             showingCategories = true
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: "list.bullet").frame(width: 20).accessibilityHidden(true)
+                Image(systemName: "list.bullet").frame(minWidth: 20).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
@@ -404,7 +426,7 @@ struct SessionEditor: View {
 
     private var playerHeaderLayout: AnyLayout {
         if typeSize.isAccessibilitySize {
-            AnyLayout(VStackLayout(alignment: .trailing, spacing: 4))
+            AnyLayout(VStackLayout(alignment: .trailing, spacing: 12))
         } else {
             AnyLayout(HStackLayout(spacing: 6))
         }
@@ -412,14 +434,17 @@ struct SessionEditor: View {
 
     private func singleScoreRow(_ entry: Binding<Entry>) -> some View {
         let name = playerName(entry.wrappedValue.playerID)
+        let fields = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
         return playerHeaderLayout {
-            HStack(spacing: 8) {
+            fields {
                 Text(name).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                 TextField("Score", text: entry.score)
                     .keyboardType(.numbersAndPunctuation)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 10)
-                    .frame(width: 86)
+                    .frame(width: typeSize.isAccessibilitySize ? nil : 86)
                     .frame(minHeight: 44)
                     .background(fieldBackground)
                     .accessibilityLabel("Score for \(name)")
@@ -541,14 +566,14 @@ struct SessionEditor: View {
 
     private func playerActions(_ entry: Binding<Entry>, name: String) -> some View {
         let isWinner = entry.wrappedValue.isWinner
-        return HStack(spacing: 0) {
+        return HStack(spacing: typeSize.isAccessibilitySize ? 16 : 0) {
             Button {
                 entry.wrappedValue.isWinner.toggle()
             } label: {
                 Image(systemName: isWinner ? "trophy.fill" : "trophy")
                     .font(.title3)
                     .foregroundStyle(isWinner ? Theme.gold : .secondary)
-                    .frame(width: 44, height: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Winner for \(name)")
@@ -558,7 +583,7 @@ struct SessionEditor: View {
                 playerToRemove = entry.wrappedValue
             } label: {
                 Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Remove \(name)")

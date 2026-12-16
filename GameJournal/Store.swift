@@ -45,7 +45,7 @@ struct SessionPhotoBaseline {
     func name(_ id: UUID) -> String { data.players.first { $0.id == id }?.name ?? "Unknown player" }
 
     func save(_ draft: GameSession, players: [Player], creationSource: SessionCreationSource = .manual,
-              photoBaseline: SessionPhotoBaseline? = nil) throws {
+              gameName: GameNameEntry? = nil, photoBaseline: SessionPhotoBaseline? = nil) throws {
         var next = data
         let key = JournalRecordKey.session(draft.id)
         guard version(for: key)?.deleted != true else { throw CocoaError(.fileNoSuchFile) }
@@ -71,7 +71,9 @@ struct SessionPhotoBaseline {
         try persist(next, operation: .saveSession)
         localRevision += 1
         if existingSession == nil {
-            analytics.capture(.sessionCreated(source: creationSource, scoreMode: session.scoreFormat))
+            let entry = gameName ?? (creationSource == .playAgain ? .playAgain : .manual(.notSearched))
+            analytics.capture(.sessionCreated(source: creationSource, scoreMode: session.scoreFormat,
+                                              gameName: entry, catalogLinked: session.bgdb != nil))
         }
     }
 

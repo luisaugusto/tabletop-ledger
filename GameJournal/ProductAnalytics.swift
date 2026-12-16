@@ -36,8 +36,74 @@ enum SessionCreationSource: String, Encodable {
     case playAgain = "play_again"
 }
 
+// Editor-only attribution. The event carries no query, title or catalog identity.
+enum GameNameEntry: Equatable {
+    enum Outcome: String {
+        case notSearched = "not_searched"
+        case pending, unavailable
+        case rateLimited = "rate_limited"
+        case noResults = "no_results"
+        case resultsShown = "results_shown"
+    }
+
+    case manual(Outcome, cached: Bool = false)
+    case catalogSearch(cached: Bool)
+    case recent
+    case playAgain
+
+    func properties(linked: Bool) -> [String: Any] {
+        var values: [String: Any] = ["catalog_linked": linked]
+        switch self {
+        case let .manual(outcome, cached):
+            values["game_name_source"] = "manual"
+            values["catalog_search_outcome"] = outcome.rawValue
+            if outcome != .notSearched { values["catalog_provider"] = "bgdb" }
+            if outcome == .resultsShown || outcome == .noResults { values["catalog_search_cached"] = cached }
+        case let .catalogSearch(cached):
+            values["game_name_source"] = "catalog_search"
+            values["catalog_provider"] = "bgdb"
+            values["catalog_search_cached"] = cached
+        case .recent:
+            values["game_name_source"] = linked ? "linked_recent" : "unlinked_recent"
+        case .playAgain:
+            values["game_name_source"] = "play_again"
+        }
+        return values
+    }
+
+    // Reconstruct only valid, bounded combinations at the SDK boundary.
+    static func sanitizedProperties(_ input: [String: Any]) -> [String: Any] {
+        guard let linked = input["catalog_linked"] as? Bool,
+              let source = input["game_name_source"] as? String else { return [:] }
+        let entry: Self
+        switch source {
+        case "manual" where !linked:
+            guard let raw = input["catalog_search_outcome"] as? String,
+                  let outcome = Outcome(rawValue: raw) else { return [:] }
+            if outcome == .resultsShown || outcome == .noResults {
+                guard let cached = input["catalog_search_cached"] as? Bool else { return [:] }
+                entry = .manual(outcome, cached: cached)
+            } else {
+                entry = .manual(outcome)
+            }
+        case "catalog_search" where linked:
+            guard let cached = input["catalog_search_cached"] as? Bool else { return [:] }
+            entry = .catalogSearch(cached: cached)
+        case "linked_recent" where linked, "unlinked_recent" where !linked:
+            entry = .recent
+        case "play_again":
+            entry = .playAgain
+        default:
+            return [:]
+        }
+        let values = entry.properties(linked: linked)
+        guard values["catalog_provider"] == nil || input["catalog_provider"] as? String == "bgdb" else { return [:] }
+        return values
+    }
+}
+
 enum ProductEvent: Equatable {
-    case sessionCreated(source: SessionCreationSource, scoreMode: ScoreFormat)
+    case sessionCreated(source: SessionCreationSource, scoreMode: ScoreFormat, gameName: GameNameEntry, catalogLinked: Bool)
     case playAgainUsed
     case sessionEditorDiscarded(source: SessionCreationSource)
     case recapShareCompleted
@@ -77,8 +143,10 @@ struct ProductAnalytics {
 extension ProductEvent {
     var sdkCapture: (name: String, properties: [String: Any]) {
         switch self {
-        case let .sessionCreated(source, scoreMode):
-            ("session_created", ["source": source.rawValue, "score_mode": scoreMode.rawValue])
+        case let .sessionCreated(source, scoreMode, gameName, linked):
+            ("session_created", gameName.properties(linked: linked).merging(
+                ["source": source.rawValue, "score_mode": scoreMode.rawValue]
+            ) { _, value in value })
         case .playAgainUsed:
             ("play_again_used", [:])
         case let .sessionEditorDiscarded(source):
@@ -151,6 +219,9 @@ private final class PostHogConsentSink: AnalyticsSink {
                 "$exception_list", "$exception_level", "$exception_source", "$debug_images"
             ]
             var properties = event.properties.filter { keys.contains($0.key) }
+            if event.event == "session_created" {
+                properties.merge(GameNameEntry.sanitizedProperties(event.properties)) { _, validated in validated }
+            }
             if event.event == "$exception",
                let code = event.properties["sync_code"] as? String, JournalSyncDiagnostic(rawValue: code) != nil,
                let step = event.properties["sync_step"] as? String, JournalSyncStep(rawValue: step) != nil {

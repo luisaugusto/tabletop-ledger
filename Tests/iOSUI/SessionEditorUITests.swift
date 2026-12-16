@@ -145,6 +145,7 @@ final class SessionEditorUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "record"
         app.launchEnvironment["TABLETOP_LEDGER_TEST_CATALOG"] = """
         {"data":[
             {"kind":"expansion","id":"extra","name":"Dune Extra"},
@@ -186,8 +187,28 @@ final class SessionEditorUITests: XCTestCase {
         app.tapSaveSession()
         XCTAssertTrue(app.navigationBars["Dune"].waitForExistence(timeout: 8))
 
+        app.returnToHistoryFromSession()
+        startEntry()
+        // Reuse the same edition through Recents, without typing a query.
+        chooseEdition()
+        app.tapSaveSession()
+        XCTAssertTrue(app.navigationBars["Dune"].waitForExistence(timeout: 8))
+
+        app.returnToHistoryFromSession()
+        startEntry()
+        title.typeText("Dusk")
+        XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        app.keyboards.firstMatch.buttons["Done"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        app.tapSaveSession()
+        XCTAssertTrue(app.navigationBars["Dusk"].waitForExistence(timeout: 8))
+
         app.terminate()
         app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_CATALOG")
+        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] = [
+            "session_created/manual/catalog_search", "session_created/manual/linked_recent",
+            "session_created/manual/manual/results_shown"
+        ].joined(separator: ",")
         app.launch()
         startEntry()
         XCTAssertTrue(app.staticTexts["Recent games"].waitForExistence(timeout: 5))

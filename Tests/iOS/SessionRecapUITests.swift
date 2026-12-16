@@ -112,8 +112,8 @@ final class SessionRecapUITests: XCTestCase {
         app.terminate()
         app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] = [
             "play_again_used", "session_editor_discarded/play_again",
-            "play_again_used", "session_created/play_again",
-            "session_editor_discarded/manual", "session_created/manual"
+            "play_again_used", "session_created/play_again/play_again",
+            "session_editor_discarded/manual", "session_created/manual/manual/not_searched"
         ].joined(separator: ",")
         app.launch()
         XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 15),

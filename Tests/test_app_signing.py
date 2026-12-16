@@ -71,7 +71,7 @@ class ScopedSigningTests(unittest.TestCase):
                                         "/tmp/unused.xcarchive", "/tmp/unused-derived")
         self.assertEqual(self.path.read_bytes(), self.original)
 
-    def preview_project(self):
+    def firebase_project(self):
         fixture = copy.deepcopy(PROJECT)
         objects = fixture["objects"]
         objects["app"].update(packageProductDependencies=["firebase"], buildPhases=["resources"])
@@ -83,8 +83,20 @@ class ScopedSigningTests(unittest.TestCase):
         objects["plist"] = {"path": "GoogleService-Info.plist", "sourceTree": "LEDGER_FIREBASE_APP_DIR"}
         return fixture
 
+    def test_attested_archive_rejects_duplicate_or_misdirected_firebase_resources(self):
+        resource = self.root / "GoogleService-Info.plist"
+        resource.write_bytes(plistlib.dumps({}))
+        project = self.firebase_project()
+        objects = project["objects"]
+        objects["extra"] = {"fileRef": "absolute"}
+        objects["absolute"] = {"path": str(resource.resolve()), "sourceTree": "<absolute>"}
+        for files in (["config", "config"], ["config", "extra"], ["extra"]):
+            with self.subTest(files=files), self.assertRaisesRegex(ValueError, "single Firebase resource"):
+                objects["resources"]["files"] = files
+                app_signing.scoped_settings(project, "Release", {}, resource)
+
     def test_attested_preview_scopes_the_flag_and_resource_and_restores_the_project(self):
-        fixture = self.preview_project()
+        fixture = self.firebase_project()
         objects = fixture["objects"]
         release = objects["app-release"]["buildSettings"]
         release["EXCLUDED_SOURCE_FILE_NAMES"] = "$(inherited) GoogleService-Info.plist"
@@ -129,7 +141,7 @@ class ScopedSigningTests(unittest.TestCase):
         def archive(bundle):
             app_signing.archive_preview(self.root, "TEAM", "PROFILE", "42", bundle, "unused", "unused", self.root)
 
-        fixture = self.preview_project()
+        fixture = self.firebase_project()
         objects = fixture["objects"]
         objects["resources"]["files"].remove("config")
         with patch.object(app_signing.subprocess, "run") as build:

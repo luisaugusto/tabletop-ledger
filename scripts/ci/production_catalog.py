@@ -176,11 +176,15 @@ def verify_firebase(app, info, intent):
     path = app / PLIST
     if not path.is_file() or path.is_symlink():
         raise ValueError("Missing production GoogleService-Info.plist.")
+    if list(app.rglob(PLIST)) != [path]:
+        raise ValueError("Require exactly one bundled production GoogleService-Info.plist.")
     verify_registration(path.read_bytes(), settings, intent)
 
 
 def verify_catalog(app, info, intent):
     if not intent.get("catalog"):
+        if any(app.rglob(PLIST)):
+            raise ValueError("A keyless production app must not contain GoogleService-Info.plist.")
         return
     verify_firebase(app, info, intent)
     executable = app / info["CFBundleExecutable"]

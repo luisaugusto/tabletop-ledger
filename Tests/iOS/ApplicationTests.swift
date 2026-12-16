@@ -596,6 +596,243 @@ final class ApplicationTests: XCTestCase {
         }
     }
 
+    private func groupFixture() throws -> (JournalStore, GameSession, InvitationGroup) {
+        let owner = JournalStore(url: try scratch().appending(path: "owner.json"))
+        let guests = [Player(name: "Robin"), Player(name: "Robin"), Player(name: "Ash")]
+        let session = GameSession(game: "Willow Crossing", entries: [
+            Entry(playerID: owner.me.id, score: "61"),
+            Entry(playerID: guests[0].id, score: "87", isWinner: true),
+            Entry(playerID: guests[1].id, score: "72"),
+            Entry(playerID: guests[2].id)
+        ], notes: "Private test note")
+        try owner.save(session, players: guests)
+        var group = InvitationGroup()
+        for address in ["elm@example.com", "oak@example.com", "ivy@example.com"] { try group.add(address) }
+        for index in 0...1 {
+            try group.suggest(session.entries[index + 1], to: group.guests[index], session: session, ownerID: owner.me.id)
+        }
+        return (owner, session, group)
+    }
+
+    private func bindGuests(_ group: inout InvitationGroup) throws {
+        for (index, guest) in group.guests.enumerated() {
+            let share = CKRecord.ID(recordName: "share-\(index)")
+            let key = CloudKitSessionSharing.recipientKey(shareID: share, participantID: "guest-\(index)")
+            try group.bind(.init(shareName: share.recordName, recipientKey: key), to: guest)
+        }
+    }
+
+    func testGroupReservationsAndPrivatePayloads() throws {
+        var (owner, session, group) = try groupFixture()
+        let viewer = group.guests[2]
+        let preview = SessionShareDraft(session: session, journal: owner)
+        XCTAssertThrowsError(try group.add(" ELM@example.com "))
+        XCTAssertThrowsError(try group.add("missing-domain"))
+        XCTAssertThrowsError(try group.suggest(session.entries[0], to: viewer, session: session, ownerID: owner.me.id))
+        XCTAssertThrowsError(try group.suggest(session.entries[1], to: viewer, session: session, ownerID: owner.me.id))
+        XCTAssertNil(group.guests[0].recap(from: preview.recap, session: session).proposal)
+        XCTAssertEqual(group.reservation(for: session.entries[1], except: viewer), group.guests[0])
+        try bindGuests(&group)
+        try group.validate(session: session, ownerID: owner.me.id)
+        var stamp = preview.source
+        stamp.group = group
+        let data = try JSONEncoder().encode(stamp)
+        XCTAssertEqual(try JSONDecoder().decode(SessionShareDraft.Source.self, from: data).group, group)
+        let zone = CKRecordZone.ID(zoneName: "LedgerSessionShares-test", ownerName: "owner")
+        for (index, guest) in group.guests.enumerated() {
+            let recap = guest.recap(from: preview.recap, session: session)
+            XCTAssertEqual(recap.proposal?.row, index < 2 ? index + 1 : nil)
+            let root = CKRecord(recordType: CloudKitSessionSharing.recapType,
+                                recordID: CKRecord.ID(recordName: "recap-test-guest-\(guest.id)", zoneID: zone))
+            try CloudKitSessionSharing.encode(recap, into: root)
+            let bytes = try XCTUnwrap(root["recap"] as? Data)
+            let text = String(decoding: bytes, as: UTF8.self)
+            for field in ["example.com", "share-", "guest-", session.id.uuidString, session.notes, "binding",
+                          session.entries[1].playerID.uuidString, session.entries[1].id.uuidString] {
+                XCTAssertFalse(text.contains(field))
+            }
+            for other in group.guests where other.id != guest.id {
+                let foreign = try XCTUnwrap(other.binding?.recipientKey)
+                XCTAssertFalse(text.contains(foreign))
+                if let suggestion = other.suggestion { XCTAssertFalse(text.contains(suggestion.id.uuidString)) }
+                XCTAssertNil(ReceivedSession(id: "wrong", zone: zone, recap: recap, recipientKey: foreign).recap.proposal)
+            }
+        }
+        try group.add("pine@example.com")
+        XCTAssertNil(group.guests.last?.suggestion)
+        let first = group.guests[0]
+        let second = group.guests[1]
+        session.entries.swapAt(1, 2)
+        group.reconcile(session: session, ownerID: owner.me.id)
+        XCTAssertEqual(first.row(in: session), 2)
+        XCTAssertEqual(second.row(in: session), 1)
+        session.entries[1] = Entry(playerID: session.entries[1].playerID)
+        group.reconcile(session: session, ownerID: owner.me.id)
+        XCTAssertNil(group.guests[1].suggestion)
+        XCTAssertEqual(group.guests[0], first)
+        XCTAssertThrowsError(try group.remove(second))
+        try group.remove(first)
+        XCTAssertNil(group.reservation(for: session.entries[2], except: viewer))
+    }
+
+    func testGroupHierarchySavesOnlyChangedRootsAndIndependentPhotoChildren() async throws {
+        let (owner, original, roster) = try groupFixture()
+        var group = roster
+        var session = original
+        let cloud = CloudKitSessionSharing(containerID: "synthetic")
+        let zone = CKRecordZone.ID(zoneName: "LedgerSessionShares-test", ownerName: CKCurrentUserDefaultName)
+        let canonical = CKRecord.ID(recordName: "recap-synthetic", zoneID: zone)
+        let roots = group.guests.map {
+            CKRecord(recordType: CloudKitSessionSharing.recapType,
+                     recordID: CKRecord.ID(recordName: canonical.recordName + "-guest-" + $0.id.uuidString, zoneID: zone))
+        }
+        let shares = roots.map(CloudKitSessionSharing.makeShare(root:))
+        for (index, share) in shares.enumerated() {
+            let key = CloudKitSessionSharing.recipientKey(shareID: share.recordID, participantID: "guest-\(index)")
+            try group.bind(.init(shareName: share.recordID.recordName, recipientKey: key), to: group.guests[index])
+        }
+        var records: [String: CKRecord] = [:]
+        var additions: [CKRecord] = roots + shares
+        var grant: SharedGalleryGrant?
+        func changes() async throws -> (saving: [CKRecord], deleting: [CKRecord.ID]) {
+            let draft = SessionShareDraft(session: session, journal: owner)
+            var stamp = draft.source
+            stamp.group = group
+            stamp.gallery = grant
+            return try await cloud.groupHierarchyChanges(canonical: canonical, stamp: stamp, session: session,
+                                                         preview: draft.recap, records: records,
+                                                         additions: additions, staging: scratch())
+        }
+        let initial = try await changes()
+        XCTAssertEqual(initial.saving.count, 6)
+        XCTAssertTrue(initial.deleting.isEmpty)
+        XCTAssertEqual(try roots.map { try CloudKitSessionSharing.recap(from: $0).proposal?.row }, [1, 2, nil])
+        for record in initial.saving { records[record.recordID.recordName] = record }
+        additions = []
+        let unchanged = try await changes()
+        XCTAssertTrue(unchanged.saving.isEmpty)
+        XCTAssertTrue(unchanged.deleting.isEmpty)
+        let before = try roots.map(CloudKitSessionSharing.recap(from:))
+        try group.suggest(session.entries[3], to: group.guests[1], session: session, ownerID: owner.me.id)
+        let corrected = try await changes()
+        XCTAssertEqual(corrected.saving.map(\.recordID), [roots[1].recordID])
+        XCTAssertEqual(try CloudKitSessionSharing.recap(from: roots[0]), before[0])
+        XCTAssertNotEqual(try CloudKitSessionSharing.recap(from: roots[1]).proposal?.id, before[1].proposal?.id)
+        XCTAssertEqual(try CloudKitSessionSharing.recap(from: roots[2]), before[2])
+
+        let (_, _, withPhoto) = try fixture()
+        session.photos = withPhoto.photos
+        grant = SharedGalleryGrant(shareName: "synthetic-source", snapshot: .init(session: session, journal: owner))
+        let enabled = try await changes()
+        let children = enabled.saving.filter { $0.recordType == SharedPhotoAsset.recordType }
+        XCTAssertEqual(children.count, roots.count)
+        XCTAssertEqual(Set(children.compactMap { $0.parent?.recordID }), Set(roots.map(\.recordID)))
+        for child in children { records[child.recordID.recordName] = child }
+        grant = nil
+        let disabled = try await changes()
+        XCTAssertEqual(Set(disabled.deleting), Set(children.map(\.recordID)))
+        XCTAssertEqual(Set(disabled.saving.map(\.recordID)), Set(roots.map(\.recordID)))
+    }
+
+    func testGroupIdentitySurvivesRedeliveryButNotAnAccountOrSessionChange() {
+        func id(root: String, share: String, owner: String = "a", viewer: String = "b") -> String {
+            let zone = CKRecordZone.ID(zoneName: "LedgerSessionShares-test", ownerName: owner)
+            return CloudKitSessionSharing.receivedID(root: CKRecord.ID(recordName: root, zoneID: zone),
+                                                    share: CKRecord.ID(recordName: share, zoneID: zone),
+                                                    containerID: "synthetic", account: CKRecord.ID(recordName: viewer))
+        }
+        let initial = id(root: "recap-one-guest-first", share: "first")
+        XCTAssertEqual(initial, id(root: "recap-one-guest-next", share: "second"))
+        XCTAssertNotEqual(initial, id(root: "recap-two-guest-first", share: "first"))
+        XCTAssertNotEqual(initial, id(root: "recap-one-guest-first", share: "first", viewer: "c"))
+        XCTAssertNotEqual(initial, id(root: "recap-one-guest-first", share: "first", owner: "d"))
+        XCTAssertNotEqual(id(root: "recap-one", share: "first"), id(root: "recap-one", share: "second"))
+    }
+
+    func testGroupAcceptanceOrderCorrectionsAndRevocation() async throws {
+        var (owner, session, group) = try groupFixture()
+        try bindGuests(&group)
+        let directory = try scratch()
+        let calendar = Calendar.current
+        let zone = CKRecordZone.ID(zoneName: "LedgerSessionShares-test", ownerName: "owner")
+        let viewer = JournalStore(url: directory.appending(path: "independent.json"))
+        let own = GameSession(game: session.game, date: session.date, entries: [Entry(playerID: viewer.me.id)])
+        try viewer.save(own, players: [])
+        let choices = SyntheticParticipationStore()
+        func device(_ id: String) -> SessionSharing {
+            SessionSharing(journal: viewer, containerID: nil, removalsURL: directory.appending(path: id), choiceStore: choices)
+        }
+        func receive(_ index: Int) throws -> ReceivedSession {
+            let guest = group.guests[index]
+            let binding = try XCTUnwrap(guest.binding)
+            let root = CKRecord.ID(recordName: "recap-test-guest-\(guest.id)", zoneID: zone)
+            let share = CKRecord.ID(recordName: binding.shareName, zoneID: zone)
+            let account = CKRecord.ID(recordName: "account-\(index)")
+            let id = CloudKitSessionSharing.receivedID(root: root, share: share, containerID: "test", account: account)
+            let recap = guest.recap(from: SessionShareDraft(session: session, journal: owner).recap, session: session)
+            return ReceivedSession(id: id, zone: zone, recap: recap, recipientKey: binding.recipientKey, rootID: root)
+        }
+        let first = device("first")
+        let second = device("second")
+        let otherDevice = device("second-again")
+        let unmapped = device("unmapped")
+        let a = try receive(0)
+        let b = try receive(1)
+        let c = try receive(2)
+        XCTAssertNotEqual(a.id, b.id)
+        _ = try await second.accept(.fixture(b))
+        _ = try await unmapped.accept(.fixture(c))
+        _ = try await first.accept(.fixture(a))
+        XCTAssertNil(unmapped.participation(for: c, calendar: calendar))
+        XCTAssertTrue(choices.saved.isEmpty)
+        for (device, invitation) in [(first, a), (second, b)] {
+            XCTAssertTrue(device.confirmedPlays(calendar: calendar).isEmpty)
+            let pending = try XCTUnwrap(device.participation(for: invitation, calendar: calendar))
+            XCTAssertEqual(pending.matches.count, 1)
+            try await device.decide(pending, include: true, calendar: calendar)
+        }
+        _ = try await second.accept(.fixture(b))
+        _ = try await otherDevice.accept(.fixture(b))
+        otherDevice.simulateRefresh([b, b])
+        XCTAssertEqual(choices.saved.count, 2)
+        XCTAssertEqual(first.confirmedPlays(calendar: calendar).map(\.outcome), [.wins])
+        XCTAssertEqual(second.confirmedPlays(calendar: calendar).map(\.outcome), [.losses])
+        XCTAssertEqual(otherDevice.confirmedPlays(calendar: calendar).count, 1)
+
+        let stale = try XCTUnwrap(second.participation(for: b, calendar: calendar))
+        try group.suggest(session.entries[3], to: group.guests[1], session: session, ownerID: owner.me.id)
+        let updated = try receive(1)
+        XCTAssertNotEqual(updated.recap.proposal?.id, b.recap.proposal?.id)
+        XCTAssertEqual(try receive(0), a)
+        XCTAssertEqual(try receive(2), c)
+        second.simulateRefresh([updated])
+        XCTAssertTrue(second.confirmedPlays(calendar: calendar).isEmpty)
+        do {
+            try await second.decide(stale, include: true, calendar: calendar)
+            XCTFail("Cannot confirm a superseded suggestion")
+        } catch JournalCloudError.conflict {}
+        let pending = try XCTUnwrap(second.participation(for: updated, calendar: calendar))
+        XCTAssertNil(pending.player.score)
+        try await second.decide(pending, include: false, calendar: calendar)
+        XCTAssertTrue(second.confirmedPlays(calendar: calendar).isEmpty)
+        let declined = try XCTUnwrap(second.participation(for: updated, calendar: calendar))
+        try await second.decide(declined, include: true, calendar: calendar)
+        session.entries[3].isWinner = true
+        session.entries.swapAt(2, 3)
+        second.simulateRefresh([try receive(1)])
+        XCTAssertEqual(second.confirmedPlays(calendar: calendar).map(\.outcome), [.wins])
+        try group.suggest(nil, to: group.guests[1], session: session, ownerID: owner.me.id)
+        second.simulateRefresh([try receive(1)])
+        XCTAssertTrue(second.confirmedPlays(calendar: calendar).isEmpty)
+        XCTAssertEqual(second.received.count, 1)
+        try group.remove(group.guests[1])
+        second.simulateRefresh([])
+        XCTAssertTrue(second.received.isEmpty)
+        first.simulateRefresh([try receive(0)])
+        XCTAssertEqual(first.confirmedPlays(calendar: calendar).count, 1)
+        XCTAssertEqual(viewer.data.sessions, [own])
+    }
+
     func testProposedRowIsPrivateAndBoundToOneRecipient() throws {
         let (owner, alex, session) = try fixture()
         let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: session.entries[1].id, playerID: alex.id)

@@ -9,6 +9,12 @@ import UIKit
 @MainActor
 enum UITestJournal {
     #if targetEnvironment(simulator)
+    static var simulatesGroupInvitations: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil &&
+            environment["TABLETOP_LEDGER_TEST_GROUP"] == "1"
+    }
+
     static func sessionSharing(journal: JournalStore) -> SessionSharing {
         let environment = ProcessInfo.processInfo.environment
         guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil,
@@ -34,6 +40,18 @@ enum UITestJournal {
                 }
                 Task { await sharing.connectivityChanged(connected: false) }
             }
+            return sharing
+        }
+        if let fixture = environment["TABLETOP_LEDGER_TEST_INVITED_GROUP"],
+           let bytes = Data(base64Encoded: fixture),
+           let owner = try? JSONDecoder().decode(JournalData.self, from: bytes), let game = owner.sessions.first {
+            var recap = SharedSessionRecap(session: game, playerName: { id in
+                owner.players.first { $0.id == id }?.name ?? ""
+            })
+            recap.proposal = .init(id: id, row: 2, recipient: "synthetic-viewer")
+            let zone = CKRecordZone.ID(zoneName: "synthetic-zone", ownerName: "synthetic-owner")
+            let invitation = ReceivedSession(id: "synthetic-group", zone: zone, recap: recap, recipientKey: "synthetic-viewer")
+            SessionSharingAppDelegate.inbox.invitation = .fixture(invitation)
             return sharing
         }
         let date = Calendar.current.date(byAdding: .day, value: -1, to: historyReferenceDate ?? .now)!

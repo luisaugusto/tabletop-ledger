@@ -436,11 +436,14 @@ final class SessionRecapUITests: XCTestCase {
         let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
         for fraction in [0.70, 0.40] {
             guard shareSheet.exists, dismissRegion.exists else { break }
-            let overlay = dismissRegion.frame
+            // The iPad dismissal region can extend a full screen off each edge.
+            let overlay = dismissRegion.frame.intersection(app.frame)
             let sheet = shareSheet.frame
             let gap = sheet.minY - overlay.minY
             guard overlay.height > 0, sheet.height > 0, gap > 44 else { break }
-            dismissRegion.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: gap * fraction / overlay.height)).tap()
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: overlay.midX - app.frame.minX,
+                                     dy: overlay.minY - app.frame.minY + gap * fraction)).tap()
             if shareSheet.waitForNonExistence(timeout: 4) { return }
         }
 

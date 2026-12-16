@@ -24,6 +24,7 @@ struct AllSessionsView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @Environment(\.locale) private var locale
+    @Environment(SessionSelection.self) private var selection: SessionSelection?
     @State private var filters: SessionFilters
     @State private var showingFilters = false
 
@@ -71,7 +72,7 @@ struct AllSessionsView: View {
                     emptyResults
                 }
                 ForEach(sessions) { session in
-                    NavigationLink(value: session.route) {
+                    SessionLink(route: session.route) {
                         SessionCard(session: session)
                     }
                     .buttonStyle(.plain)
@@ -83,6 +84,9 @@ struct AllSessionsView: View {
             .padding(.bottom, 20)
         }
         .background(Theme.cream)
+        .onChange(of: sessions.map(\.route), initial: true) { _, routes in
+            selection?.reconcile(with: routes)
+        }
         .navigationTitle("All Sessions")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)

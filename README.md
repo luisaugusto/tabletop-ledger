@@ -1,19 +1,19 @@
 # Tabletop Ledger
 
-A local-first SwiftUI iPhone app inspired by the original illustrated mockup. No app account required. Minimum target: iOS 17.
+Tabletop Ledger is one local-first SwiftUI app for iPhone and iPad, starting with iOS and iPadOS 17. You can log games without an app account. Optional private iCloud Sync keeps your journal available on both devices.
 
 ## Open and run
 
 1. Open `GameJournal.xcodeproj` in Xcode.
-2. Select the **GameJournal** scheme and an installed iPhone simulator, then Run.
-3. For a physical iPhone, choose your Apple development team in Signing & Capabilities and use a unique bundle identifier if needed. Use your own Apple development team for device builds.
+2. Select the **GameJournal** scheme and an installed iPhone or iPad simulator, then Run.
+3. For live iCloud checks, use the same build and Apple Account on both devices. Follow the [two-device checklist](docs/icloud-sync.md#two-device-checks).
 
 To install a reviewed PR on an iPhone with TestFlight, see [iPhone PR previews](docs/iphone-previews.md).
 
 ## Implemented
 
 - Illustrated forest-and-sun header, warm cream/forest palette, SF Symbols, terracotta action button.
-- Session history and personal statistics.
+- Session history and personal statistics. On iPad, History and All Sessions show the selected session alongside the list. Narrow windows use one column. The editor and Me arrange related sections side by side when space permits.
 - Type a game title, choose a recent game or search [The Board Game Database](https://theboardgamedb.com/). The editor shows publication years to distinguish editions. Manual entry and recent games work offline.
 - Use **Expansions played** below the game name to choose any number of linked expansions or add one by name, even offline. Tap **Done** to update the draft. Saved sessions show the names in their details. New plays start with no expansions, and statistics stay grouped by base game.
 - Date, reusable internal players, optional scores, multiple winner selection (including no recorded winner), optional single session rating, notes.
@@ -46,6 +46,12 @@ Every selected winner receives one win. Win-rate denominators include only sessi
 Shared Simulator downloads and standard builds use keyless suggestions and expansion lookups. The Swift compilation condition `LEDGER_ATTESTED_CATALOG` selects `POST https://api.luis.app/api/board-games` for production, Ledger Preview TestFlight and a separately enabled local Debug Simulator. The [setup and live verification guide](docs/authenticated-catalog.md) covers the two Firebase registrations, private Simulator setup, backend requirements and rollout checks.
 
 Each authenticated request sends a current Firebase App Check token and a JSON body with the search text or the selected game’s BGDB UUID. Searches require at least two trimmed characters, at most 100 UTF-16 code units and no control characters. If proof or a request fails, recent titles and manual saves still work. The app never retries through another endpoint. A 401 requests fresh proof on the next read. A 429 pauses the affected operation across editors for `Retry-After`.
+
+## Preparing the iPad listing
+
+Keep the existing Tabletop Ledger App Store record, app identifier, and universal app icon. Before enabling iPad distribution, prepare a 13-inch iPad screenshot set for the supported listing languages alongside the iPhone screenshots. A full-screen 13-inch iPad Pro Simulator produces 2064 × 2752 portrait and 2752 × 2064 landscape captures. Show the journal with a selected session, the editor, and Me using synthetic records. Review the final images in the iPad slots in App Store Connect. Windowed and accessibility test captures are for review only.
+
+Run the [iPad Simulator checks](Tests/README.md#ipad-simulator) and complete the [same-account iPhone and iPad checks](docs/icloud-sync.md#two-device-checks) before release.
 
 ## TestFlight
 

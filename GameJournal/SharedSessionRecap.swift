@@ -17,7 +17,15 @@ struct SharedSessionRecap: Codable, Equatable {
         let recipient: String
     }
 
+    // A separate, invitation-only CloudKit share. The saved player and account
+    // binding stay in the owner's private source, outside both hierarchies.
+    struct ConnectionOffer: Codable, Equatable {
+        let id: UUID
+        let url: URL
+    }
+
     var proposal: Proposal?
+    var connectionOffer: ConnectionOffer?
     let game: String
     let day: Date
     let players: [PlayerScore]

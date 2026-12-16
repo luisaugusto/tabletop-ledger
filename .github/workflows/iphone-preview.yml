@@ -1,5 +1,5 @@
 name: iPhone preview
-run-name: 'iPhone preview for PR #${{ inputs.pr_number }} at ${{ inputs.head_sha }}'
+run-name: 'iPhone preview for PR #${{ inputs.pr_number }} at ${{ inputs.head_sha }} (attested catalog ${{ inputs.attested_catalog }})'
 
 on:
   workflow_dispatch:
@@ -12,6 +12,10 @@ on:
         description: Full 40-character SHA of the reviewed PR head
         required: true
         type: string
+      attested_catalog:
+        description: Enable authenticated Board Game DB search with Preview App Attest
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +27,7 @@ concurrency:
 
 env:
   PREVIEW_PR_NUMBER: ${{ inputs.pr_number }}
+  PREVIEW_ATTESTED_CATALOG: ${{ toJSON(inputs.attested_catalog) }}
   PREVIEW_HEAD_SHA: ${{ inputs.head_sha }}
   PREVIEW_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
@@ -56,6 +61,7 @@ jobs:
       name: iphone-preview
       url: ${{ format('{0}/{1}/pull/{2}/commits/{3}', github.server_url, github.repository, inputs.pr_number, inputs.head_sha) }}
     outputs:
+      catalog_sha256: ${{ steps.catalog.outputs.sha256 }}
       version: ${{ steps.publish.outputs.version }}
       build: ${{ steps.publish.outputs.build }}
       run_url: ${{ steps.publish.outputs.run_url }}
@@ -84,10 +90,21 @@ jobs:
             echo "::error::iPhone preview uploads need the iOS 27 SDK or later."
             exit 1
           fi
+      - name: Prepare the protected Preview Firebase configuration
+        id: catalog
+        if: inputs.attested_catalog
+        run: python3 -B scripts/ci/preview_catalog.py prepare
+        env:
+          LEDGER_FIREBASE_PROJECT_ID: ${{ vars.LEDGER_FIREBASE_PROJECT_ID }}
+          LEDGER_FIREBASE_PROJECT_NUMBER: ${{ vars.LEDGER_FIREBASE_PROJECT_NUMBER }}
+          LEDGER_FIREBASE_PREVIEW_APP_ID: ${{ vars.LEDGER_FIREBASE_PREVIEW_APP_ID }}
+          LEDGER_FIREBASE_PRODUCTION_APP_ID: ${{ vars.LEDGER_FIREBASE_PRODUCTION_APP_ID }}
+          PREVIEW_GOOGLE_SERVICE_INFO_BASE64: ${{ secrets.PREVIEW_GOOGLE_SERVICE_INFO_BASE64 }}
       - name: Archive the approved commit for iPhone
         run: bash scripts/ci/iphone-preview-sign.sh archive preview-source
         env:
           PREVIEW_TEAM_ID: ${{ vars.PREVIEW_TEAM_ID }}
+          PREVIEW_CATALOG_SHA256: ${{ steps.catalog.outputs.sha256 }}
           PREVIEW_CERTIFICATE_BASE64: ${{ secrets.PREVIEW_CERTIFICATE_BASE64 }}
           PREVIEW_CERTIFICATE_PASSWORD: ${{ secrets.PREVIEW_CERTIFICATE_PASSWORD }}
           PREVIEW_PROFILE_BASE64: ${{ secrets.PREVIEW_PROFILE_BASE64 }}
@@ -124,6 +141,7 @@ jobs:
       - run: python3 -B scripts/ci/iphone_preview.py comment
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIEW_CATALOG_SHA256: ${{ needs.upload.outputs.catalog_sha256 }}
           PREVIEW_VERSION: ${{ needs.upload.outputs.version }}
           PREVIEW_BUILD: ${{ needs.upload.outputs.build }}
           PREVIEW_RUN_URL: ${{ needs.upload.outputs.run_url }}

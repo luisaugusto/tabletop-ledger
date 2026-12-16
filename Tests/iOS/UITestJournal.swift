@@ -8,6 +8,31 @@ import UIKit
 @MainActor
 enum UITestJournal {
     #if targetEnvironment(simulator)
+    // Scratch journals never use the public catalog, even while UI tests type.
+    static var gameCatalog: BGDBClient? {
+        let environment = ProcessInfo.processInfo.environment
+        let titles = environment["TABLETOP_LEDGER_TEST_CATALOG"]
+        let expansions = environment["TABLETOP_LEDGER_TEST_EXPANSIONS"]
+        guard titles != nil || expansions != nil else { return nil }
+        return BGDBClient(report: { failure in
+            precondition(expansions == "offline" && failure == .init(.transport, endpoint: .game),
+                         "Invalid catalog fixture")
+        }) { request in
+            let url = request.url!
+            let fixture: String?
+            if url.path == "/v1/suggest" {
+                fixture = titles
+            } else {
+                precondition(url.path.hasPrefix("/v1/games/"))
+                if expansions == "offline" { throw URLError(.notConnectedToInternet) }
+                fixture = expansions
+            }
+            let response = HTTPURLResponse(url: url, statusCode: fixture == nil ? 204 : 200,
+                                           httpVersion: nil, headerFields: nil)!
+            return (Data((fixture ?? "").utf8), response)
+        }
+    }
+
     static var usesSyntheticPhotoSources: Bool {
         let environment = ProcessInfo.processInfo.environment
         return environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil &&
@@ -144,12 +169,15 @@ enum UITestJournal {
         func capture(_ event: ProductEvent) {}
         func captureWriteFailure(_ operation: JournalWriteOperation) {}
         func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {}
+        func captureCatalogFailure(_ failure: CatalogFailure) {}
         func stopAndDiscard() {}
     }
 
     private struct CapturedEvent: Codable {
         struct Properties: Codable {
             let source: String?
+            let gameNameSource: String?
+            let searchOutcome: String?
         }
         let event: String
         let properties: Properties
@@ -169,7 +197,10 @@ enum UITestJournal {
             let url = URL.temporaryDirectory.appending(path: "ui-test-analytics-\(id.uuidString).json")
             if let expected = environment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] {
                 let captured = try JSONDecoder().decode([CapturedEvent].self, from: Data(contentsOf: url))
-                let events = captured.map { [$0.event, $0.properties.source].compactMap { $0 }.joined(separator: "/") }
+                let events = captured.map { event in
+                    [event.event, event.properties.source, event.properties.gameNameSource, event.properties.searchOutcome]
+                        .compactMap { $0 }.joined(separator: "/")
+                }
                 precondition(events == expected.split(separator: ",").map(String.init), "Unexpected synthetic analytics events")
                 try FileManager.default.removeItem(at: url)
                 return .disabled
@@ -179,7 +210,11 @@ enum UITestJournal {
             try JSONEncoder().encode(captured).write(to: url, options: .atomic)
             return ProductAnalytics { event in
                 let value = event.sdkCapture
-                captured.append(CapturedEvent(event: value.name, properties: .init(source: value.properties["source"] as? String)))
+                captured.append(CapturedEvent(event: value.name, properties: .init(
+                    source: value.properties["source"] as? String,
+                    gameNameSource: value.properties["game_name_source"] as? String,
+                    searchOutcome: value.properties["catalog_search_outcome"] as? String
+                )))
                 do {
                     try JSONEncoder().encode(captured).write(to: url, options: .atomic)
                 } catch {

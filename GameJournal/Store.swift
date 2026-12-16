@@ -1,6 +1,16 @@
 import Foundation
 import Observation
 
+struct SessionPhotoBaseline {
+    let ids: Set<UUID>
+    let coverID: UUID?
+
+    init(_ session: GameSession) {
+        ids = Set(session.photos.map(\.id))
+        coverID = session.coverPhotoID
+    }
+}
+
 @MainActor @Observable final class JournalStore {
     private(set) var data: JournalData
     private(set) var error: String?
@@ -35,14 +45,19 @@ import Observation
     func name(_ id: UUID) -> String { data.players.first { $0.id == id }?.name ?? "Unknown player" }
 
     func save(_ draft: GameSession, players: [Player], creationSource: SessionCreationSource = .manual,
-              photoBaseline: Set<UUID>? = nil) throws {
+              gameName: GameNameEntry? = nil, photoBaseline: SessionPhotoBaseline? = nil) throws {
         var next = data
         let key = JournalRecordKey.session(draft.id)
         guard version(for: key)?.deleted != true else { throw CocoaError(.fileNoSuchFile) }
         let existingSession = next.sessions.first(where: { $0.id == draft.id })
         var session = draft
-        session.photos = try editedPhotos(draft, previous: existingSession?.photos ?? [], baseline: photoBaseline,
+        session.photos = try editedPhotos(draft, previous: existingSession?.photos ?? [], baseline: photoBaseline?.ids,
                                           in: &next)
+        // A notes-only edit should keep a cover chosen on another device while the editor was open.
+        if let photoBaseline, draft.coverPhotoID == photoBaseline.coverID {
+            session.coverPhotoID = existingSession?.coverPhotoID
+        }
+        clearDeletedCover(in: &session, versions: next.sync?.versions)
         for player in players where !next.players.contains(where: { $0.id == player.id }) {
             let playerKey = JournalRecordKey.player(player.id)
             guard !player.isMe, version(for: playerKey)?.deleted != true else { continue }
@@ -56,8 +71,15 @@ import Observation
         try persist(next, operation: .saveSession)
         localRevision += 1
         if existingSession == nil {
-            analytics.capture(.sessionCreated(source: creationSource, scoreMode: session.scoreFormat))
+            let entry = gameName ?? (creationSource == .playAgain ? .playAgain : .manual(.notSearched))
+            analytics.capture(.sessionCreated(source: creationSource, scoreMode: session.scoreFormat,
+                                              gameName: entry, catalogLinked: session.bgdb != nil))
         }
+    }
+
+    func recordDiscard(of draft: GameSession, creationSource: SessionCreationSource) {
+        guard !data.sessions.contains(where: { $0.id == draft.id }) else { return }
+        analytics.capture(.sessionEditorDiscarded(source: creationSource))
     }
 
     func renameMe(_ name: String) throws {
@@ -197,9 +219,16 @@ import Observation
             for index in next.sessions.indices {
                 try SessionPhoto.validate(next.sessions[index].photos, for: next.sessions[index].id)
                 next.sessions[index].photos.sort(by: SessionPhoto.precedes)
+                clearDeletedCover(in: &next.sessions[index], versions: next.sync?.versions)
             }
             try persist(next)
         }
+    }
+
+    private func clearDeletedCover(in session: inout GameSession, versions: [String: JournalVersion]?) {
+        guard let id = session.coverPhotoID else { return }
+        let key = JournalRecordKey.photo(sessionID: session.id, photoID: id)
+        if versions?[key.name]?.deleted == true { session.coverPhotoID = nil }
     }
 
     private func editedPhotos(_ draft: GameSession, previous: [SessionPhoto], baseline: Set<UUID>?,

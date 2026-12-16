@@ -14,9 +14,12 @@ To install a reviewed PR on an iPhone with TestFlight, see [iPhone PR previews](
 
 - Illustrated forest-and-sun header, warm cream/forest palette, SF Symbols, terracotta action button.
 - Session history and personal statistics. On iPad, History and All Sessions show the selected session alongside the list. Narrow windows use one column. The editor and Me arrange related sections side by side when space permits.
-- Manual game title, date, reusable internal players, optional scores, multiple winner selection (including no recorded winner), optional single session rating, notes.
+- Type a game title, choose a recent game or search [The Board Game Database](https://theboardgamedb.com/). The editor shows publication years to distinguish editions. Manual entry and recent games work offline.
+- Use **Expansions played** below the game name to choose any number of linked expansions or add one by name, even offline. Tap **Done** to update the draft. Saved sessions show the names in their details. New plays start with no expansions, and statistics stay grouped by base game.
+- Date, reusable internal players, optional scores, multiple winner selection (including no recorded winner), optional single session rating, notes.
 - Read-only session detail screens with an Edit action. Unsaved changes are discarded only after confirmation.
 - Optional photo-library selection and camera capture. Images are resized to a maximum 1600 pixels and JPEG-encoded, stripping source metadata. Camera permission is requested only when you tap Take photo.
+- In the session editor, tap the **…** on a photo, choose **Set as Main Image**, and save to use it in History, All Sessions, and player history. The **Main** badge marks the selection, which defaults to the first photo. Changing the cover keeps the gallery in order and leaves recap sharing unchanged.
 - Player profiles and histories, multiple-winner-aware win rates, and head-to-head counts.
 - Local atomic JSON persistence, including photo data. New players are added to the internal list only when their session is saved. [Privacy policy](docs/privacy-policy.md)
 - Open the gear on Me to edit your display name, manage private iCloud Sync, or share usage analytics. Sync and analytics start off. [iCloud Sync](docs/icloud-sync.md) · [Product analytics](docs/product-analytics.md)
@@ -29,8 +32,20 @@ Every selected winner receives one win. Win-rate denominators include only sessi
 
 - Xcode Debug iPhone Simulator builds and model regression tests pass. Simulator resources use local ad-hoc signing.
 - Foundation tests passed: ties/multiple winners, losses, no-result exclusion, zero denominator, Codable round-trip, photo-byte round-trip, atomic disk write/read.
-- Run core tests: `swiftc GameJournal/Models.swift Tests/main.swift -o /tmp/gamejournal-tests && /tmp/gamejournal-tests`.
+- Run `bash scripts/ci/foundation-tests.sh --coverage` for model, store and catalog tests, including a simulated clock and network responses.
 - Simulator launch verified on iPhone 18 Pro / iOS 27.2: installed, launched, and visually checked the rendered home screen. The earlier CoreSimulator version mismatch is no longer blocking launch. Session detail/edit navigation, saving, cancellation, and launch animation have been checked in the simulator. Broader device testing remains pending.
+
+### Game suggestions and expansions before release
+
+- [ ] Confirm that Ledger’s intended distribution qualifies for keyless noncommercial use under the current [BGDB API terms](https://theboardgamedb.com/api-terms). Check attribution, quotas and [caching requirements](https://docs.theboardgamedb.com/guides/limits-and-caching/) before shipping.
+- [ ] In an authorized live check, paste `Dune` and `Parks Europe` once each into the editor. Compare the [suggest response](https://docs.theboardgamedb.com/reference/operations/suggest_games/) with the displayed games and years. Check that expansion-only matches stay out of the list. Stop on a rate limit. Automated tests use synthetic responses.
+- [ ] During that authorized check, select one game with known expansions. Confirm that `GET /v1/games/{id}` returns the selected `data.id` and direct `data.relations.expansions` entries with `id` and `name`. Verify the individual read quota and cache headers. Check that editing a saved play offline retains its choices.
+
+### Authenticated catalog (off by default)
+
+Shared Simulator downloads and standard builds use keyless suggestions and expansion lookups. The Swift compilation condition `LEDGER_ATTESTED_CATALOG` selects `POST https://api.luis.app/api/board-games` for production, Ledger Preview TestFlight and a separately enabled local Debug Simulator. The [setup and live verification guide](docs/authenticated-catalog.md) covers the two Firebase registrations, private Simulator setup, backend requirements and rollout checks.
+
+Each authenticated request sends a current Firebase App Check token and a JSON body with the search text or the selected game’s BGDB UUID. Searches require at least two trimmed characters, at most 100 UTF-16 code units and no control characters. If proof or a request fails, recent titles and manual saves still work. The app never retries through another endpoint. A 401 requests fresh proof on the next read. A 429 pauses the affected operation across editors for `Retry-After`.
 
 ## Preparing the iPad listing
 
@@ -44,7 +59,7 @@ The [production TestFlight workflow guide](docs/testflight.md) covers the daily 
 
 ## Intentionally not done yet
 
-- A backend, user accounts, game lookup/autofill, team management, monetization.
+- Authenticated catalog rollout, user accounts, team management, monetization.
 - Public App Store release and support page.
 - End-to-end device validation of camera, Photos picker, keyboard behavior, accessibility/Dynamic Type, and relaunch persistence.
 - Session deletion/export and player merging. Existing records can be edited.

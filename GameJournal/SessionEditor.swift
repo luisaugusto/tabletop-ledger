@@ -6,17 +6,16 @@ import PostHog
 struct SessionEditor: View {
     private enum PhotoSource: String { case library, camera }
 
-    private struct SubtotalField: Hashable {
-        let entryID: UUID
-        let categoryID: UUID
-    }
-
     @Environment(JournalStore.self) var store
     @Environment(\.dismiss) var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State var session: GameSession
     @State var players: [Player]
     @State private var selectedScoreFormat: ScoreFormat
+    @Environment(\.gameCatalog) private var gameCatalog
+    @State private var titleSearch = GameTitleSearch()
+    @State private var expansionLookup = ExpansionLookup()
+    @State private var showingExpansions = false
     @FocusState private var gameNameFocused: Bool
     @State private var expandedEntryID: UUID?
     @State private var showingCategories = false
@@ -34,7 +33,7 @@ struct SessionEditor: View {
 
     private let creationSource: SessionCreationSource
     private let onSave: (UUID) -> Void
-    private let photoBaseline: Set<UUID>
+    private let photoBaseline: SessionPhotoBaseline
 
     init(
         session: GameSession,
@@ -45,7 +44,7 @@ struct SessionEditor: View {
         _session = State(initialValue: session)
         _players = State(initialValue: players)
         _selectedScoreFormat = State(initialValue: session.scoreFormat)
-        photoBaseline = Set(session.photos.map(\.id))
+        photoBaseline = SessionPhotoBaseline(session)
         self.creationSource = creationSource
         self.onSave = onSave
     }
@@ -60,7 +59,19 @@ struct SessionEditor: View {
                     VStack(alignment: .leading, spacing: 22) {
                         columns {
                             VStack(alignment: .leading, spacing: 22) {
-                                section("Game name") { gameNameField }
+                                section("Game name") {
+                                    gameNameField
+                                    if !session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        ExpansionRow(session: session) {
+                                            finishTitleEntry()
+                                            expansionLookup.select(session.bgdb, catalog: gameCatalog)
+                                            showingExpansions = true
+                                        }
+                                        .sheet(isPresented: $showingExpansions, onDismiss: expansionLookup.cancel) {
+                                            ExpansionPicker(session: $session, lookup: expansionLookup)
+                                        }
+                                    }
+                                }
                                 section("Date") {
                                     DatePicker("Played on", selection: $session.date, displayedComponents: .date)
                                         .datePickerStyle(.compact)
@@ -107,9 +118,9 @@ struct SessionEditor: View {
         .alert("Discard unsaved changes?", isPresented: $discard) {
             Button("Discard changes", role: .destructive) {
                 photoWork?.cancel()
-                if isNewSession {
-                    store.analytics.capture(.sessionEditorDiscarded(source: creationSource))
-                }
+                titleSearch.cancel()
+                expansionLookup.cancel()
+                store.recordDiscard(of: session, creationSource: creationSource)
                 dismiss()
             }
             Button("Keep editing", role: .cancel) {}
@@ -133,7 +144,12 @@ struct SessionEditor: View {
 
     private var photoSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SessionGallery(photos: session.photos) { id in session.photos.removeAll { $0.id == id } }
+            SessionGallery(photos: session.photos, coverID: session.coverPhoto?.id) { id in
+                session.coverPhotoID = id
+            } remove: { id in
+                session.photos.removeAll { $0.id == id }
+                if session.coverPhotoID == id { session.coverPhotoID = nil }
+            }
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
             layout {
@@ -246,12 +262,24 @@ struct SessionEditor: View {
 
     private var gameNameField: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("e.g. Everdell", text: $session.game)
+            TextField("e.g. Everdell", text: Binding(get: { session.game }, set: { value in
+                // Only typing starts a title search. Expansion reads require a selected link.
+                guard session.game != value else { return }
+                session.game = value
+                // Trimming a linked title preserves its selection and attribution.
+                guard session.bgdb == nil else { return }
+                expansionLookup.cancel()
+                titleSearch.update(value, catalog: gameNameFocused ? gameCatalog : nil)
+            }))
                 .accessibilityLabel("Game name")
                 .textInputAutocapitalization(.words)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
-                .onSubmit { gameNameFocused = false }
+                .onSubmit { finishTitleEntry() }
+                .onChange(of: gameNameFocused) { _, focused in
+                    if !focused { titleSearch.cancel() }
+                }
+                .onDisappear { titleSearch.cancel() }
                 .focused($gameNameFocused)
                 .padding(13)
                 .background(.white.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
@@ -264,13 +292,40 @@ struct SessionEditor: View {
             if gameNameFocused {
                 let titles = GameSession.recentTitles(in: store.data.sessions, matching: session.game)
                 if !titles.isEmpty {
-                    GameTitleSuggestions(heading: "Recent games", titles: titles) { title in
-                        session.game = title
-                        gameNameFocused = false
+                    Label("Recent games", systemImage: "clock")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.forest)
+                        .accessibilityAddTraits(.isHeader)
+                    GameTitleSuggestions(titles: titles) { selectTitle($0, from: .recent) }
+                }
+                if !titleSearch.matches.isEmpty {
+                    CatalogAttribution()
+                    GameTitleSuggestions(titles: titleSearch.matches) { selectTitle($0, from: .catalog) }
+                        .onAppear { titleSearch.didShowMatches() }
+                } else if let gameCatalog {
+                    Group {
+                        if gameCatalog.usesBackend {
+                            Text("Searches go through Ledger’s server to [The Board Game Database](https://theboardgamedb.com/).")
+                        } else {
+                            Text("Searches go to [The Board Game Database](https://theboardgamedb.com/).")
+                        }
                     }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private func selectTitle(_ suggestion: GameTitleSuggestion, from list: GameTitleSearch.Selection) {
+        titleSearch.select(suggestion, from: list, in: &session)
+        gameNameFocused = false
+        expansionLookup.select(session.bgdb, catalog: gameCatalog)
+    }
+
+    private func finishTitleEntry() {
+        titleSearch.cancel()
+        gameNameFocused = false
     }
 
     private func playersAndScores(scroll: ScrollViewProxy) -> some View {
@@ -301,7 +356,7 @@ struct SessionEditor: View {
         }
         .onChange(of: selectedScoreFormat) { _, format in
             guard format != session.scoreFormat else { return }
-            guard session.scoreFormat == .single || validateSubtotals() else {
+            guard validateSubtotals() else {
                 selectedScoreFormat = session.scoreFormat
                 return
             }
@@ -320,7 +375,7 @@ struct SessionEditor: View {
             set: { if !$0 { playerToRemove = nil } }
         ), presenting: playerToRemove) { entry in
             Button("Remove player", role: .destructive) {
-                session.entries.removeAll { $0.id == entry.id }
+                session.removeEntry(entry.id)
                 PostHogSDK.shared.capture("player_removed_from_session", properties: ["player_count": session.entries.count])
                 if expandedEntryID == entry.id { expandedEntryID = nil }
             }
@@ -554,34 +609,30 @@ struct SessionEditor: View {
     }
 
     private func addPlayer(_ player: Player) {
-        guard !session.entries.contains(where: { $0.playerID == player.id }) else { return }
+        guard session.addPlayer(player.id) else { return }
         let isNewPlayer = !players.contains(where: { $0.id == player.id })
         if isNewPlayer { players.append(player) }
-        session.entries.append(Entry(playerID: player.id))
         PostHogSDK.shared.capture("player_added_to_session", properties: ["source": "search", "is_new_player": isNewPlayer, "player_count": session.entries.count])
     }
 
     private func validateSubtotals() -> Bool {
-        for entry in session.entries {
-            if let category = session.scoreCategories.first(where: { entry.subtotal(for: $0.id) == .invalid }) {
-                focusedSubtotal = nil
-                expandedEntryID = entry.id
-                subtotalToReveal = SubtotalField(entryID: entry.id, categoryID: category.id)
-                return false
-            }
-        }
-        return true
+        guard let field = session.blockingSubtotal else { return true }
+        focusedSubtotal = nil
+        expandedEntryID = field.entryID
+        subtotalToReveal = field
+        return false
     }
 
     private func save() {
         guard !preparingPhotos else { return }
         session.game = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
-        guard session.scoreFormat == .single || validateSubtotals() else { return }
+        guard validateSubtotals() else { return }
         let isEdit = store.data.sessions.contains { $0.id == session.id }
         do {
             let sessionPlayers = players.filter { player in session.entries.contains { $0.playerID == player.id } }
             try store.save(session, players: sessionPlayers, creationSource: creationSource,
+                           gameName: titleSearch.gameNameEntry(for: session.game),
                            photoBaseline: isEdit ? photoBaseline : nil)
             if isEdit { PostHogSDK.shared.capture("session_saved", properties: [
                 "is_edit": isEdit,
@@ -596,6 +647,8 @@ struct SessionEditor: View {
                 "is_edit": isEdit,
                 "player_count": session.entries.count
             ])
+            titleSearch.cancel()
+            expansionLookup.cancel()
             onSave(session.id)
             dismiss()
         } catch {
@@ -709,35 +762,27 @@ private struct ScoreCategoriesSheet: View {
     }
 }
 
-struct GameTitleSuggestions: View {
-    let heading: LocalizedStringKey
-    let titles: [String]
-    let select: (String) -> Void
+private struct GameTitleSuggestions: View {
+    let titles: [GameTitleSuggestion]
+    let select: (GameTitleSuggestion) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(heading, systemImage: "clock")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Theme.forest)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.top, 2)
-            SuggestionFlow {
-                ForEach(titles, id: \.self) { title in
-                    Button { select(title) } label: {
-                        Text(title)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Theme.ink)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .frame(minHeight: 44)
-                            .background(Theme.sage, in: RoundedRectangle(cornerRadius: 12))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: title))
+        SuggestionFlow {
+            ForEach(titles) { title in
+                Button { select(title) } label: {
+                    Text(verbatim: title.label)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.ink)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 44)
+                        .background(Theme.sage, in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: title.label))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

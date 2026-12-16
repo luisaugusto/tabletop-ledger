@@ -1,219 +1,402 @@
 import XCTest
+import UIKit
 
 @MainActor
 final class SessionEditorUITests: XCTestCase {
-    func testPhotoGallerySaveDiscardAndPaging() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_PHOTOS"] = "1"
-        app.launch()
-        defer { app.terminate() }
+    private let me = Player(name: "Me", isMe: true)
 
-        let game = "Synthetic Photo Session"
+    func testPhotoGallerySaveDiscardAndPaging() throws {
+        // Reach both detail layouts without saving a series of progressively smaller drafts.
+        let photo = SessionPhoto(data: UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12)).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 12, height: 12))
+        })
+        let single = GameSession(game: "One photo", entries: [Entry(playerID: me.id)], photos: [photo])
+        let empty = GameSession(game: "Synthetic Photo Session", entries: [Entry(playerID: me.id)])
+        let app = try launch(JournalData(players: [me], sessions: [single, empty]),
+                             environment: ["TABLETOP_LEDGER_TEST_PHOTOS": "1"])
         let editor = app.scrollViews["session-editor-scroll"]
         let editorCount = editor.staticTexts["session-photo-count"]
         let detail = app.scrollViews["session-detail-scroll"]
         let savedCount = detail.staticTexts["session-photo-count"]
-        let log = app.buttons["Log game"]
-        XCTAssertTrue(log.waitForExistence(timeout: 10))
-        log.tap()
-        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "Optional", timeout: 8))
-        let title = app.textFields["Game name"]
-        title.tap()
-        title.typeText(game + "\n")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
 
-        editor.buttons["Choose photos"].tap()
-        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
-        let first = editor.buttons["Photo 1"].identifier
-        let second = editor.buttons["Photo 2"].identifier
-        XCTAssertNotEqual(first, second)
-        let camera = editor.buttons["Take photo"]
-        camera.tap()
-        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
-        let third = editor.buttons["Photo 3"].identifier
-        XCTAssertNotEqual(third, second)
-        camera.tap()
-        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "4 attached", timeout: 8))
-        XCTAssertEqual(editor.buttons["Photo 1"].identifier, first)
-        XCTAssertEqual(editor.buttons["Photo 2"].identifier, second)
-        XCTAssertEqual(editor.buttons["Photo 3"].identifier, third)
-        attachScreenshot(of: app, named: "GH122-Session-Photo-Editor")
-
-        app.tapSaveSession()
-        XCTAssertTrue(app.navigationBars[game].waitForExistence(timeout: 8))
-        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "4 attached", timeout: 8))
-        attachScreenshot(of: app, named: "GH122-Saved-Session-Gallery")
-        detail.buttons["Photo 3"].tap()
-        XCTAssertTrue(app.navigationBars["3 of 4"].waitForExistence(timeout: 8))
-        app.swipeLeft()
-        XCTAssertTrue(app.navigationBars["4 of 4"].waitForExistence(timeout: 8))
-        XCTAssertFalse(app.buttons["Next photo"].isEnabled)
-        app.buttons["Previous photo"].tap()
-        XCTAssertTrue(app.navigationBars["3 of 4"].waitForExistence(timeout: 8))
-        app.buttons["Done"].tap()
-        XCTAssertTrue(app.navigationBars[game].waitForExistence(timeout: 8))
-
-        editSession(in: app)
-        editor.buttons["Remove photo 2"].tap()
-        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
-        XCTAssertEqual(editor.buttons["Photo 2"].identifier, third)
-        discardChanges(in: app)
-        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
-        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "4 attached", timeout: 8))
-        XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
-
-        editSession(in: app)
-        for remaining in stride(from: 3, through: 1, by: -1) {
-            editor.buttons["Remove photo 2"].tap()
-            XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "\(remaining) attached", timeout: 8))
-        }
-        app.tapSaveSession()
-        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        openSession(single, in: app)
         XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "1 attached", timeout: 8))
         XCTAssertFalse(detail.scrollViews["session-photo-strip"].exists)
-        XCTAssertEqual(detail.buttons["Photo 1"].identifier, first)
+        XCTAssertEqual(detail.buttons["Photo 1"].identifier, "session-photo-\(photo.id.uuidString)")
         detail.buttons["Photo 1"].tap()
         XCTAssertTrue(app.navigationBars["1 of 1"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["Previous photo"].exists)
         XCTAssertFalse(app.buttons["Next photo"].exists)
         app.buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars[single.game].waitForExistence(timeout: 8))
+        app.returnToHistoryFromSession()
 
+        openSession(empty, in: app)
+        XCTAssertTrue(detail.staticTexts["Players & scores"].waitForExistence(timeout: 8))
+        XCTAssertFalse(savedCount.exists)
+        XCTAssertFalse(detail.staticTexts["Session photos"].exists)
         editSession(in: app)
-        editor.buttons["Remove photo 1"].tap()
         XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "Optional", timeout: 8))
+        editor.buttons["Choose photos"].tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
+        let firstPhoto = editor.buttons["Photo 1"]
+        let secondPhoto = editor.buttons["Photo 2"]
+        let first = firstPhoto.identifier
+        let second = secondPhoto.identifier
+        XCTAssertNotEqual(first, second)
+        XCTAssertTrue(firstPhoto.isSelected)
+        XCTAssertFalse(secondPhoto.isSelected)
+
+        let firstActions = editor.buttons["Actions for photo 1"]
+        let secondActions = editor.buttons["Actions for photo 2"]
+        let setMain = app.buttons["Set as Main Image"]
+        let delete = app.buttons["Delete Image"]
+        secondActions.tap()
+        XCTAssertTrue(setMain.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(delete.isEnabled)
+        attachScreenshot(of: app, named: "GH123-Set-Main")
+        setMain.tap()
+        XCTAssertTrue(secondPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(firstPhoto.isSelected)
+        XCTAssertEqual(secondActions.value as? String, "Main image")
+        let camera = editor.buttons["Take photo"]
+        XCTAssertTrue(camera.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        camera.tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
+        let third = editor.buttons["Photo 3"].identifier
+        XCTAssertNotEqual(third, second)
+        XCTAssertTrue(secondPhoto.isSelected)
+        XCTAssertEqual(firstPhoto.identifier, first)
+        XCTAssertEqual(secondPhoto.identifier, second)
+        attachScreenshot(of: app, named: "GH122-Session-Photo-Editor")
+
         app.tapSaveSession()
         XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
-        XCTAssertTrue(app.navigationBars[game].waitForExistence(timeout: 8))
-        XCTAssertTrue(savedCount.waitForNonExistence(timeout: 8))
-        XCTAssertFalse(detail.staticTexts["Session photos"].exists)
+        XCTAssertTrue(app.navigationBars[empty.game].waitForExistence(timeout: 8))
+        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
+        XCTAssertEqual(detail.buttons["Photo 1"].identifier, first)
+        XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
+        XCTAssertEqual(detail.buttons["Photo 3"].identifier, third)
+        XCTAssertFalse(detail.buttons["Actions for photo 1"].exists)
+        attachScreenshot(of: app, named: "GH122-Saved-Session-Gallery")
+        detail.buttons["Photo 3"].tap()
+        XCTAssertTrue(app.navigationBars["3 of 3"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Next photo"].isEnabled)
+        let previous = app.buttons["Previous photo"]
+        XCTAssertTrue(previous.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        previous.tap()
+        XCTAssertTrue(app.navigationBars["2 of 3"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Next photo"].isEnabled)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars[empty.game].waitForExistence(timeout: 8))
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_JOURNAL_JSON")
+        app.launch()
+        let recent = recentSession(empty.game, in: app)
+        XCTAssertTrue(recent.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        let rowID = "all-sessions-session-\(empty.id.uuidString)"
+        attachScreenshot(of: app, named: "GH123-History")
+        let seeAll = app.buttons["See all 2 sessions"]
+        reveal(seeAll, in: app)
+        seeAll.tap()
+        let row = app.descendants(matching: .any).matching(identifier: rowID).firstMatch
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        attachScreenshot(of: app, named: "GH123-All-Sessions")
+        row.tap()
+
+        editSession(in: app)
+        XCTAssertTrue(secondPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertEqual(secondPhoto.identifier, second)
+        firstActions.tap()
+        XCTAssertTrue(setMain.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        setMain.tap()
+        XCTAssertTrue(firstPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        secondActions.tap()
+        XCTAssertTrue(delete.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        delete.tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
+        XCTAssertEqual(secondPhoto.identifier, third)
+        discardChanges(in: app)
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars[empty.game].buttons["session-actions"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
+        XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
+
+        editSession(in: app)
+        XCTAssertTrue(secondPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5), "Discard keeps the saved cover")
+        secondActions.tap()
+        let current = app.buttons["Currently the Main Image"]
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        XCTAssertFalse(current.isEnabled)
+        XCTAssertFalse(setMain.exists)
+        XCTAssertTrue(delete.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        attachScreenshot(of: app, named: "GH123-Current-Main")
+        delete.tap()
+        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
+        XCTAssertTrue(firstPhoto.isSelected)
+        XCTAssertEqual(firstPhoto.identifier, first)
+        XCTAssertEqual(secondPhoto.identifier, third)
     }
 
-    func testRecentTitlesAndManualEntry() throws {
-        continueAfterFailure = false
-        let manualTitle = "Atlas of Glass"
-        let riverglass = "Riverglass Relay"
-        let glasswind = "Glasswind Orchard"
-        let me = Player(name: "Me", isMe: true)
-        let guest = Player(name: "Calla Moss")
-        let previousPlay = Date(timeIntervalSince1970: 1_700_000_000)
-        let journal = JournalData(players: [me, guest], sessions: [
-            GameSession(game: riverglass, date: previousPlay, entries: [Entry(playerID: me.id)]),
-            GameSession(game: glasswind, date: previousPlay.addingTimeInterval(60), entries: [Entry(playerID: me.id)])
+    func testExpansionsForLinkedRecentAndOfflineEdit() throws {
+        let link = BGDBReference(id: "maple", yearPublished: 2025)
+        let prior = GameSession(game: "Maple Hollow", bgdb: link,
+                                expansions: [SessionExpansion(bgdbID: "1", name: "Garden Market")],
+                                date: .distantPast, entries: [Entry(playerID: me.id)])
+        let app = try launch(JournalData(players: [me], sessions: [prior]), environment: [
+            "TABLETOP_LEDGER_TEST_EXPANSIONS": """
+            {"data":{"id":"maple","relations":{"expansions":[
+                {"id":"1","name":"Garden Market"}, {"id":"2","name":"Lantern Walk"},
+                {"id":"3","name":"Riverboats"}, {"id":"4","name":"Spring Festival"},
+                {"id":"5","name":"Winter Lights"}
+            ]}}}
+            """
         ])
-        let seed = try JSONEncoder().encode(journal)
+        let log = app.buttons["Log game"]
+        XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        log.tap()
+        let title = app.textFields["Game name"]
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        title.tap()
+        app.buttons["Maple Hollow (2025)"].tap()
+        let row = app.buttons["Expansions played"]
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(row.value as? String, "Optional")
+        captureExpansions(app, "row")
+        row.tap()
+        let lantern = app.buttons["Lantern Walk"]
+        XCTAssertTrue(lantern.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(app.buttons["Garden Market"].isSelected)
+        XCTAssertTrue(app.links["Data from theboardgamedb.com"].exists)
+        lantern.tap()
+        app.buttons["Riverboats"].tap()
+        XCTAssertTrue(lantern.isSelected)
+        XCTAssertTrue(app.buttons["Riverboats"].isSelected)
+        captureExpansions(app, "picker")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(row.value as? String, "2 selected, Lantern Walk, Riverboats")
+        captureExpansions(app, "selected")
+        app.tapSaveSession()
+        let detail = app.scrollViews["session-detail-scroll"]
+        XCTAssertTrue(detail.staticTexts["Lantern Walk, Riverboats"].waitForExistence(timeout: 8))
 
+        app.terminate()
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_EXPANSIONS"] = "offline"
+        app.launch()
+        openSession(prior, in: app) // The first row with this title is the newly logged play.
+        editSession(in: app)
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        row.tap()
+        XCTAssertTrue(lantern.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.staticTexts["You’re offline. Your saved expansions are still here."].exists)
+        app.buttons["Riverboats"].tap()
+        enter("Solstice Pack\n", into: app.textFields["Expansion name"], in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["2 selected"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(row.value as? String, "2 selected, Lantern Walk, Solstice Pack")
+        row.tap()
+        XCTAssertTrue(lantern.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        captureExpansions(app, "offline")
+        lantern.tap()
+        app.navigationBars["Expansions played"].buttons["Cancel"].tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(row.value as? String, "2 selected, Lantern Walk, Solstice Pack")
+        app.tapSaveSession()
+        XCTAssertTrue(detail.staticTexts["Lantern Walk, Solstice Pack"].waitForExistence(timeout: 8))
+        captureExpansions(app, "detail")
+    }
+
+    func testEmptyExpansionsAndManualTitle() throws {
+        let app = try launch(JournalData(players: [me]), environment: [
+            "TABLETOP_LEDGER_TEST_CATALOG": #"{"data":[{"kind":"game","id":"bay","name":"Willow Bay"}]}"#,
+            "TABLETOP_LEDGER_TEST_EXPANSIONS": #"{"data":{"id":"bay","relations":{"expansions":[]}}}"#
+        ])
+        let log = app.buttons["Log game"]
+        XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        log.tap()
+        let title = app.textFields["Game name"]
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        enter("Wi", into: title, in: app)
+        let game = app.buttons["Willow Bay"]
+        XCTAssertTrue(game.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        game.tap()
+        let row = app.buttons["Expansions played"]
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        row.tap()
+        let empty = app.staticTexts["No expansions listed for this game."]
+        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Add"].isEnabled)
+        captureExpansions(app, "empty")
+        let name = app.textFields["Expansion name"]
+        enter("Lighthouse", into: name, in: app)
+        app.buttons["Add"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(row.value as? String, "1 selected, Lighthouse")
+        enter("Orchard\n", into: title, in: app, replacing: "Willow Bay")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(row.value as? String, "Optional")
+        row.tap()
+        XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(empty.exists)
+        enter("The Mill\n", into: name, in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        app.tapSaveSession()
+        XCTAssertTrue(app.scrollViews["session-detail-scroll"].staticTexts["The Mill"].waitForExistence(timeout: 8))
+    }
+
+    private func captureExpansions(_ app: XCUIApplication, _ state: String) {
+        let capture = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        capture.name = "expansions-\(state)"
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    func testCatalogSelectionAndLinkedRecent() {
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"] = String(decoding: seed, as: UTF8.self)
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_CONTACTS"] = #"["Callum Alder"]"#
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
         app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = "record"
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_CATALOG"] = """
+        {"data":[
+            {"kind":"expansion","id":"extra","name":"Dune Extra"},
+            {"kind":"game","id":"edition-a","name":"Dune","yearPublished":2019},
+            {"kind":"game","id":"edition-b","name":"Dune","yearPublished":1979},
+            {"kind":"game","id":"edition-c","name":"Dune","yearPublished":1984}
+        ]}
+        """
         app.launch()
         defer { app.terminate() }
 
-        let logGame = app.buttons["Log game"]
         let title = app.textFields["Game name"]
-        let score = app.textFields["Score for Me"]
+        let choice = app.buttons["Dune (1979)"]
+        func startEntry() {
+            let log = app.buttons["Log game"]
+            XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            log.tap()
+            XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            title.tap()
+        }
+        func chooseEdition() {
+            XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            choice.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+            XCTAssertEqual(title.value as? String, "Dune")
+            XCTAssertFalse(choice.exists)
+        }
+
+        startEntry()
+        XCTAssertTrue(app.staticTexts["Searches go to The Board Game Database."].waitForExistence(timeout: 5))
+        title.typeText("Du")
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Dune (2019)"].exists)
+        XCTAssertTrue(app.buttons["Dune (1984)"].exists)
+        XCTAssertFalse(app.buttons["Dune Extra"].exists)
+        XCTAssertTrue(app.links["Data from theboardgamedb.com"].exists)
+        attachScreenshot(of: app, named: "CatalogSuggestions")
+        chooseEdition()
+        app.tapSaveSession()
+        XCTAssertTrue(app.navigationBars["Dune"].waitForExistence(timeout: 8))
+
+        app.returnToHistoryFromSession()
+        startEntry()
+        // Reuse the same edition through Recents, without typing a query.
+        chooseEdition()
+        app.tapSaveSession()
+        XCTAssertTrue(app.navigationBars["Dune"].waitForExistence(timeout: 8))
+
+        app.returnToHistoryFromSession()
+        startEntry()
+        title.typeText("Dusk")
+        XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        app.keyboards.firstMatch.buttons["Done"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        app.tapSaveSession()
+        XCTAssertTrue(app.navigationBars["Dusk"].waitForExistence(timeout: 8))
+
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_CATALOG")
+        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] = [
+            "session_created/manual/catalog_search", "session_created/manual/linked_recent",
+            "session_created/manual/manual/results_shown"
+        ].joined(separator: ",")
+        app.launch()
+        startEntry()
+        XCTAssertTrue(app.staticTexts["Recent games"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Dune (2019)"].exists)
+        chooseEdition()
+    }
+
+    func testRecentTitlesAndManualEntry() throws {
+        let riverglass = GameSession(game: "Riverglass Relay", entries: [Entry(playerID: me.id)])
+        // Exercise the wrapping layout on a phone without a second suggestion flow.
+        let glasswind = GameSession(game: "Glasswind Orchard and the Moonlit Market", entries: [Entry(playerID: me.id)])
+        let app = try launch(JournalData(players: [me], sessions: [riverglass, glasswind]))
+        let logGame = app.buttons["Log game"]
+        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        logGame.tap()
+        let title = app.textFields["Game name"]
         let recentGames = app.staticTexts["Recent games"]
         let keyboard = app.keyboards.firstMatch
-
-        func openSavedEditor() {
-            app.openSessionActionsMenu()
-            let edit = app.buttons["Edit"]
-            XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
-            edit.tap()
-            XCTAssertTrue(app.navigationBars["Edit session"].waitForExistence(timeout: 8))
-            XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
-            XCTAssertEqual(title.value as? String, manualTitle)
-            XCTAssertEqual(score.value as? String, "18")
-        }
-
-        func focusNewGameTitle() {
-            // History can be visible while the previous sheet is still dismissing.
-            XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 10))
-            logGame.tap()
-            XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
-            XCTAssertFalse(recentGames.exists)
-            title.tap()
-            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-            XCTAssertTrue(recentGames.waitForExistence(timeout: 5))
-        }
-
-        focusNewGameTitle()
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(recentGames.exists)
+        title.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertTrue(recentGames.waitForExistence(timeout: 5))
         title.typeText("gLaSs")
-        XCTAssertTrue(app.buttons[riverglass].exists)
-        XCTAssertTrue(app.buttons[glasswind].exists)
-        app.buttons[riverglass].tap()
-        XCTAssertEqual(title.value as? String, riverglass)
+        let suggestion = app.buttons[riverglass.game]
+        XCTAssertTrue(suggestion.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let other = app.buttons[glasswind.game]
+        XCTAssertTrue(other.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(suggestion.frame.intersects(other.frame))
+        suggestion.tap()
+        XCTAssertEqual(title.value as? String, riverglass.game)
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Selecting a title should dismiss the keyboard")
         XCTAssertFalse(recentGames.exists)
-        discardChanges(in: app)
 
-        focusNewGameTitle()
-        title.typeText(manualTitle)
-        XCTAssertFalse(recentGames.exists, "An unmatched title should hide suggestions")
+        let manualTitle = "Atlas of Glass"
+        enter(manualTitle, into: title, in: app, replacing: riverglass.game)
+        XCTAssertTrue(recentGames.waitForNonExistence(timeout: 5), "An unmatched title should hide suggestions")
         let done = keyboard.buttons["Done"]
         XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5))
         done.tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Done should dismiss the keyboard")
         XCTAssertEqual(title.value as? String, manualTitle)
-        XCTAssertTrue(app.buttons["Single score"].isSelected)
-        score.tap()
-        score.typeText("18\n")
-        addPlayersFromSearch(in: app)
-
         app.tapSaveSession()
         let detail = app.navigationBars[manualTitle]
-        XCTAssertTrue(detail.waitForExistence(timeout: 8))
         XCTAssertTrue(detail.staticTexts[manualTitle].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["18"].exists)
-
-        openSavedEditor()
-        title.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons[manualTitle].waitForExistence(timeout: 5))
-        title.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: manualTitle.count) + "gLaSs")
-        app.buttons[glasswind].tap()
-        XCTAssertEqual(title.value as? String, glasswind)
-        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Selecting a title should dismiss the keyboard")
-        XCTAssertFalse(recentGames.exists)
-        discardChanges(in: app)
-
-        XCTAssertTrue(detail.staticTexts[manualTitle].waitForExistence(timeout: 8),
-                      "Expected the original session detail after discarding the edit")
-        XCTAssertTrue(detail.buttons["session-actions"].firstMatch.exists)
         app.returnToHistoryFromSession()
-
-        app.terminate()
-        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_JOURNAL_JSON")
-        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_CONTACTS")
-        // The seeded sessions and the discarded edit emit no events.
-        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] = [
-            "session_editor_discarded/manual", "session_created/manual"
-        ].joined(separator: ",")
-        app.launch()
-        XCTAssertTrue(app.buttons["See all 3 sessions"].waitForExistence(timeout: 10))
-        for name in [manualTitle, riverglass, glasswind] {
+        XCTAssertTrue(app.buttons["See all 3 sessions"].waitForExistence(timeout: 8))
+        for name in [manualTitle, riverglass.game, glasswind.game] {
             XCTAssertTrue(recentSession(name, in: app).exists)
         }
-        recentSession(manualTitle, in: app).tap()
-        XCTAssertTrue(app.staticTexts["18"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["Callum Alder"].exists)
-        XCTAssertTrue(app.staticTexts["Calla Moss"].exists)
-        openSavedEditor()
-        assertBlank(app.textFields["Score for Callum Alder"])
-        discardChanges(in: app)
-        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+    }
 
-        app.tabBars.buttons["Me"].tap()
-        XCTAssertTrue(app.navigationBars["Me"].waitForExistence(timeout: 8))
-        let allSessions = app.descendants(matching: .any).matching(identifier: "profile-all-sessions").firstMatch
-        for _ in 0..<6 where !allSessions.isHittable { app.swipeUp() }
-        XCTAssertTrue(allSessions.isHittable)
-        XCTAssertEqual(allSessions.value as? String, "3 logged sessions")
+    func testPlayerSearchAddsContactAndJournalPlayer() throws {
+        let guest = Player(name: "Calla Moss")
+        let session = GameSession(game: "Synthetic roster", entries: [Entry(playerID: me.id, score: "17")])
+        let app = try launch(JournalData(players: [me, guest], sessions: [session]),
+                             environment: ["TABLETOP_LEDGER_TEST_CONTACTS": #"["Callum Alder"]"#])
+        openSession(session, in: app)
+        editSession(in: app)
+        let score = app.textFields["Score for Me"]
+        XCTAssertEqual(score.value as? String, "17")
+        enter("71\n", into: score, in: app, replacing: "17")
+        addPlayersFromSearch(in: app)
+        app.tapSaveSession()
+        XCTAssertTrue(app.scrollViews["session-editor-scroll"].waitForNonExistence(timeout: 8))
+        let detail = app.scrollViews["session-detail-scroll"]
+        XCTAssertTrue(detail.staticTexts["71"].waitForExistence(timeout: 8))
+        XCTAssertTrue(detail.staticTexts["Callum Alder"].exists)
+        XCTAssertTrue(detail.staticTexts["Calla Moss"].exists)
+        XCTAssertEqual(detail.staticTexts.matching(identifier: "No score").count, 2)
     }
 
     private func addPlayersFromSearch(in app: XCUIApplication) {
@@ -251,6 +434,28 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(journalMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
         journalMatch.tap()
         assertBlank(app.textFields["Score for Calla Moss"])
+    }
+
+    private func launch(_ journal: JournalData, environment: [String: String] = [:]) throws -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment = environment
+        // Seed once so relaunches exercise the journal saved by the editor.
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"] = String(decoding: try JSONEncoder().encode(journal), as: UTF8.self)
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
+        app.launch()
+        addTeardownBlock { app.terminate() }
+        return app
+    }
+
+    private func openSession(_ session: GameSession, in app: XCUIApplication) {
+        let row = recentSession(session.game, in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        reveal(row, in: app)
+        row.tap()
+        XCTAssertTrue(app.navigationBars[session.game].waitForExistence(timeout: 8))
     }
 
     private func recentSession(_ title: String, in app: XCUIApplication) -> XCUIElement {

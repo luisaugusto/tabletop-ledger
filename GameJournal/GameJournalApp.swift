@@ -13,10 +13,15 @@ private extension EnvironmentValues {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var gameCatalog: BGDBClient? = nil
+}
+
 @main struct GameJournalApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: JournalStore
     @State private var sync: JournalSync
+    private let catalog: BGDBClient?
 
     init() {
         #if DEBUG
@@ -24,7 +29,9 @@ private extension EnvironmentValues {
             _store = State(initialValue: store)
             #if targetEnvironment(simulator)
             let cloud = SimulatorJournalCloud()
+            catalog = UITestJournal.gameCatalog
             #else
+            catalog = nil
             let cloud = CloudKitJournal(containerID: nil)
             #endif
             _sync = State(initialValue: JournalSync(store: store, cloud: cloud))
@@ -41,6 +48,7 @@ private extension EnvironmentValues {
         #else
         let containerID = Bundle.main.object(forInfoDictionaryKey: "JournalCloudContainer") as? String
         #endif
+        catalog = .live(consent: store.analytics.consent)
         _store = State(initialValue: store)
         _sync = State(initialValue: JournalSync(store: store, cloud: CloudKitJournal(containerID: containerID)))
     }
@@ -50,6 +58,7 @@ private extension EnvironmentValues {
             let journal = LaunchExperience {
                 JournalTabs(sync: sync)
             }
+            .environment(\.gameCatalog, catalog)
             .environment(store).tint(Theme.forest).preferredColorScheme(.light)
             .alert("Journal unavailable", isPresented: Binding(get: { store.error != nil }, set: { _ in })) { Button("OK") {} } message: { Text(store.error ?? "") }
             .task(id: scenePhase) {
@@ -278,8 +287,16 @@ struct HistoryView: View {
                 history
             }
         }
-        .onChange(of: isHistoryRoot) { _, atRoot in
-            if !atRoot { analyticsPromptVisible = false }
+        .onChange(of: isHistoryRoot && launchFinished && scenePhase == .active && store.error == nil,
+                  initial: true) { _, ready in
+            if ready, store.analytics.consent?.choice == .unprompted {
+                analyticsPromptVisible = true
+            }
+        }
+        .sheet(isPresented: $analyticsPromptVisible) {
+            if let consent = store.analytics.consent {
+                AnalyticsConsentSheet(consent: consent)
+            }
         }
     }
 
@@ -303,12 +320,6 @@ struct HistoryView: View {
                     .frame(height: height)
 
                     VStack(alignment: .leading, spacing: 18) {
-                        if let consent = store.analytics.consent, shouldShowAnalyticsPrompt(consent) {
-                            AnalyticsConsentPrompt(choose: consent.setSharing)
-                                .onAppear {
-                                    if consent.recordPromptShown() { analyticsPromptVisible = true }
-                                }
-                        }
                         TimelineView(.everyMinute) { context in
                             #if DEBUG && targetEnvironment(simulator)
                             let now = UITestJournal.historyReferenceDate ?? context.date
@@ -353,15 +364,6 @@ struct HistoryView: View {
             selection.open(savedSessionID)
         } else {
             path = [.session(savedSessionID)]
-        }
-    }
-
-    private func shouldShowAnalyticsPrompt(_ consent: AnalyticsConsent) -> Bool {
-        guard isHistoryRoot else { return false }
-        switch consent.choice {
-        case .unprompted: return launchFinished && scenePhase == .active
-        case .shown: return analyticsPromptVisible
-        case .declined, .granted: return false
         }
     }
 
@@ -423,6 +425,11 @@ struct HistoryView: View {
         let date = session.date
 
         return HStack(spacing: 12) {
+            if let photo = session.primaryPhoto {
+                PhotoTile(data: photo, maximumDimension: 160)
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(session.game).font(.headline).foregroundStyle(Theme.forest)
                 Text("\(date, format: .dateTime.month(.abbreviated).day()) · \(Text(players))")
@@ -788,6 +795,13 @@ struct SessionDetail: View {
                         }
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        if !session.expansions.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Expansions played", systemImage: "square.3.layers.3d.top.filled")
+                                    .font(.headline).foregroundStyle(Theme.forest)
+                                Text(verbatim: session.expansionNames)
+                            }
+                        }
                         if !session.photos.isEmpty { SessionGallery(photos: session.photos) }
                         VStack(alignment: .leading, spacing: 14) {
                             Text("Players & scores").font(.headline)

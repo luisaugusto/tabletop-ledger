@@ -2,6 +2,21 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>FirebaseDataCollectionDefaultEnabled</key>
+	<false/>
+	<key>FirebaseAppCheckTokenAutoRefreshEnabled</key>
+	<false/>
+	<key>LedgerCatalogFirebase</key>
+	<dict>
+		<key>ProjectID</key>
+		<string>$(LEDGER_FIREBASE_PROJECT_ID)</string>
+		<key>ProjectNumber</key>
+		<string>$(LEDGER_FIREBASE_PROJECT_NUMBER)</string>
+		<key>PreviewAppID</key>
+		<string>$(LEDGER_FIREBASE_PREVIEW_APP_ID)</string>
+		<key>ProductionAppID</key>
+		<string>$(LEDGER_FIREBASE_PRODUCTION_APP_ID)</string>
+	</dict>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>JournalCloudContainer</key>

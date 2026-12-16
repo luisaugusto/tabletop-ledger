@@ -11,6 +11,7 @@ protocol AnalyticsSink: AnyObject {
     func capture(_ event: ProductEvent)
     func captureWriteFailure(_ operation: JournalWriteOperation)
     func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep)
+    func captureCatalogFailure(_ failure: CatalogFailure)
     func stopAndDiscard()
 }
 
@@ -74,6 +75,11 @@ final class AnalyticsConsent {
         guard isSharing, let sink else { return false }
         sink.captureSyncFailure(code, step: step)
         return true
+    }
+
+    func captureCatalogFailure(_ failure: CatalogFailure) {
+        guard isSharing else { return }
+        sink?.captureCatalogFailure(failure)
     }
 
     private func save(_ choice: Choice) {

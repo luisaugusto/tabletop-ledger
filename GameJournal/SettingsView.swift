@@ -31,18 +31,20 @@ struct SettingsView: View {
                 SyncSettingsLink(sync: sync)
             }
 
-            if let consent = store.analytics.consent {
-                Section {
+            Section {
+                if let consent = store.analytics.consent {
                     Toggle("Share usage analytics", isOn: Binding(get: { consent.isSharing }, set: consent.setSharing))
                         .accessibilityIdentifier("share-usage-analytics")
-                        .accessibilityHint("Shares app usage and diagnostic data with PostHog.")
-                } header: {
-                    Text("Privacy")
-                } footer: {
-                    VStack(alignment: .leading, spacing: 12) {
-                        AnalyticsDisclosure()
-                        Text("Player names, scores, notes, and photos stay in your journal. You can turn sharing off here anytime.")
-                    }
+                        .accessibilityHint("Shares app usage and diagnostics to help improve Ledger.")
+                }
+                PrivacyPolicyLink(fillsRow: true)
+            } header: {
+                Text("Privacy")
+            } footer: {
+                if store.analytics.consent != nil {
+                    Text("Sharing app usage and diagnostics helps improve Ledger. It’s optional and excludes your journal contents.")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink.opacity(0.8))
                 }
             }
         }
@@ -76,11 +78,32 @@ struct SettingsView: View {
     }
 }
 
+struct PrivacyPolicyLink: View {
+    static let destination = URL(string: "https://tabletop-ledger.github.io/tabletop-ledger/privacy/")!
+    var fillsRow = false
+
+    var body: some View {
+        Link(destination: Self.destination) {
+            HStack(spacing: 8) {
+                Text("Privacy Policy").underline(!fillsRow)
+                if fillsRow { Spacer() }
+                Image(systemName: "arrow.up.right")
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.forest)
+            .frame(minHeight: fillsRow ? nil : 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityHint("Opens in your browser.")
+    }
+}
+
 #if DEBUG
 private final class PreviewAnalyticsSink: AnalyticsSink {
     func capture(_ event: ProductEvent) {}
     func captureWriteFailure(_ operation: JournalWriteOperation) {}
     func captureSyncFailure(_ code: JournalSyncDiagnostic, step: JournalSyncStep) {}
+    func captureCatalogFailure(_ failure: CatalogFailure) {}
     func stopAndDiscard() {}
 }
 

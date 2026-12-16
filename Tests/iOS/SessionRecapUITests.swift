@@ -112,8 +112,8 @@ final class SessionRecapUITests: XCTestCase {
         app.terminate()
         app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] = [
             "play_again_used", "session_editor_discarded/play_again",
-            "play_again_used", "session_created/play_again",
-            "session_editor_discarded/manual", "session_created/manual"
+            "play_again_used", "session_created/play_again/play_again",
+            "session_editor_discarded/manual", "session_created/manual/manual/not_searched"
         ].joined(separator: ",")
         app.launch()
         XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 15),
@@ -124,15 +124,10 @@ final class SessionRecapUITests: XCTestCase {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "72", "65", " \t "],
                                   winners: [0, 1], photo: boardPhoto())
         let app = try launch(journalWith: [session], analytics: "consent")
-        let decline = app.buttons["Not now"]
-        XCTAssertTrue(decline.waitForExistence(timeout: 10))
-        for _ in 0..<6 {
-            if decline.isHittable { break }
-            app.swipeUp()
-        }
-        XCTAssertTrue(decline.isHittable)
-        decline.tap()
-        XCTAssertTrue(decline.waitForNonExistence(timeout: 8))
+        let skip = app.buttons["Skip for now"]
+        XCTAssertTrue(skip.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        skip.tap()
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 8))
         openSavedSession(session, in: app)
         tapSessionAction("Share recap", in: app)
         let image = app.images["recap-preview-image"]
@@ -179,7 +174,7 @@ final class SessionRecapUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(historyRow(for: session, in: app).wait(for: \.isHittable, toEqual: true, timeout: 15),
                       "Expected the seed session after the app verified the saved journal bytes")
-        XCTAssertFalse(app.buttons["Close analytics prompt"].exists)
+        XCTAssertFalse(app.staticTexts["Share analytics?"].exists)
     }
 
     private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,

@@ -10,6 +10,89 @@ import UniformTypeIdentifiers
 /// explicit synthetic URLs; these tests never open the default journal URL.
 @MainActor
 final class ApplicationTests: XCTestCase {
+    func testCatalogRouteAndSimulatorProof() async {
+        #if LEDGER_ATTESTED_CATALOG
+        XCTAssertTrue(BGDBClient.live(consent: nil).usesBackend)
+        #else
+        XCTAssertFalse(BGDBClient.live(consent: nil).usesBackend)
+        #endif
+
+        #if LEDGER_ATTESTED_CATALOG && DEBUG && targetEnvironment(simulator) && LEDGER_LOCAL_CATALOG_DEBUG
+        // Do not initialize the SDK or request a real debug token in tests.
+        XCTAssertEqual(CatalogAppCheck.configuration?.provider, .simulatorDebug)
+        #elseif targetEnvironment(simulator)
+        guard CatalogAppCheck.configuration == nil else {
+            return XCTFail("Unexpected provider in a Simulator build without local opt-in")
+        }
+        var failures: [CatalogFailure] = []
+        let catalog = BGDBClient(route: .backend(token: CatalogAppCheck.token), report: { failures.append($0) }) { _ in
+            XCTFail("A Simulator without local opt-in must not send a request")
+            throw URLError(.cancelled)
+        }
+        let results = await catalog.suggestions(for: "Synthetic title")
+        XCTAssertEqual(results, .unavailable)
+        XCTAssertEqual(failures, [.init(.unavailable)])
+        #endif
+    }
+
+    func testCatalogRegistrations() throws {
+        let preview = "app.luis.GameJournal.preview"
+        let production = "app.luis.GameJournal"
+        let pins = ["ProjectID": "synthetic-ledger", "ProjectNumber": "123",
+                    "PreviewAppID": "1:123:ios:aa", "ProductionAppID": "1:123:ios:bb"]
+        let previewPlist = ["PROJECT_ID": "synthetic-ledger", "GCM_SENDER_ID": "123",
+                            "BUNDLE_ID": preview, "GOOGLE_APP_ID": "1:123:ios:aa", "API_KEY": "synthetic"]
+        var productionPlist = previewPlist
+        productionPlist["BUNDLE_ID"] = production
+        productionPlist["GOOGLE_APP_ID"] = "1:123:ios:bb"
+
+        func accepts(_ provider: CatalogAppCheck.Provider, _ bundleID: String?, _ registration: [String: Any],
+                     settings: [String: String]? = nil) throws -> Bool {
+            let data = try PropertyListSerialization.data(fromPropertyList: registration, format: .xml, options: 0)
+            guard let options = CatalogAppCheck.options(for: provider, bundleID: bundleID,
+                                                        pins: settings ?? pins, plist: data) else { return false }
+            XCTAssertEqual(options.bundleID, bundleID)
+            XCTAssertEqual(options.googleAppID, registration["GOOGLE_APP_ID"] as? String)
+            XCTAssertEqual(options.projectID, pins["ProjectID"])
+            XCTAssertEqual(options.gcmSenderID, pins["ProjectNumber"])
+            return true
+        }
+
+        XCTAssertTrue(try accepts(.appAttest, production, productionPlist))
+        XCTAssertTrue(try accepts(.appAttest, preview, previewPlist))
+        XCTAssertTrue(try accepts(.simulatorDebug, preview, previewPlist))
+        XCTAssertFalse(try accepts(.simulatorDebug, production, productionPlist))
+        XCTAssertFalse(try accepts(.appAttest, production, previewPlist))
+        XCTAssertFalse(try accepts(.appAttest, preview, productionPlist))
+        XCTAssertFalse(try accepts(.simulatorDebug, preview, productionPlist))
+        XCTAssertFalse(try accepts(.appAttest, nil, productionPlist))
+        var other = productionPlist
+        other["BUNDLE_ID"] = production + ".other"
+        XCTAssertFalse(try accepts(.appAttest, other["BUNDLE_ID"], other))
+
+        for (key, value) in [("GOOGLE_APP_ID", "1:123:ios:bb"), ("GOOGLE_APP_ID", "1:123:ios:cc"),
+                             ("PROJECT_ID", "other"), ("GCM_SENDER_ID", "456"), ("API_KEY", "")] {
+            var wrong = previewPlist
+            wrong[key] = value
+            XCTAssertFalse(try accepts(.appAttest, preview, wrong))
+            XCTAssertFalse(try accepts(.simulatorDebug, preview, wrong))
+        }
+        for key in previewPlist.keys {
+            var incomplete: [String: Any] = previewPlist
+            incomplete.removeValue(forKey: key)
+            XCTAssertFalse(try accepts(.simulatorDebug, preview, incomplete))
+            incomplete[key] = 123
+            XCTAssertFalse(try accepts(.appAttest, preview, incomplete))
+        }
+        for value in ["", "1:456:ios:aa", "1:123:ios:aa", "1:123:ios:invalid"] {
+            var wrong = pins
+            wrong["ProductionAppID"] = value
+            XCTAssertFalse(try accepts(.appAttest, preview, previewPlist, settings: wrong))
+        }
+        XCTAssertFalse(try accepts(.appAttest, preview, previewPlist, settings: [:]))
+        XCTAssertNil(CatalogAppCheck.options(for: .appAttest, bundleID: production, pins: pins, plist: Data()))
+    }
+
     private func scratch() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -112,6 +195,13 @@ final class ApplicationTests: XCTestCase {
 
         try session.appendPhoto(Data(repeating: 0x10, count: SessionPhoto.maxBytes))
         try session.appendPhoto(Data([0x12, 0x45]))
+        session.coverPhotoID = session.photos.last?.id
+        session.selectGame(GameTitleSuggestion(name: session.game, bgdb: BGDBReference(id: "base", yearPublished: nil)))
+        session.expansions = [SessionExpansion(bgdbID: "linked", name: "Tower"),
+                              SessionExpansion(bgdbID: nil, name: "Harbor")]
+        let selection = JournalChange(key: key, version: .next(after: version), value: .session(session.withoutPhotos))
+        try CloudKitJournal.encode(selection, in: record, staging: staging)
+        XCTAssertEqual(try CloudKitJournal.change(from: record, key: key), selection)
         for attachment in session.photos {
             let key = JournalRecordKey.photo(sessionID: session.id, photoID: attachment.id)
             let record = CKRecord(recordType: "LedgerRecord", recordID: CKRecord.ID(recordName: key.name))
@@ -260,6 +350,43 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNotEqual(emptyPlayers, try render(PlayersView().environment(store)))
     }
 
+    func testSessionListsRenderCoverAfterSyncAndReopen() async throws {
+        let root = try scratch()
+        let source = JournalStore(url: root.appendingPathComponent("source.json"))
+        let destination = root.appendingPathComponent("destination.json")
+        let receiver = JournalStore(url: destination)
+        let cloud = SyntheticJournalCloud()
+        let upload = JournalSync(store: source, cloud: cloud)
+        let download = JournalSync(store: receiver, cloud: cloud)
+        var session = GameSession(game: "Synthetic covers", entries: [Entry(playerID: source.me.id)])
+        for color in [UIColor.orange, UIColor.blue] {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).pngData { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+            }
+            try session.appendPhoto(image)
+        }
+        try source.save(session, players: [])
+        try await upload.turnOn(expectedAccount: nil)
+        try await download.turnOn(expectedAccount: nil)
+        await upload.refresh()
+        await download.refresh()
+        let history = try render(HistoryView(path: .constant([]), openMe: {}).environment(receiver))
+        let all = try render(NavigationStack { AllSessionsView() }.environment(receiver))
+        let player = try render(NavigationStack { PlayerDetail(player: receiver.me) }.environment(receiver))
+
+        session.coverPhotoID = session.photos[1].id
+        try source.save(session, players: [])
+        await upload.refresh()
+        await download.refresh()
+        let reopened = JournalStore(url: destination)
+        XCTAssertEqual(reopened.data.sessions.first?.photos, session.photos)
+        XCTAssertEqual(reopened.data.sessions.first?.primaryPhoto, session.photos[1].data)
+        XCTAssertNotEqual(history, try render(HistoryView(path: .constant([]), openMe: {}).environment(reopened)))
+        XCTAssertNotEqual(all, try render(NavigationStack { AllSessionsView() }.environment(reopened)))
+        XCTAssertNotEqual(player, try render(NavigationStack { PlayerDetail(player: reopened.me) }.environment(reopened)))
+    }
+
     func testProfileStatsCardKeepsItsHeightAtNarrowWidth() {
         let me = Player(name: "Synthetic Me", isMe: true)
         let card = StatsCard(player: me, sessions: [], linksToGames: true, onShowPlayers: {})
@@ -272,8 +399,12 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(narrow.height, wide.height, accuracy: 1)
     }
 
+    func testPrivacyPolicyLinkUsesThePublicPolicy() {
+        XCTAssertEqual(PrivacyPolicyLink.destination.absoluteString, "https://tabletop-ledger.github.io/tabletop-ledger/privacy/")
+    }
+
     func testAnalyticsPromptWrapsAtNarrowAccessibilityWidth() {
-        let prompt = AnalyticsConsentPrompt { _ in }.dynamicTypeSize(.accessibility5)
+        let prompt = AnalyticsConsentPrompt {}.dynamicTypeSize(.accessibility5)
         let host = UIHostingController(rootView: prompt)
 
         let wide = host.sizeThatFits(in: CGSize(width: 430, height: 2000))
@@ -327,9 +458,12 @@ final class ApplicationTests: XCTestCase {
 
     #if DEBUG && targetEnvironment(simulator)
     func testPostHogSDKEventMappingKeepsTheProductionEventNames() {
-        let saved = ProductEvent.sessionCreated(source: .playAgain, scoreMode: .breakdown).sdkCapture
+        let saved = ProductEvent.sessionCreated(source: .playAgain, scoreMode: .breakdown,
+                                                gameName: .playAgain, catalogLinked: true).sdkCapture
         XCTAssertEqual(saved.name, "session_created")
-        XCTAssertEqual(Set(saved.properties.keys), ["source", "score_mode"])
+        XCTAssertEqual(Set(saved.properties.keys), ["source", "score_mode", "game_name_source", "catalog_linked"])
+        XCTAssertEqual(saved.properties["game_name_source"] as? String, "play_again")
+        XCTAssertEqual(saved.properties["catalog_linked"] as? Bool, true)
         XCTAssertEqual(saved.properties["source"] as? String, "play_again")
         XCTAssertEqual(saved.properties["score_mode"] as? String, "breakdown")
         let replay = ProductEvent.playAgainUsed.sdkCapture
@@ -455,6 +589,8 @@ final class ApplicationTests: XCTestCase {
             $0.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
         }
         try gallery.appendPhoto(otherPhoto)
+        gallery.coverPhotoID = gallery.photos.last?.id
+        XCTAssertEqual(gallery.primaryPhoto, otherPhoto)
         let galleryRecap = SessionRecap(session: gallery, store: store)
         XCTAssertEqual(try XCTUnwrap(RecapRendering(recap: galleryRecap, includePhoto: false).output).item.data, plain.item.data)
         XCTAssertEqual(try XCTUnwrap(RecapRendering(recap: galleryRecap, includePhoto: true).output).item.data, png)

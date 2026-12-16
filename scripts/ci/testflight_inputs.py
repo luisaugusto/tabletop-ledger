@@ -13,7 +13,11 @@ APP = "app.luis.GameJournal"
 PROJECT = "GameJournal.xcodeproj"
 SCHEME = "GameJournal"
 PROJECT_ROOT_PREFIX = re.compile(r"^\$[({](?:SRCROOT|PROJECT_DIR|SOURCE_ROOT)[)}]/")
-EXPORT_OPTIONS = {
+# Retain the original recipe for existing checkpoints. The switch from
+# direct upload to local export does not change shipping inputs. The actual
+# export settings come from nomac_candidate.export_options and the audience
+# is bound separately to the catalog selection below.
+FINGERPRINT_EXPORT_OPTIONS = {
     "method": "app-store-connect",
     "destination": "upload",
     "manageAppVersionAndBuildNumber": False,
@@ -173,7 +177,7 @@ def fingerprint(root, tracked, toolchain, team, catalog=None):
                     files.add(key)
                     pending.append(key)
 
-    recipe = [archive_arguments(configuration), EXPORT_OPTIONS, toolchain, team, project, scheme]
+    recipe = [archive_arguments(configuration), FINGERPRINT_EXPORT_OPTIONS, toolchain, team, project, scheme]
     # Preserve existing keyless checkpoints. A smoke build and a distributable
     # archive with the same plist still have different export restrictions.
     if catalog:

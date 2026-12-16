@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from datetime import date
 import io
 import json
@@ -87,7 +87,7 @@ class TestFlightWorkflowTests(unittest.TestCase):
         self.assertEqual(set(workflow["on"]), {"schedule", "workflow_dispatch"})
         self.assertEqual(workflow["on"]["schedule"], [{"cron": "37 16 * * 1"}])
         self.assertEqual(workflow["permissions"], {"contents": "read"})
-        daily = load_workflow("testflight.yml")["jobs"]["upload"]
+        daily = load_workflow("testflight.yml")
         self.assertEqual(workflow["concurrency"], daily["concurrency"])
         self.assertEqual(workflow["concurrency"], {"group": "testflight-app-luis-gamejournal", "cancel-in-progress": False})
         self.assertEqual(set(workflow["jobs"]), {"candidate", "confirm"})
@@ -107,8 +107,44 @@ class TestFlightWorkflowTests(unittest.TestCase):
         self.assertEqual(confirm["steps"][-1]["env"]["RELEASE_INTENT"], "${{ needs.candidate.outputs.intent }}")
         self.assertEqual(confirm["steps"][-1]["env"]["RELEASE_DRAFT"], "${{ needs.candidate.outputs.draft }}")
 
+    def test_daily_delivery_is_direct_protected_and_holds_the_lock_through_linux_confirmation(self):
+        workflow = load_workflow("testflight.yml")
+        self.assertEqual(set(workflow["on"]), {"schedule", "workflow_dispatch"})
+        self.assertEqual(workflow["on"]["schedule"], [{"cron": "23 17 * * *"}])
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(set(workflow["jobs"]), {"upload", "confirm"})
+        self.assertNotIn("release_candidate", json.dumps(workflow).lower())
+        self.assertNotIn("RELEASE_DRAFT", json.dumps(workflow))
+        upload, confirm = workflow["jobs"]["upload"], workflow["jobs"]["confirm"]
+        self.assertNotIn("uses", upload)
+        self.assertEqual(upload["runs-on"], "nomac")
+        self.assertEqual(upload["if"], load_workflow("monday-release.yml")["jobs"]["candidate"]["if"])
+        self.assertEqual(upload["permissions"], {"actions": "read", "contents": "read", "id-token": "write"})
+        self.assertEqual(upload["steps"][0]["with"], {"ref": "refs/heads/main", "fetch-depth": 0,
+                                                     "persist-credentials": False})
+        self.assertEqual(upload["outputs"], {name: "${{ steps.plan.outputs." + name + " }}"
+                                             for name in ("planner", "intent", "confirm")})
+        self.assertEqual(confirm["needs"], "upload")
+        self.assertEqual(confirm["if"], "needs.upload.outputs.confirm == 'true'")
+        self.assertEqual(confirm["runs-on"], "ubuntu-latest")
+        self.assertNotIn("id-token", confirm.get("permissions", {}))
+        self.assertEqual(confirm["steps"][0]["with"], {"ref": "${{ needs.upload.outputs.planner }}",
+                                                       "persist-credentials": False})
+        self.assertEqual(confirm["steps"][-1]["env"]["TESTFLIGHT_INTENT"], "${{ needs.upload.outputs.intent }}")
+        for name in ("ASC_INTERNAL_GROUP_ID", "LEDGER_CATALOG_INTERNAL_ONLY"):
+            self.assertEqual(confirm["steps"][-1]["env"][name], upload["env"][name])
+        for job in (upload, confirm):
+            self.assertEqual(job["environment"], "testflight-production")
+            for step in job["steps"]:
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
+
     def test_nomac_pins_inputs_send_validation_and_receipt_order(self):
-        steps = load_workflow("monday-release.yml")["jobs"]["candidate"]["steps"]
+        for filename, job in (("monday-release.yml", "candidate"), ("testflight.yml", "upload")):
+            with self.subTest(filename=filename):
+                self.check_nomac_steps(load_workflow(filename)["jobs"][job]["steps"])
+
+    def check_nomac_steps(self, steps):
         ids = {step["id"]: step for step in steps if "id" in step}
         pin = "d69b8c3c21f6ca8be9719edc2165eccbeee0473e"
         self.assertEqual([step["uses"] for step in steps if "nomac-dot-app" in step.get("uses", "")],
@@ -145,10 +181,10 @@ class TestFlightWorkflowTests(unittest.TestCase):
         opt_in = daily["on"]["workflow_dispatch"]["inputs"][name]
         self.assertEqual(opt_in["type"], "boolean")
         self.assertIs(opt_in["default"], False)
-        self.assertNotIn(name, daily["on"]["workflow_call"]["inputs"])
+        self.assertNotIn("workflow_call", daily["on"])
         self.assertNotIn(name, json.dumps(monday))
         self.assertIn(f"inputs.{name}", daily["jobs"]["upload"]["env"]["LEDGER_CATALOG_INTERNAL_ONLY"])
-        for job in (daily["jobs"]["upload"], monday["jobs"]["candidate"], monday["jobs"]["confirm"]):
+        for job in (*daily["jobs"].values(), *monday["jobs"].values()):
             approval = "LEDGER_CATALOG_APPROVED_SHA256"
             self.assertEqual(job.get("env", {}).get(approval) or job["steps"][-1]["env"][approval],
                              "${{ vars.LEDGER_CATALOG_APPROVED_SHA256 }}")
@@ -174,26 +210,19 @@ class TestFlightWorkflowTests(unittest.TestCase):
             "APPLE_DISTRIBUTION_P12_BASE64", "APPLE_DISTRIBUTION_P12_PASSWORD",
             "APPLE_PROVISIONING_PROFILE_BASE64",
         }
-        expected = {name: "${{ secrets." + name + " }}" for name in api | signing}
-        monday = load_workflow("monday-release.yml")
-        self.assertTrue(all(name not in json.dumps(monday) for name in signing))
-        for job in monday["jobs"].values():
-            self.assertNotIn("secrets.", json.dumps(job.get("env", {})))
-            for step in job["steps"]:
-                if step.get("run") in ("python3 -B scripts/ci/testflight.py plan", "python3 -B scripts/ci/testflight.py publish"):
-                    for name in api:
-                        self.assertEqual(step["env"][name], expected[name])
-                else:
-                    self.assertNotIn("secrets.", json.dumps(step))
-        declarations = delivery["on"]["workflow_call"].get("secrets", {})
-        self.assertEqual(set(declarations), set(expected))
-        for name in expected:
-            self.assertIs(declarations[name]["required"], True, name)
-
-        plan = next(step for step in upload["steps"] if step.get("id") == "plan")
-        for name in api:
-            self.assertEqual(plan["env"][name], expected[name])
-        self.assertTrue(signing.isdisjoint(plan["env"]))
+        for workflow in (delivery, load_workflow("monday-release.yml")):
+            self.assertTrue(all(name not in json.dumps(workflow) for name in signing))
+            for job in workflow["jobs"].values():
+                self.assertNotIn("secrets.", json.dumps(job.get("env", {})))
+                consumers = []
+                for step in job["steps"]:
+                    if step.get("run") in ("python3 -B scripts/ci/testflight.py plan", "python3 -B scripts/ci/testflight.py publish"):
+                        consumers.append(step)
+                        for name in api:
+                            self.assertEqual(step["env"][name], "${{ secrets." + name + " }}")
+                    else:
+                        self.assertNotIn("secrets.", json.dumps(step))
+                self.assertEqual(len(consumers), 1)
 
 
 class AppLookupTests(unittest.TestCase):
@@ -325,7 +354,7 @@ class FingerprintTests(unittest.TestCase):
 def build(number, state="VALID", day=YESTERDAY):
     return {"id": f"build-{number}", "attributes": {
         "version": str(number), "processingState": state, "uploadedDate": f"{day}T17:25:00Z",
-        "usesNonExemptEncryption": False, "expired": False,
+        "usesNonExemptEncryption": False, "expired": False, "buildAudienceType": "APP_STORE_ELIGIBLE",
     }}
 
 
@@ -334,8 +363,8 @@ def current(digest, sha="a"):
             "configuration": "Release", "fingerprint": digest * 64, "sha": sha * 40}
 
 
-def notes(digest):
-    return {"attributes": {"locale": "en-US", "whatsNew": f"{testflight.PROVENANCE}{digest * 64}"}}
+def notes(digest, sha="a"):
+    return {"attributes": {"locale": "en-US", "whatsNew": f"Source commit {sha * 40}\n{testflight.PROVENANCE}{digest * 64}"}}
 
 
 def fixture_store(responses):
@@ -351,7 +380,7 @@ def write_archive_info(scratch, intent, **declaration):
     app.parent.mkdir(parents=True)
     app.write_bytes(plistlib.dumps({"CFBundleIdentifier": APP, "CFBundleVersion": intent["build"],
                                    "CFBundleShortVersionString": intent["version"],
-                                   "CFBundleExecutable": SCHEME, **declaration}))
+                                   "CFBundleExecutable": SCHEME, "JournalCloudContainer": f"iCloud.{APP}", **declaration}))
 
 
 def intent_zip(intent):
@@ -367,17 +396,35 @@ class UploadPlanTests(unittest.TestCase):
         self.store = Mock()
         self.store.builds.return_value = [self.last]
         self.store.notes.return_value = notes("a")
+        self.store.matches_version.return_value = True
         self.intents = {}
 
     def plan(self, digest, sha="a", scheduled=True):
-        return testflight.choose_upload(self.store, self.intents, current(digest, sha), "internal", scheduled, TODAY)
+        return testflight.choose_upload(self.store, self.intents, current(digest, sha), scheduled, TODAY)
 
     def test_unchanged_and_ci_only_commits_skip(self):
-        self.assertEqual(self.plan("a"), ("unchanged", None, self.last))
-        self.assertEqual(self.plan("a", sha="b"), ("unchanged", None, self.last))
+        self.assertEqual(self.plan("a"), ("confirm", dict(current("a"), build="4")))
+        self.assertEqual(self.plan("a", sha="b"), ("confirm", dict(current("a"), build="4")))
+
+    def test_reuse_preserves_the_exact_source_for_each_audience(self):
+        smoke = build(5)
+        smoke["attributes"]["buildAudienceType"] = "INTERNAL_ONLY"
+        self.store.builds.return_value = [smoke, self.last]
+        self.store.notes.side_effect = [notes("c"), notes("a", sha="f")]
+        self.assertEqual(self.plan("a", sha="b"), ("confirm", dict(current("a", sha="f"), build="4")))
+        self.store.notes.side_effect = None
+        self.store.notes.return_value = notes("a")
+        self.store.builds.return_value = [self.last]
+        self.store.matches_version.return_value = False
+        with self.assertRaisesRegex(ValueError, "exact iOS version"):
+            self.plan("a")
+        self.store.notes.return_value = None
+        self.intents["4"] = dict(current("a"), build="4", reserved=YESTERDAY)
+        with self.assertRaisesRegex(ValueError, "previously reserved"):
+            self.plan("a")
 
     def test_multiple_merges_are_batched_and_manual_can_upload_later_changes(self):
-        decision, intent, _ = self.plan("d", sha="d")
+        decision, intent = self.plan("d", sha="d")
         self.assertEqual(decision, "new")
         self.assertEqual((intent["build"], intent["sha"]), ("5", "d" * 40))
         self.store.builds.return_value.insert(0, build(5, day=TODAY))
@@ -386,48 +433,53 @@ class UploadPlanTests(unittest.TestCase):
         self.assertEqual(self.plan("e", sha="e", scheduled=False)[1]["build"], "6")
 
     def test_failed_upload_keeps_checkpoint_and_unaccepted_retry_reuses_reservation(self):
-        _, intent, _ = self.plan("b", sha="b")
+        _, intent = self.plan("b", sha="b")
         self.intents["5"] = intent
-        self.assertEqual(self.plan("a")[0], "unchanged")
-        self.assertEqual(self.plan("b", sha="c"), ("retry", intent, None))
+        self.assertEqual(self.plan("a")[0], "confirm")
+        self.assertEqual(self.plan("b", sha="c"), ("retry", intent))
         self.assertEqual(self.plan("c")[0], "daily-limit")
         self.store.builds.return_value.insert(0, build(5, state="INVALID", day=TODAY))
-        self.assertEqual(self.plan("a")[0], "unchanged")
+        self.assertEqual(self.plan("a")[0], "confirm")
         self.assertEqual(self.plan("b", scheduled=False)[1]["build"], "6")
 
     def test_partial_delivery_recovers_without_another_archive(self):
-        _, intent, _ = self.plan("b", sha="b")
+        _, intent = self.plan("b", sha="b")
         self.intents["5"] = intent
         received = build(5, state="PROCESSING", day=TODAY)
         processed = build(5, day=TODAY)
         self.store.builds.side_effect = [[received, self.last], [received], [processed]]
         self.store.matches_version.return_value = True
         self.store.notes.return_value = notes("b")
-        with patch.object(testflight.time, "sleep"):
-            self.assertEqual(self.plan("b"), ("unchanged", None, processed))
-        self.store.distribute.assert_called_once_with(processed, intent, "internal")
+        decision, delivery = self.plan("b", sha="c")
+        self.assertEqual((decision, delivery["sha"], delivery["build"]), ("confirm", intent["sha"], "5"))
+        self.store.distribute.assert_not_called()
+        with patch.object(testflight.time, "sleep") as sleep:
+            self.assertEqual(testflight.publish(self.store, delivery, "internal"), processed)
+        sleep.assert_called_once()
+        self.store.distribute.assert_called_once_with(processed, delivery, "internal")
 
     def test_internal_only_requires_apple_confirmation_even_on_reuse(self):
         intent = dict(current("a"), build="4", catalog={"firebase_sha256": "d" * 64, "internal_only": True})
         for audience in (None, "APP_STORE_ELIGIBLE"):
             with self.subTest(audience=audience), patch.dict(self.last["attributes"], buildAudienceType=audience):
                 with self.assertRaisesRegex(ValueError, "Internal Only"):
-                    testflight.choose_upload(self.store, {}, intent, "internal", False, TODAY)
+                    testflight.choose_upload(self.store, {}, intent, False, TODAY)
                 with self.assertRaisesRegex(ValueError, "Internal Only"):
                     testflight.publish(self.store, intent, "internal", timeout=0)
         self.store.assign_internal_group.assert_not_called()
         self.store.distribute.assert_not_called()
         self.last["attributes"]["buildAudienceType"] = "INTERNAL_ONLY"
-        self.assertEqual(testflight.choose_upload(self.store, {}, intent, "internal", False, TODAY)[0], "unchanged")
+        self.assertEqual(testflight.choose_upload(self.store, {}, intent, False, TODAY)[0], "confirm")
         with self.assertRaisesRegex(ValueError, "Internal Only"):
             self.plan("a")
 
     def test_keyless_run_does_not_distribute_or_retry_incomplete_internal_upload(self):
         selection = {"firebase_sha256": "a" * 64, "internal_only": True}
         self.intents["4"] = dict(current("b"), catalog=selection, build="4", reserved=YESTERDAY)
+        self.last["attributes"]["buildAudienceType"] = "INTERNAL_ONLY"
         self.intents["5"] = dict(self.intents["4"], build="5")
         self.store.notes.return_value = None
-        decision, intent, _ = self.plan("b")
+        decision, intent = self.plan("b")
         self.assertEqual((decision, intent["build"]), ("new", "6"))
         self.store.distribute.assert_not_called()
 
@@ -439,6 +491,145 @@ class UploadPlanTests(unittest.TestCase):
         self.intents["5"] = dict(current("b"), build="5", reserved=TODAY, week=YESTERDAY)
         self.assertEqual(self.plan("b")[0], "daily-limit")
         self.assertEqual(self.plan("b", scheduled=False)[1]["build"], "6")
+
+
+class DailyDeliveryTests(unittest.TestCase):
+    def setUp(self):
+        scratch = scratch_directory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.path = self.root / testflight.INTENT
+        self.summary = self.root / "summary"
+        self.outputs = self.root / "outputs"
+        self.env = {
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_OUTPUT": str(self.outputs),
+            "GITHUB_STEP_SUMMARY": str(self.summary), "RUNNER_TEMP": str(self.root),
+            "GITHUB_REPOSITORY": testflight.REPOSITORY, "GITHUB_REPOSITORY_ID": "1457903488",
+            "GITHUB_WORKFLOW_REF": f"{testflight.REPOSITORY}/{testflight.TESTFLIGHT_WORKFLOW}@refs/heads/main",
+            "GITHUB_REF": "refs/heads/main", "GITHUB_JOB": "upload", "RUNNER_ENVIRONMENT": "self-hosted",
+        }
+        self.store = Mock(spec=testflight.AppStore)
+        self.store.builds.return_value = [build(4)]
+        self.store.notes.return_value = notes("a")
+        self.store.matches_version.return_value = True
+        self.intents = Mock(spec=testflight.Intents)
+        self.intents.get.return_value = None
+        self.latest = dict(current("b", "b"), catalog=None)
+        env = patch.object(testflight.os, "environ", self.env)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def plan(self):
+        self.outputs.unlink(missing_ok=True)
+        self.path.unlink(missing_ok=True)
+        with patch.object(testflight, "command", return_value=self.latest["sha"]), \
+             patch.object(testflight, "archive_inputs", return_value=self.latest), \
+             patch.object(testflight, "require_trusted_source") as trusted, redirect_stdout(io.StringIO()):
+            testflight.plan(self.store, self.path, "staff", self.intents, self.latest["catalog"], b"private fixture")
+        output = dict(line.split("=", 1) for line in self.outputs.read_text().splitlines())
+        intent = json.loads(output["intent"])
+        trusted.assert_called_once_with(intent, self.latest["sha"])
+        self.assertEqual(intent, json.loads(self.path.read_text()))
+        self.assertNotIn("week", intent)
+        self.assertNotIn("private fixture", self.outputs.read_text())
+        self.assertEqual(output["planner"], self.latest["sha"])
+        self.assertEqual(output["confirm"], "true")
+        self.store.distribute.assert_not_called()
+        self.store.prepare_draft.assert_not_called()
+        return output, intent
+
+    def test_send_receipt_resumes_invisible_upload_then_confirms_exact_apple_build_for_each_audience(self):
+        for internal, audience in ((False, "APP_STORE_ELIGIBLE"), (True, "INTERNAL_ONLY")):
+            with self.subTest(audience=audience):
+                self.env["LEDGER_CATALOG_INTERNAL_ONLY"] = str(internal).lower()
+                self.latest = dict(current("b", "b"), catalog={"firebase_sha256": "d" * 64, "internal_only": True}
+                                   if internal else None)
+                self.store.reset_mock()
+                self.store.builds.side_effect = None
+                self.intents.get.side_effect = None
+                self.summary.unlink(missing_ok=True)
+                plan, reserved = self.plan()
+                self.assertEqual((plan["upload"], plan["reserve"], plan["receipt"]), ("true", "true", "testflight-uploaded-5"))
+                sent = dict(SENT_UPLOAD_ID="nomac-id", SENT_STATE="processing", SENT_BUNDLE=APP,
+                            SENT_VERSION=reserved["version"], SENT_BUILD=reserved["build"])
+                with patch.dict(self.env, sent), patch.object(sys, "argv", ["nomac_candidate.py", "acknowledge"]), \
+                     redirect_stdout(io.StringIO()):
+                    nomac_candidate.main()
+                # Simulate an interrupted run, then a new main commit with unchanged shipping inputs.
+                self.latest["sha"] = "c" * 40
+                self.intents.get.side_effect = [reserved, reserved]
+                plan, retry = self.plan()
+                self.intents.get.assert_called_with("5", receipt=True)
+                self.assertEqual((plan["upload"], plan["reserve"], retry), ("false", "false", reserved))
+                self.assertNotIn("receipt", plan)
+                self.assertEqual(plan["source"], "b" * 40)
+                valid = build(5)
+                valid["attributes"]["buildAudienceType"] = audience
+                self.store.builds.side_effect = [[], [build(5, "PROCESSING")], [valid]]
+                with patch.dict(self.env, GITHUB_JOB="confirm", RUNNER_ENVIRONMENT="github-hosted"), \
+                     patch.object(testflight.time, "sleep") as sleep, redirect_stdout(io.StringIO()):
+                    self.assertFalse(testflight.require_delivery_runner(confirm=True))
+                    confirmed = testflight.confirm_testflight(self.store, retry, "staff")
+                self.assertEqual(sleep.call_count, 2)
+                self.assertEqual(confirmed, valid)
+                self.store.distribute.assert_called_once_with(valid, reserved, "staff")
+                self.store.select_build.assert_not_called()
+                for value in (reserved["sha"], "0.1.0 (5)", "build-5", audience, "staff", "VALID"):
+                    self.assertIn(value, self.summary.read_text())
+
+    def test_retry_requires_identical_receipt_or_rechecks_apple_before_resending(self):
+        reserved = dict(self.latest, build="5", reserved=YESTERDAY)
+        self.intents.get.side_effect = [reserved, dict(reserved, sha="f" * 40)]
+        with self.assertRaisesRegex(ValueError, "receipt does not match"):
+            self.plan()
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.outputs.exists())
+        for visible in ([], [build(5, "PROCESSING")]):
+            with self.subTest(visible=visible):
+                self.intents.get.side_effect = [reserved, None]
+                self.store.builds.side_effect = [[build(4)], visible]
+                output, intent = self.plan()
+                self.assertEqual((output["upload"], output["reserve"]), ("false" if visible else "true", "false"))
+                self.assertEqual(intent, reserved)
+
+    def test_orphaned_receipt_cannot_be_overwritten_by_a_new_reservation(self):
+        self.intents.get.side_effect = [None, dict(self.latest, build="5", reserved=YESTERDAY, sha="f" * 40)]
+        with self.assertRaisesRegex(ValueError, "receipt does not match"):
+            self.plan()
+        self.intents.get.assert_called_with("5", receipt=True)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.outputs.exists())
+
+    def test_daily_receipt_only_comes_from_the_production_workflow(self):
+        source = {"id": 100, "head_branch": "main", "head_repository_id": 42, "repository_id": 42}
+        artifacts = {"total_count": 1, "artifacts": [{"id": 1, "expired": False, "workflow_run": source}]}
+        record = dict(self.latest, build="5", reserved=YESTERDAY)
+        for path in (testflight.TESTFLIGHT_WORKFLOW, testflight.RELEASE_WORKFLOW, "other.yml"):
+            run = {"event": "schedule", "path": path}
+            with self.subTest(path=path), patch.object(testflight, "request", side_effect=[
+                json.dumps(artifacts), json.dumps(run), intent_zip(record),
+            ]) as request:
+                receipt = testflight.Intents("example/repo", 42, "fixture").get("5", receipt=True)
+                self.assertEqual(receipt, record if path == testflight.TESTFLIGHT_WORKFLOW else None)
+                self.assertIn("name=testflight-uploaded-5", request.call_args_list[0].args[0])
+
+    def test_no_distribution_for_unknown_regular_audience_expiry_wrong_version_or_weekly_intent(self):
+        reserved = dict(self.latest, build="5")
+        for fields in ({"buildAudienceType": None}, {"buildAudienceType": "INTERNAL_ONLY"},
+                       {"buildAudienceType": "unknown"}, {"expired": True}, {"expired": None}):
+            processed = build(5)
+            processed["attributes"].update(fields)
+            self.store.builds.return_value = [processed]
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                testflight.confirm_testflight(self.store, reserved, "staff", timeout=0)
+        self.store.builds.return_value = [build(5)]
+        self.store.matches_version.return_value = False
+        with self.assertRaisesRegex(ValueError, "different version"):
+            testflight.confirm_testflight(self.store, reserved, "staff", timeout=0)
+        with self.assertRaisesRegex(ValueError, "Monday"):
+            testflight.confirm_testflight(self.store, dict(reserved, week=TODAY), "staff", timeout=0)
+        self.store.distribute.assert_not_called()
+        self.store.select_build.assert_not_called()
 
 
 class ReleaseCandidateTests(unittest.TestCase):
@@ -767,38 +958,44 @@ class NoMacTests(unittest.TestCase):
     def setUp(self):
         self.intent = dict(current("a"), build="5", week=YESTERDAY, reserved=YESTERDAY)
 
-    def test_monday_exception_is_bound_to_exact_job_event_and_repository(self):
-        env = {
-            "TESTFLIGHT_RELEASE_CANDIDATE": "true", "RUNNER_ENVIRONMENT": "self-hosted",
-            "GITHUB_REPOSITORY": "tabletop-ledger/tabletop-ledger", "GITHUB_REPOSITORY_ID": "1457903488",
-            "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "schedule", "GITHUB_JOB": "candidate",
-            "GITHUB_WORKFLOW_REF": "tabletop-ledger/tabletop-ledger/.github/workflows/monday-release.yml@refs/heads/main",
-        }
-        with patch.object(testflight.os, "environ", env):
-            testflight.require_monday_runner("candidate")
-            with patch.dict(env, GITHUB_EVENT_NAME="workflow_dispatch"):
-                testflight.require_monday_runner("candidate")
-            for key, value in (("GITHUB_REPOSITORY_ID", "42"), ("GITHUB_REPOSITORY", "fork/repo"),
-                               ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_EVENT_NAME", "push"),
-                               ("GITHUB_REF", "refs/heads/feature"), ("GITHUB_JOB", "other"),
-                               ("GITHUB_WORKFLOW_REF", "other.yml@refs/heads/main"),
-                               ("RUNNER_ENVIRONMENT", "github-hosted"), ("TESTFLIGHT_RELEASE_CANDIDATE", "false")):
-                with self.subTest(key=key, value=value), patch.dict(env, {key: value}):
-                    with self.assertRaisesRegex(ValueError, "Monday"):
-                        testflight.require_monday_runner("candidate")
-            with self.assertRaisesRegex(ValueError, "Monday"):
-                testflight.require_monday_runner("confirm")
-            with patch.dict(env, GITHUB_JOB="confirm", RUNNER_ENVIRONMENT="github-hosted"):
-                testflight.require_monday_runner("confirm")
-            with patch.object(sys, "argv", ["testflight.py", "archive"]):
-                with self.assertRaisesRegex(ValueError, "NoMac managed"):
-                    testflight.main()
-            with patch.dict(env, TESTFLIGHT_RELEASE_CANDIDATE="false"):
-                for mode in ("plan", "archive", "publish"):
-                    with patch.object(sys, "argv", ["testflight.py", mode]), self.assertRaisesRegex(ValueError, "GitHub-hosted"):
+    def test_delivery_bound_to_exact_job_event_workflow_and_repository(self):
+        for release, job, workflow in ((True, "candidate", "monday-release.yml"), (False, "upload", "testflight.yml")):
+            env = {
+                "TESTFLIGHT_RELEASE_CANDIDATE": str(release).lower(), "RUNNER_ENVIRONMENT": "self-hosted",
+                "GITHUB_REPOSITORY": "tabletop-ledger/tabletop-ledger", "GITHUB_REPOSITORY_ID": "1457903488",
+                "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "schedule", "GITHUB_JOB": job,
+                "GITHUB_WORKFLOW_REF": f"tabletop-ledger/tabletop-ledger/.github/workflows/{workflow}@refs/heads/main",
+            }
+            with self.subTest(job=job), patch.object(testflight.os, "environ", env):
+                self.assertIs(testflight.require_delivery_runner(), release)
+                with patch.dict(env, GITHUB_EVENT_NAME="workflow_dispatch"):
+                    self.assertIs(testflight.require_delivery_runner(), release)
+                for key, value in (("GITHUB_REPOSITORY_ID", "42"), ("GITHUB_REPOSITORY", "fork/repo"),
+                                   ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_EVENT_NAME", "push"),
+                                   ("GITHUB_REF", "refs/heads/feature"), ("GITHUB_JOB", "other"),
+                                   ("GITHUB_WORKFLOW_REF", "other.yml@refs/heads/main"),
+                                   ("RUNNER_ENVIRONMENT", "github-hosted"),
+                                   ("TESTFLIGHT_RELEASE_CANDIDATE", str(not release).lower())):
+                    with self.subTest(key=key, value=value), patch.dict(env, {key: value}), self.assertRaises(ValueError):
+                        testflight.require_delivery_runner()
+                with self.assertRaises(ValueError):
+                    testflight.require_delivery_runner(confirm=True)
+                with patch.dict(env, GITHUB_JOB="confirm", RUNNER_ENVIRONMENT="github-hosted"):
+                    self.assertIs(testflight.require_delivery_runner(confirm=True), release)
+                    with self.assertRaises(ValueError):
+                        testflight.require_delivery_runner()
+                with patch.object(sys, "argv", ["testflight.py", "archive"]):
+                    with self.assertRaisesRegex(ValueError, "NoMac managed"):
                         testflight.main()
 
     def test_managed_archive_scopes_signing_and_exports_only_the_reserved_ipa(self):
+        for monday in (True, False):
+            with self.subTest(monday=monday):
+                if not monday:
+                    del self.intent["week"]
+                self.check_managed_archive()
+
+    def check_managed_archive(self):
         with scratch_directory() as directory:
             scratch = Path(directory)
             write_archive_info(scratch, self.intent, ITSAppUsesNonExemptEncryption=False)
@@ -816,14 +1013,24 @@ class NoMacTests(unittest.TestCase):
             with zipfile.ZipFile(ipa, "w") as package:
                 package.write(scratch / "GameJournal.xcarchive/Products/Applications/GameJournal.app/Info.plist",
                               "Payload/GameJournal.app/Info.plist")
+                package.writestr("Payload/GameJournal.app/GameJournal", b"keyless fixture")
+            signed = {"com.apple.developer.icloud-container-identifiers": [f"iCloud.{APP}"],
+                      "com.apple.developer.icloud-services": ["CloudKit"],
+                      "com.apple.developer.icloud-container-environment": "Production",
+                      "application-identifier": f"TEAM.{APP}", "com.apple.developer.team-identifier": "TEAM"}
             responses = [self.intent["sha"], json.dumps([{"target": SCHEME, "buildSettings": settings}])]
             with patch.object(nomac_candidate.os, "environ", env), \
                  patch.object(nomac_candidate, "command", side_effect=responses) as command, \
                  patch.object(nomac_candidate, "temporary_app_settings") as scoped, \
+                 patch.object(testflight.subprocess, "check_output", return_value=plistlib.dumps(signed)) as signature, \
                  patch.object(testflight, "command", return_value="platform IOS\nsdk 27.0"), \
                  patch.object(testflight.subprocess, "run") as run:
                 self.assertEqual(nomac_candidate.archive(self.intent, scratch), ipa)
+            self.assertEqual(signature.call_count, 2)
             self.assertIn("managed.xcconfig", command.call_args.args)
+            self.assertFalse(any("=" in arg and arg.split("=")[0] in scoped.call_args.args[2]
+                                 for arg in run.call_args_list[0].args[0]))
+            self.assertFalse(any(arg.startswith("MARKETING_VERSION=") for arg in run.call_args_list[0].args[0]))
             self.assertEqual(scoped.call_args.args[2]["CURRENT_PROJECT_VERSION"], "5")
             self.assertEqual(scoped.call_args.args[2]["PROVISIONING_PROFILE_SPECIFIER"], "fixture")
             archive, verify, export = [call.args[0] for call in run.call_args_list]
@@ -835,6 +1042,10 @@ class NoMacTests(unittest.TestCase):
             self.assertEqual(exported["destination"], "export")
             self.assertFalse(exported["manageAppVersionAndBuildNumber"])
             self.assertFalse(exported["testFlightInternalTestingOnly"])
+            self.assertEqual(exported["iCloudContainerEnvironment"], "Production")
+            self.assertEqual(exported["method"], "app-store-connect")
+            self.assertEqual(command.call_args.args[0], "xcodebuild")
+            self.assertNotIn("-authenticationKeyPath", export)
 
     def test_unexpected_checkout_team_or_bundle_cannot_be_archived(self):
         with scratch_directory() as directory, patch.object(nomac_candidate, "run_archive_command") as run:
@@ -857,7 +1068,8 @@ class NoMacTests(unittest.TestCase):
 
     def test_mismatched_archive_or_export_fails_before_send(self):
         app = {"CFBundleIdentifier": APP, "CFBundleVersion": "5",
-               "CFBundleShortVersionString": self.intent["version"], "ITSAppUsesNonExemptEncryption": False}
+               "CFBundleShortVersionString": self.intent["version"], "CFBundleExecutable": SCHEME,
+               "ITSAppUsesNonExemptEncryption": False}
         for key, value in (("CFBundleIdentifier", APP + ".preview"), ("CFBundleShortVersionString", "0.2.0"),
                            ("CFBundleVersion", "999"), ("ITSAppUsesNonExemptEncryption", True)):
             with self.subTest(key=key), patch.dict(app, {key: value}):
@@ -883,14 +1095,22 @@ class NoMacTests(unittest.TestCase):
 
 
 class DeliveryTests(unittest.TestCase):
-    archive_env = {"APPLE_TEAM_ID": "TEAM", "TESTFLIGHT_PROFILE_UUID": "PROFILE",
-                   "ASC_KEY_ID": "KEY", "ASC_ISSUER_ID": "ISSUER"}
+    def reuse(self, store, group, sha="a"):
+        store.matches_version = Mock(return_value=True)
+        decision, intent = testflight.choose_upload(store, {}, current("a", sha=sha), True, TODAY)
+        self.assertEqual(decision, "confirm")
+        self.assertEqual(intent["sha"], "a" * 40)
+        return testflight.publish(store, intent, group, timeout=0)
+
+    archive_env = {"APPLE_TEAM_ID": "TEAM", "NOMAC_TEAM_ID": "TEAM", "NOMAC_XCCONFIG": "managed.xcconfig",
+                   "NOMAC_EXPORT_OPTIONS": "fixture.plist"}
     archive_build_version = "    platform IOS\n       minos 17.0\n         sdk 27.0"
 
     def setUp(self):
-        scoped = patch.object(testflight, "temporary_app_settings")
-        self.scoped_settings = scoped.start()
-        self.addCleanup(scoped.stop)
+        for name, value in (("temporary_app_settings", nullcontext()), ("managed_settings", {}), ("export_options", {})):
+            mocked = patch.object(nomac_candidate, name, return_value=value)
+            mocked.start()
+            self.addCleanup(mocked.stop)
 
     def test_intent_is_read_only_from_a_trusted_main_run(self):
         source = {"head_branch": "main", "head_repository_id": 42, "repository_id": 42}
@@ -900,34 +1120,10 @@ class DeliveryTests(unittest.TestCase):
         ]}
         intent = dict(current("a"), build="5", reserved=TODAY)
         responses = [json.dumps(record).encode() for record in (artifacts, {"event": "pull_request"},
-                                                               {"event": "workflow_dispatch"})]
+                                                               {"event": "workflow_dispatch", "path": testflight.TESTFLIGHT_WORKFLOW})]
         with patch.object(testflight, "request", side_effect=[*responses, intent_zip(intent)]) as request:
             self.assertEqual(testflight.Intents("example/repo", "42", "fixture").get("5"), intent)
         self.assertTrue(request.call_args.args[0].endswith("actions/artifacts/2/zip"))
-
-    def test_standard_archive_upload_uses_the_reserved_build(self):
-        intent = dict(current("a"), build="5")
-        with scratch_directory() as directory:
-            scratch = Path(directory)
-            write_archive_info(scratch, intent, ITSAppUsesNonExemptEncryption=False)
-            with patch.object(testflight.os, "environ", self.archive_env), \
-                 patch.object(testflight, "command", side_effect=[intent["sha"], self.archive_build_version]) as command, \
-                 patch.object(testflight.subprocess, "run") as run:
-                testflight.archive_and_upload(intent, scratch / "synthetic-key.p8", scratch)
-            executable = scratch / "GameJournal.xcarchive/Products/Applications/GameJournal.app" / SCHEME
-            command.assert_called_with("xcrun", "vtool", "-show-build", str(executable))
-            options = plistlib.loads((scratch / "ExportOptions.plist").read_bytes())
-            self.assertEqual((options["method"], options["destination"]), ("app-store-connect", "upload"))
-            self.assertFalse(options["manageAppVersionAndBuildNumber"])
-            self.assertFalse(options["testFlightInternalTestingOnly"])
-            archive, validate, upload = [call.args[0] for call in run.call_args_list]
-            settings = self.scoped_settings.call_args.args[2]
-            self.assertEqual(settings["CURRENT_PROJECT_VERSION"], "5")
-            self.assertEqual(settings["PROVISIONING_PROFILE_SPECIFIER"], "PROFILE")
-            self.assertFalse(any("=" in argument and argument.split("=")[0] in settings for argument in archive))
-            self.assertFalse(any(argument.startswith("MARKETING_VERSION=") for argument in archive))
-            self.assertEqual(validate[:4], ["codesign", "--verify", "--deep", "--strict"])
-            self.assertIn("-exportArchive", upload)
 
     def test_archive_requires_boolean_false_for_export_compliance(self):
         intent = dict(current("a"), build="5")
@@ -936,10 +1132,10 @@ class DeliveryTests(unittest.TestCase):
                 scratch = Path(directory)
                 write_archive_info(scratch, intent, **declaration)
                 with patch.object(testflight.os, "environ", self.archive_env), \
-                     patch.object(testflight, "command", return_value=intent["sha"]), \
+                     patch.object(nomac_candidate, "command", return_value=intent["sha"]), \
                      patch.object(testflight.subprocess, "run") as run:
                     with self.assertRaisesRegex(ValueError, "ITSAppUsesNonExemptEncryption as Boolean false"):
-                        testflight.archive_and_upload(intent, scratch / "synthetic-key.p8", scratch)
+                        nomac_candidate.archive(intent, scratch)
                 run.assert_called_once()
                 self.assertIn("archive", run.call_args.args[0])
                 self.assertFalse((scratch / "ExportOptions.plist").exists())
@@ -953,10 +1149,11 @@ class DeliveryTests(unittest.TestCase):
                 scratch = Path(directory)
                 write_archive_info(scratch, intent, ITSAppUsesNonExemptEncryption=False)
                 with patch.object(testflight.os, "environ", self.archive_env), \
-                     patch.object(testflight, "command", side_effect=[intent["sha"], build_version]), \
+                     patch.object(nomac_candidate, "command", return_value=intent["sha"]), \
+                     patch.object(testflight, "command", return_value=build_version), \
                      patch.object(testflight.subprocess, "run") as run:
                     with self.assertRaisesRegex(ValueError, "iOS 27 SDK or later"):
-                        testflight.archive_and_upload(intent, scratch / "synthetic-key.p8", scratch)
+                        nomac_candidate.archive(intent, scratch)
                 run.assert_called_once()
                 self.assertIn("archive", run.call_args.args[0])
                 self.assertFalse((scratch / "ExportOptions.plist").exists())
@@ -968,17 +1165,18 @@ class DeliveryTests(unittest.TestCase):
             write_archive_info(scratch, intent, ITSAppUsesNonExemptEncryption=False)
             failure = testflight.subprocess.CalledProcessError(1, ["codesign"])
             with patch.object(testflight.os, "environ", self.archive_env), \
-                 patch.object(testflight, "command", side_effect=[intent["sha"], self.archive_build_version]), \
+                 patch.object(nomac_candidate, "command", return_value=intent["sha"]), \
+                 patch.object(testflight, "command", return_value=self.archive_build_version), \
                  patch.object(testflight.subprocess, "run", side_effect=[None, failure]) as run:
                 with self.assertRaisesRegex(ValueError, "signature failed validation. Verify production signing"):
-                    testflight.archive_and_upload(intent, scratch / "synthetic-key.p8", scratch)
+                    nomac_candidate.archive(intent, scratch)
             self.assertEqual(run.call_count, 2)
             self.assertFalse((scratch / "ExportOptions.plist").exists())
 
     def test_checkpoint_is_written_after_internal_group_assignment(self):
         store = testflight.AppStore.__new__(testflight.AppStore)
         store.app = "app"
-        store.list = Mock(side_effect=[[{"id": "internal", "attributes": {"isInternalGroup": True}}], [], []])
+        store.list = Mock(side_effect=[[{"id": "internal", "attributes": {"isInternalGroup": True}}], [], [build(5)], []])
         store.write = Mock()
         intent = dict(current("a"), build="5")
         store.distribute(build(5), intent, "internal")
@@ -986,6 +1184,15 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(assign, ("betaGroups/internal/relationships/builds", [{"id": "build-5", "type": "builds"}]))
         self.assertEqual(checkpoint[0], "betaBuildLocalizations")
         self.assertIn(intent["fingerprint"], checkpoint[1]["attributes"]["whatsNew"])
+
+    def test_missing_assignment_on_readback_never_writes_a_checkpoint(self):
+        store = fixture_store({
+            "apps/app/betaGroups": [{"id": "internal", "attributes": {"isInternalGroup": True}}],
+            "betaGroups/internal/builds": [build(4)],
+        })
+        with self.assertRaisesRegex(ValueError, "not confirmed access"):
+            store.distribute(build(5), dict(current("a"), build="5"), "internal")
+        store.write.assert_called_once_with("betaGroups/internal/relationships/builds", [{"type": "builds", "id": "build-5"}])
 
     def test_reused_build_is_assigned_to_current_group_and_rerun_skips_duplicate_assignment(self):
         last = build(4)
@@ -996,11 +1203,9 @@ class DeliveryTests(unittest.TestCase):
                                     for group in ("original", "replacement")],
             "betaGroups/replacement/builds": assigned_builds,
         })
-        self.assertEqual(testflight.choose_upload(store, {}, current("a"), "replacement", True, TODAY),
-                         ("unchanged", None, last))
-        assigned_builds.append(last)
-        self.assertEqual(testflight.choose_upload(store, {}, current("a", sha="b"), "replacement", True, TODAY),
-                         ("unchanged", None, last))
+        store.write.side_effect = lambda *args: assigned_builds.append(last)
+        self.assertEqual(self.reuse(store, "replacement"), last)
+        self.assertEqual(self.reuse(store, "replacement", sha="b"), last)
         store.write.assert_called_once_with("betaGroups/replacement/relationships/builds", [{"type": "builds", "id": "build-4"}])
 
     def test_reuse_rejects_missing_and_external_groups(self):
@@ -1010,7 +1215,7 @@ class DeliveryTests(unittest.TestCase):
         })
         for group in ("missing", "external"):
             with self.subTest(group=group), self.assertRaisesRegex(ValueError, "Choose an internal beta group"):
-                testflight.choose_upload(store, {}, current("a"), group, True, TODAY)
+                self.reuse(store, group)
         store.write.assert_not_called()
 
     def test_reuse_honors_automatic_group_access(self):
@@ -1019,8 +1224,7 @@ class DeliveryTests(unittest.TestCase):
             "builds": [last], "builds/build-4/betaBuildLocalizations": [notes("a")],
             "apps/app/betaGroups": [{"id": "internal", "attributes": {"isInternalGroup": True, "hasAccessToAllBuilds": True}}],
         })
-        self.assertEqual(testflight.choose_upload(store, {}, current("a"), "internal", True, TODAY),
-                         ("unchanged", None, last))
+        self.assertEqual(self.reuse(store, "internal"), last)
         store.write.assert_not_called()
 
     def test_reuse_surfaces_group_assignment_failure(self):
@@ -1031,7 +1235,7 @@ class DeliveryTests(unittest.TestCase):
         })
         store.write.side_effect = RuntimeError("Assignment failed")
         with self.assertRaisesRegex(RuntimeError, "Assignment failed"):
-            testflight.choose_upload(store, {}, current("a"), "internal", True, TODAY)
+            self.reuse(store, "internal")
 
     def test_unconfirmed_export_compliance_blocks_distribution_and_reuse(self):
         intent = dict(current("a"), build="5")
@@ -1048,7 +1252,7 @@ class DeliveryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Check Export Compliance"):
                     testflight.publish(store, intent, "internal")
                 with self.assertRaisesRegex(ValueError, "Check Export Compliance"):
-                    testflight.choose_upload(store, {}, current("a"), "internal", True, TODAY)
+                    self.reuse(store, "internal")
                 store.write.assert_not_called()
 
     def test_signature_preserves_leading_zeroes_and_removes_sign_padding(self):

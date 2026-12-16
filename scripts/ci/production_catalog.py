@@ -181,26 +181,35 @@ def verify_firebase(app, info, intent):
     verify_registration(path.read_bytes(), settings, intent)
 
 
-def verify_catalog(app, info, intent):
-    if not intent.get("catalog"):
-        if any(app.rglob(PLIST)):
-            raise ValueError("A keyless production app must not contain GoogleService-Info.plist.")
-        return
-    verify_firebase(app, info, intent)
+def verify_catalog(app, info, intent, *, exported=False):
     executable = app / info["CFBundleExecutable"]
-    binary = executable.read_bytes()
-    if ENDPOINT.encode() not in binary or b"X-Firebase-AppCheck" not in binary:
-        raise ValueError("Missing the shared catalog endpoint or App Check header in the production executable.")
+    if intent.get("catalog"):
+        verify_firebase(app, info, intent)
+        binary = executable.read_bytes()
+        if ENDPOINT.encode() not in binary or b"X-Firebase-AppCheck" not in binary:
+            raise ValueError("Missing the shared catalog endpoint or App Check header in the production executable.")
+    elif any(app.rglob(PLIST)):
+        raise ValueError("A keyless production app must not contain GoogleService-Info.plist.")
+
+    # Both keyless and authenticated archives must retain the production
+    # CloudKit container. Distribution export also pins its environment.
     try:
         signed = plistlib.loads(subprocess.check_output(
             ["codesign", "--display", "--entitlements", "-", str(executable)], stderr=subprocess.DEVNULL))
     except (subprocess.CalledProcessError, plistlib.InvalidFileException, ExpatError, ValueError):
-        raise ValueError("Cannot verify the signed production App Attest entitlements.") from None
+        raise ValueError("Cannot verify signed production entitlements.") from None
     team = os.environ["APPLE_TEAM_ID"]
-    if (signed.get(ATTEST) != "production" or signed.get("get-task-allow", False) is not False
+    if ((intent.get("catalog") and signed.get(ATTEST) != "production")
+            or signed.get("get-task-allow", False) is not False
             or signed.get("com.apple.developer.team-identifier") != team
             or signed.get("application-identifier") != f"{team}.{APP}"):
-        raise ValueError("Require signed production App Attest entitlements for the production team and bundle.")
+        raise ValueError("Check the signed production App Attest, team and bundle entitlements.")
+    container = f"iCloud.{APP}"
+    if (info.get("JournalCloudContainer") != container
+            or signed.get("com.apple.developer.icloud-container-identifiers") != [container]
+            or signed.get("com.apple.developer.icloud-services") != ["CloudKit"]
+            or (exported and signed.get("com.apple.developer.icloud-container-environment") != "Production")):
+        raise ValueError("Require the exact signed production CloudKit service, container and export environment.")
 
 
 def describe(intent):

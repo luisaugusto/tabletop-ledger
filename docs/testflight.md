@@ -6,7 +6,9 @@ The workflow compares a SHA-256 fingerprint with the latest Apple-processed prod
 
 ## Configure once
 
-Create the GitHub environment `testflight-production` with deployments restricted to `main`. The daily job uses read-only GitHub token permissions and temporary signing files on a GitHub-hosted Mac. Monday's separate NoMac setup is described below.
+Restrict the GitHub environment `testflight-production` to `main`. Both daily jobs use this environment. In the existing [NoMac connection](https://nomac.app/docs/ci#sign-and-send-to-testflight), the owner must separately allowlist `.github/workflows/testflight.yml` for `tabletop-ledger/tabletop-ledger` on default branch `main` and bundle `app.luis.GameJournal`. Monday's authorization covers only its own workflow file. Leave Preview, reusable workflows and submission out of this authorization.
+
+Only the direct `upload` job on `nomac` receives `id-token: write`. It uses the same pinned signing and TestFlight actions as Monday. This workflow no longer imports certificates or profiles. Keep existing credentials intact while confirming their other consumers. Scope the Apple API key to the read-only plan and the Linux confirmation step. Daily delivery needs to read the production app, builds, prerelease versions, internal groups and tester notes, and to assign builds and update notes. It never creates a draft, selects a build, submits or releases.
 
 Set up the production CloudKit container and its distribution profile before signing a build with iCloud Sync. [Private iCloud Sync checklist](icloud-sync.md#production-and-testflight-checklist)
 
@@ -15,17 +17,15 @@ Set up the production CloudKit container and its distribution profile before sig
 | Variable `APPLE_TEAM_ID` | Apple Developer team for `app.luis.GameJournal` |
 | Variable `ASC_INTERNAL_GROUP_ID` | App Store Connect ID of the app's internal TestFlight group |
 | Secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY` | App Store Connect team API key credentials with access to builds, App Store versions, beta groups, and What to Test, such as an App Manager team key. Store the `.p8` contents as the private-key secret. |
-| Secrets `APPLE_DISTRIBUTION_P12_BASE64`, `APPLE_DISTRIBUTION_P12_PASSWORD` | Base64-encoded Apple Distribution certificate and private key in PKCS#12 format, and its import password |
-| Secret `APPLE_PROVISIONING_PROFILE_BASE64` | Base64-encoded App Store distribution provisioning profile for `app.luis.GameJournal` |
 
 ## Roll out authenticated catalog search
 
-Both workflows stay on keyless search when `LEDGER_CATALOG_APPROVED_SHA256` is unset. The only early opt-in is **Production TestFlight → Run workflow → attested_catalog_internal_only** on `main`. This checkbox defaults off. The Monday workflow and reusable callers have no smoke-test input.
+Both workflows stay on keyless search when `LEDGER_CATALOG_APPROVED_SHA256` is unset. The only early opt-in is **Production TestFlight → Run workflow → attested_catalog_internal_only** on `main`. This checkbox defaults off. Monday has no smoke-test input. Neither production workflow accepts reusable calls.
 
 ### Before the first internal build
 
 1. Land the authenticated client from #175 and complete the signed Preview iPhone check in #176. Confirm the shared backend accepts the exact production and Preview App Check identities. Both production paths use `POST https://api.luis.app/api/board-games`. For flagged builds, the planner and archiver require the `LEDGER_ATTESTED_CATALOG` Swift condition and the four `LedgerCatalogFirebase` bindings in the reserved client's `GameJournal/Info.plist`.
-2. Enable App Attest for `app.luis.GameJournal` and register that Apple app for App Check in the same Firebase project as Preview. Confirm the production distribution profiles used by both signing paths support App Attest and the existing CloudKit container.
+2. Enable App Attest for `app.luis.GameJournal` and register that Apple app for App Check in the same Firebase project as Preview. Confirm the NoMac production distribution profile supports App Attest and the existing CloudKit container.
 3. Configure these values independently in the protected `testflight-production` environment. Leave approval unset.
 
 | Environment setting | Value |
@@ -39,7 +39,7 @@ Both workflows stay on keyless search when `LEDGER_CATALOG_APPROVED_SHA256` is u
 
 Only the planner receives the encoded plist. It checks both Apple app IDs against the project number and matches the production ID, project ID, sender number and bundle to the production plist. For a new archive or retry, it passes the four exact settings and the original plist through a private file on the same runner. Xcode expands those settings in `LedgerCatalogFirebase` on the Release app target. Ship only the production plist. Keep the Preview plist, debug providers and debug tokens out of these jobs. Keep the BGDB provider key on the backend.
 
-Before upload, both workflows check the signed app's bundle and recompute the **Firebase SHA-256** from the four resolved `Info.plist` values and the canonical contents of the bundled `GoogleService-Info.plist`. Missing, unresolved or mismatched values stop delivery. Monday repeats the checks on the exported IPA before sending it. Reservations and receipts store only the catalog mode and digest for this configuration. The shipping fingerprint includes both, so keyless, authenticated Internal Only and authenticated production builds stay distinct even at the same commit.
+Before upload, both workflows check the signed app's bundle and recompute the **Firebase SHA-256** from the four resolved `Info.plist` values and the canonical contents of the bundled `GoogleService-Info.plist`. Missing, unresolved or mismatched values stop delivery. Both repeat the checks on the exported IPA before sending it. Reservations and receipts store only the catalog mode and digest for this configuration. The shipping fingerprint includes both, so keyless, authenticated Internal Only and authenticated production builds stay distinct even at the same commit.
 
 ### Verify and promote
 
@@ -52,11 +52,17 @@ Before upload, both workflows check the signed app's bundle and recompute the **
 
 ## Build and retry provenance
 
-Daily TestFlight uses `xcode-27` and Monday candidates use `nomac`. Both archive the `GameJournal` scheme in its Release configuration. Both check the archived executable for iOS SDK 27 or later. The app still supports iOS 17. They preserve the Xcode marketing version and reserve a build number above the project's build number and the production numbers already visible in App Store Connect. The job summary records the bundle, version, build number, exact `main` commit and fingerprint. Both verify the archive's identity and signature, and apply signing settings only to the app target so Swift package resource bundles keep their defaults. Daily delivery uses Xcode to upload the build and ends with assignment to the configured internal testing group.
+Daily and Monday deliveries use `nomac` for the Release archive of `GameJournal` and verify iOS SDK 27 or later in the executable. The deployment target remains iOS 17. The daily planner runs on the same Mac because the fingerprint uses the installed Xcode and device SDK builds, Xcode's resolved Release settings and the project graph parsed with `plutil`. The private Firebase handoff stays on that runner. The shared production concurrency lock covers both jobs, including the wait on Linux.
+
+The planner preserves the marketing version and reserves a number above the project's build number and Apple's production numbers. NoMac's suggested number cannot replace it. The archive applies signing settings only to the app target, leaving Swift package resource bundles unchanged. Before sending, it checks the archive signature and verifies the exact team, production bundle, version, build, `JournalCloudContainer` and signed CloudKit service and container in the archive and IPA. The exported app must use the Production environment for `iCloud.app.luis.GameJournal`.
+
+The NoMac upload action takes an IPA. Xcode exports it locally with automatic build-number management disabled. For the manual smoke build the workflow overrides the managed template with Boolean `testFlightInternalTestingOnly=true` and requires the same value in Xcode's generated `ExportOptions.plist` beside the IPA. A missing or contradictory export record stops the send. Never retry a smoke build as regular to work around this check. Regular exports set the flag to false.
 
 The app uses Apple system libraries and iOS Data Protection for local journal storage. The archive must contain `ITSAppUsesNonExemptEncryption` as Boolean `false` in the app's `Info.plist`. The upload step checks the archived plist before export. Review the declaration whenever app code or dependencies change how the app uses encryption.
 
-The daily job saves a small Actions artifact with the reserved build number and source commit before archiving. A retry of the same inputs can reuse that reservation. If Apple already has the build, the workflow resumes processing and group assignment without uploading again. A reservation for different inputs uses that date's scheduled slot. After Apple reports `VALID`, confirms `usesNonExemptEncryption` is `false`, and grants the configured group access, the build's English (U.S.) **What to Test** records the source commit and fingerprint. This checkpoint lives with the Apple build and survives failed workflow runs and expiration of Actions artifacts. Keep those two provenance lines when editing tester notes. The first managed upload establishes the checkpoint if the latest Apple build has no recorded fingerprint.
+Keep the small `testflight-intent-<number>` artifact saved before signing and the matching `testflight-uploaded-<number>` receipt saved after an acknowledged NoMac send. A retry reuses the original source and build number for identical inputs. A visible matching Apple build or a matching receipt resumes confirmation without a second upload, including when Apple has yet to list an acknowledged send. If acknowledgment or receipt storage failed, inspect NoMac and Apple before retrying. A reservation for different inputs uses that date's scheduled slot.
+
+Linux waits up to 25 minutes for the exact iOS build to be `VALID` and unexpired. It checks the audience and export compliance, verifies the group is internal and confirms its automatic access or reads back the build assignment. Only then does it record the source commit and fingerprint in English (U.S.) **What to Test**. Keep those two lines when editing tester notes. They preserve the original source across CI-only changes and artifact expiration.
 
 ## Monday App Store release candidate
 
@@ -64,8 +70,8 @@ The daily job saves a small Actions artifact with the reserved build number and 
 
 ### Production access
 
-- In the existing [NoMac App Store Connect connection](https://nomac.app/docs/ci#sign-and-send-to-testflight), allowlist only `.github/workflows/monday-release.yml` on the default branch `main` of `tabletop-ledger/tabletop-ledger` for `app.luis.GameJournal`. Verify the production team, iCloud capability and distribution profile. Leave preview bundles, reusable workflows and App Review submission disabled for this authorization. This allowlist is an account setting. The workflow cannot establish it.
-- Only the direct `candidate` job on `nomac` gets `id-token: write`. It uses the pinned NoMac [sign](https://github.com/nomac-dot-app/actions/blob/d69b8c3c21f6ca8be9719edc2165eccbeee0473e/sign/action.yml) and [TestFlight](https://github.com/nomac-dot-app/actions/blob/d69b8c3c21f6ca8be9719edc2165eccbeee0473e/testflight/action.yml) actions. Keep the certificate, password and provisioning profile secrets for ordinary TestFlight.
+- In the existing [NoMac App Store Connect connection](https://nomac.app/docs/ci#sign-and-send-to-testflight), separately allowlist `.github/workflows/monday-release.yml` on the default branch `main` of `tabletop-ledger/tabletop-ledger` for `app.luis.GameJournal`. Verify the production team, iCloud capability and distribution profile. Leave preview bundles, reusable workflows and App Review submission disabled for this authorization. This allowlist is an account setting. The workflow cannot establish it.
+- Only the direct `candidate` job on `nomac` gets `id-token: write`. It uses the pinned NoMac [sign](https://github.com/nomac-dot-app/actions/blob/d69b8c3c21f6ca8be9719edc2165eccbeee0473e/sign/action.yml) and [TestFlight](https://github.com/nomac-dot-app/actions/blob/d69b8c3c21f6ca8be9719edc2165eccbeee0473e/testflight/action.yml) actions.
 - The planner and hosted confirmation step use the existing `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY` from the `main`-restricted `testflight-production` environment. Keep them scoped to these API steps on Monday. NoMac signing and upload do not provide a general Apple API token. Verify that the team key can read the app, iOS versions, builds, prerelease versions and build relationships, [create an App Store version](https://developer.apple.com/documentation/appstoreconnectapi/post-v1-appstoreversions) and [set the version's build](https://developer.apple.com/documentation/appstoreconnectapi/patch-v1-appstoreversions-_id_-relationships-build). Use the least role supporting those operations, typically App Manager. Team keys can cover other apps on the team. Do not grant Admin access for this task. An authenticated lookup alone does not establish write access.
 - For an HTTP 401 or 403, verify the protected environment and the key's access to the failing operation before retrying. Do not enable a submission action or remove keys used by ordinary TestFlight or the separate version check.
 
@@ -103,6 +109,15 @@ The built-in GitHub token has read-only permissions. Only the PR job mints a sho
 
 ## Confirm delivery
 
-After configuring the environment, dispatch **Production TestFlight** from `main` and check the run summary for the version, build number, and App Store Connect build ID. In App Store Connect, open **Tabletop Ledger → TestFlight → iOS Builds** and select that version and build. Check the processing status, export compliance, **What to Test**, and access for the configured internal group. An upload can succeed while Apple is still processing. If the wait times out, check Apple's status and processing email, then rerun to resume. If the workflow reports an unconfirmed declaration, inspect **Export Compliance** for that build, resolve any missing declaration through App Store Connect, and rerun. A rejected build leaves the previous checkpoint available. A second dispatch with identical shipping inputs should report a skip before signing and archiving and confirm that the current internal group has access.
+After owner authorization, verify two fresh **Production TestFlight** dispatches from `main` with public catalog approval unset. Use changed shipping inputs when a new upload is needed. A skip verifies reuse only.
+
+| Dispatch | Expected Apple `buildAudienceType` | Catalog |
+| --- | --- | --- |
+| Default | `APP_STORE_ELIGIBLE` | Keyless |
+| `attested_catalog_internal_only=true` | `INTERNAL_ONLY` | Production App Attest with the pinned Firebase digest |
+
+For each run, compare the NoMac send and Linux summary with **App Store Connect → Tabletop Ledger → TestFlight → iOS Builds**. Record the run link, exact source SHA, bundle, version, reserved number, Apple build ID, audience, processing and compliance status, and confirmed internal group access. Check **What to Test** against the source and shipping fingerprint. The NoMac upload ID identifies only the send. Repeat each dispatch with identical inputs to confirm signing and upload are skipped. Leave public approval unset and do not submit a release.
+
+If the wait times out, check Apple's processing status and email, then rerun confirmation. Resolve missing export compliance in App Store Connect before retrying. A rejected build leaves the previous checkpoint available.
 
 The local fixture suite uses synthetic records and mocked Apple and GitHub responses. Run `python3 -B -m unittest discover -s Tests -p 'test_*.py' -v` to check the catalog rollout, fingerprinting, daily batching, weekly reservations and retries, NoMac workflow permissions and action interfaces, archive and receipt validation, draft creation, build selection, and internal group access. It cannot verify account permissions, managed signing or live delivery.

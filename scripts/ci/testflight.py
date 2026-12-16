@@ -20,8 +20,7 @@ import zipfile
 from zoneinfo import ZoneInfo
 
 import production_catalog as catalog
-from app_signing import signing_values, temporary_app_settings
-from testflight_inputs import APP, EXPORT_OPTIONS, SCHEME, archive_arguments, command, fingerprint
+from testflight_inputs import APP, SCHEME, archive_arguments, command, fingerprint
 
 
 ASC = "https://api.appstoreconnect.apple.com"
@@ -29,6 +28,7 @@ GITHUB = "https://api.github.com"
 INTENT = "testflight-intent.json"
 PROVENANCE = "Shipping inputs SHA-256 "
 REPOSITORY = "tabletop-ledger/tabletop-ledger"
+TESTFLIGHT_WORKFLOW = ".github/workflows/testflight.yml"
 RELEASE_WORKFLOW = ".github/workflows/monday-release.yml"
 EDITABLE_VERSION_STATES = {
     "PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "DEVELOPER_REJECTED",
@@ -232,7 +232,7 @@ class AppStore:
     def internal_group(self, group_id):
         group = next((group for group in self.list(f"apps/{self.app}/betaGroups")
                       if group["id"] == group_id), None)
-        if not group or not group["attributes"]["isInternalGroup"]:
+        if not group or group["attributes"].get("isInternalGroup") is not True:
             raise ValueError(f"Choose an internal beta group for {APP}.")
         return group
 
@@ -241,10 +241,17 @@ class AppStore:
         if build["attributes"].get("usesNonExemptEncryption") is not False:
             raise ValueError(f"App Store Connect has not confirmed the expected export compliance declaration for "
                              f"{APP} build {build['attributes']['version']}. Check Export Compliance for this build and rerun.")
-        if not group["attributes"].get("hasAccessToAllBuilds") and not any(
-            linked["id"] == build["id"] for linked in self.list(f"betaGroups/{group_id}/builds")
-        ):
+        if group["attributes"].get("hasAccessToAllBuilds") is True:
+            return
+
+        def assigned():
+            return any(linked["id"] == build["id"] for linked in self.list(f"betaGroups/{group_id}/builds"))
+
+        if not assigned():
             self.write(f"betaGroups/{group_id}/relationships/builds", [{"type": "builds", "id": build["id"]}])
+            if not assigned():
+                raise ValueError("Apple has not confirmed access for the configured internal group. "
+                                 "Check TestFlight and rerun confirmation.")
 
     def distribute(self, build, intent, group_id):
         self.assign_internal_group(build, group_id)
@@ -267,17 +274,24 @@ class AppStore:
 
 def validate_intent(intent, number=None):
     if ((number is not None and intent["build"] != number) or intent["bundle"] != APP
+            or not re.fullmatch(r"[1-9][0-9]{0,3}", intent["build"]) or intent["configuration"] != "Release"
             or not re.fullmatch(r"[0-9a-f]{40}", intent["sha"])
             or not re.fullmatch(r"[0-9a-f]{64}", intent["fingerprint"])
             or not MARKETING_VERSION.fullmatch(intent["version"])):
         raise ValueError("TestFlight intent artifact has invalid provenance.")
 
 
+def validate_daily(intent):
+    validate_intent(intent)
+    catalog.check_rollout(intent)
+    if "week" in intent:
+        raise ValueError("Expected a Production TestFlight reservation without a Monday candidate.")
+
+
 def validate_candidate(intent):
     validate_intent(intent)
     catalog.check_rollout(intent)
-    if (not re.fullmatch(r"[1-9][0-9]{0,3}", intent["build"]) or intent["configuration"] != "Release"
-            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", intent.get("week", ""))):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", intent.get("week", "")):
         raise ValueError("Invalid weekly production reservation. Review the Monday plan before rerunning.")
 
 
@@ -321,7 +335,8 @@ class Intents:
             if run["event"] not in ("schedule", "workflow_dispatch"):
                 continue
             intent = self.read(artifact, number)
-            if (receipt or "week" in intent) and run.get("path", "").partition("@")[0] != RELEASE_WORKFLOW:
+            workflow = RELEASE_WORKFLOW if "week" in intent else TESTFLIGHT_WORKFLOW
+            if run.get("path", "").partition("@")[0] != workflow:
                 continue
             intents.append(intent)
         if results["total_count"] > len(results["artifacts"]) or len(intents) > 1:
@@ -374,9 +389,12 @@ def build_day(build):
 
 
 def checkpoint(notes):
-    whats_new = (notes["attributes"].get("whatsNew") or "") if notes else ""
-    matches = re.findall(rf"^{re.escape(PROVENANCE)}([0-9a-f]{{64}})$", whats_new, re.MULTILINE)
-    return matches[-1] if matches else None
+    text = (notes["attributes"].get("whatsNew") or "") if notes else ""
+    # Keep the source paired with the last checkpoint, even if a later
+    # CI-only commit on main produces the same shipping fingerprint.
+    matches = re.findall(rf"^(?:Source commit ([0-9a-f]{{40}})\n)?{re.escape(PROVENANCE)}([0-9a-f]{{64}})$",
+                         text.replace("\r\n", "\n"), re.MULTILINE)
+    return matches[-1] if matches else (None, None)
 
 
 def matching_build(store, intent):
@@ -385,9 +403,9 @@ def matching_build(store, intent):
                and store.matches_version(build, intent["version"])]
     if len(matches) > 1:
         raise ValueError(f"App Store Connect returned multiple matches for build {intent['build']}.")
-    if "week" in intent and builds and not matches:
+    if builds and not matches:
         raise ValueError(f"No exact iOS {intent['version']} build {intent['build']}. Check whether the number "
-                         "belongs to a different version or platform before retrying the release candidate.")
+                         "belongs to a different version or platform before retrying delivery.")
     return matches[0] if matches else None
 
 
@@ -413,6 +431,15 @@ def publish(store, intent, group, timeout=25 * 60):
     return build
 
 
+def confirm_testflight(store, intent, group, timeout=25 * 60):
+    validate_daily(intent)
+    build = publish(store, intent, group, timeout)
+    report(f"Apple processed {APP} {intent['version']} ({intent['build']}) from `{intent['sha']}` as VALID. "
+           f"Audience `{build['attributes']['buildAudienceType']}`. App Store Connect build ID `{build['id']}`. "
+           f"Confirmed access for internal TestFlight group `{group}`. {catalog.describe(intent)}", build)
+    return build
+
+
 def confirm_release(store, intent, draft_id, timeout=25 * 60):
     validate_candidate(intent)
     build = wait_for_build(store, intent, timeout)
@@ -431,40 +458,48 @@ def confirm_release(store, intent, draft_id, timeout=25 * 60):
 
 
 def check_audience(build, intent):
-    if (build["attributes"].get("buildAudienceType") == "INTERNAL_ONLY") != catalog.internal_only(intent):
-        raise ValueError("Apple's TestFlight Internal Only status does not match the production plan.")
+    expected = "INTERNAL_ONLY" if catalog.internal_only(intent) else "APP_STORE_ELIGIBLE"
+    attributes = build["attributes"]
+    if attributes.get("buildAudienceType") != expected:
+        raise ValueError(f"Apple's TestFlight Internal Only status does not match the production plan. Expected {expected}.")
+    if attributes.get("expired") is not False:
+        raise ValueError("Apple has not confirmed that the TestFlight build is unexpired.")
 
 
-def choose_upload(store, intents, current, group, scheduled, today):
+def choose_upload(store, intents, current, scheduled, today):
     builds = store.builds()
-    # A failed or cancelled Actions run can leave a build processing at Apple.
-    # Reconcile it before comparing to the latest successful upload.
+    # This step is read-only. Even a reused build goes through hosted
+    # confirmation so a changed group gets access without another upload.
     for build in builds:
         attributes = build["attributes"]
         state = attributes["processingState"]
-        if state not in ("VALID", "PROCESSING"):
+        if state not in ("VALID", "PROCESSING") or attributes.get("expired") is True:
             continue
-        digest = checkpoint(store.notes(build)) if state == "VALID" else None
+        source, digest = checkpoint(store.notes(build) if state == "VALID" else None)
         if digest == current["fingerprint"]:
             check_audience(build, current)
-            store.assign_internal_group(build, group)
-            return "unchanged", None, build
+            if not source or not store.matches_version(build, current["version"]):
+                raise ValueError("Check the checkpoint's source commit and exact iOS version before reusing this build.")
+            return "confirm", dict(current, build=attributes["version"], sha=source)
         if digest is None:
+            # A send may have reached Apple before the workflow saved its receipt or tester notes.
             intent = intents.get(attributes["version"])
             if (intent and intent.get("catalog") == current.get("catalog")
-                    and store.matches_version(build, intent["version"])):
-                build = publish(store, intent, group)
-                if intent["fingerprint"] == current["fingerprint"]:
-                    return "unchanged", None, build
-            elif state == "PROCESSING":
+                    and intent["fingerprint"] == current["fingerprint"] and intent["version"] == current["version"]):
+                if not store.matches_version(build, intent["version"]):
+                    raise ValueError("Check the iOS version for the previously reserved TestFlight build.")
+                # A visible weekly build can be tested, but its reservation
+                # never grants permission to sign or select a candidate here.
+                return "confirm", dict(current, build=intent["build"], sha=intent["sha"])
+            if state == "PROCESSING":
                 continue
-        break
+        if (attributes.get("buildAudienceType") == "INTERNAL_ONLY") == catalog.internal_only(current):
+            break
 
     if scheduled and any(build_day(build) == today for build in builds):
-        return "daily-limit", None, None
+        return "daily-limit", None
 
-    decision, intent = reserve_build(builds, intents, current, today, scheduled=scheduled)
-    return decision, intent, None
+    return reserve_build(builds, intents, current, today, scheduled=scheduled)
 
 
 def reserve_build(builds, intents, current, today, *, scheduled=False, week=None):
@@ -537,20 +572,35 @@ def save_plan(path, intent, decision, firebase_inputs):
 
 
 def plan(store, path, group, intents, selection, firebase_inputs):
-    current = archive_inputs(command("git", "rev-parse", "HEAD"), selection)
-    decision, intent, build = choose_upload(store, intents, current, group, os.environ["GITHUB_EVENT_NAME"] == "schedule",
-                                            datetime.now(timezone.utc).date().isoformat())
-    if decision == "unchanged":
-        report(f"Skipped archive and upload. Production build {build['attributes']['version']} has identical shipping inputs. "
-               f"The configured internal TestFlight group has access. {catalog.describe(current)}", build)
-    elif decision == "daily-limit":
+    sha = command("git", "rev-parse", "HEAD")
+    current = archive_inputs(sha, selection)
+    decision, intent = choose_upload(store, intents, current, os.environ["GITHUB_EVENT_NAME"] == "schedule",
+                                     datetime.now(timezone.utc).date().isoformat())
+    if decision == "daily-limit":
         report("Skipped archive and upload. Today's UTC production upload slot has been used or reserved.")
+        return
+
+    validate_daily(intent)
+    require_trusted_source(intent, sha)
+    store.internal_group(group)
+    if decision != "confirm":
+        # Check even a seemingly unused number. A receipt can outlive its
+        # reservation artifact while Apple has yet to list the upload.
+        receipt = intents.get(intent["build"], receipt=True)
+        if receipt and receipt != intent:
+            raise ValueError("The TestFlight upload receipt does not match the reserved build.")
+        if receipt or (decision == "retry" and matching_build(store, intent)):
+            decision = "confirm"
+
+    save_plan(path, intent, decision, firebase_inputs)
+    output(planner=sha, intent=json.dumps(intent), confirm="true")
+    if decision == "confirm":
+        status = "Skipped archive and upload. Checking the existing delivery of"
     else:
-        store.internal_group(group)
-        require_trusted_source(intent, current["sha"])
-        save_plan(path, intent, decision, firebase_inputs)
-        report(f"Planned {APP} {intent['version']} ({intent['build']}) from main commit `{intent['sha']}`. "
-               f"Shipping inputs SHA-256 `{intent['fingerprint']}`. {catalog.describe(intent)}")
+        output(receipt=receipt_name(intent["build"]))
+        status = "Planned"
+    report(f"{status} {APP} {intent['version']} ({intent['build']}) from main commit `{intent['sha']}`. "
+           f"Shipping inputs SHA-256 `{intent['fingerprint']}`. {catalog.describe(intent)}")
 
 
 def report_release(store, intent, status, build=None):
@@ -616,30 +666,6 @@ def verify_archive_sdk(executable):
     print(f"Verified iOS SDK {', '.join(sdks)} in the production archive.")
 
 
-def archive_and_upload(intent, key, scratch):
-    if command("git", "rev-parse", "HEAD") != intent["sha"]:
-        raise ValueError("The checkout does not match the reserved production archive commit.")
-    team = os.environ["APPLE_TEAM_ID"]
-    profile = os.environ["TESTFLIGHT_PROFILE_UUID"]
-    archive = scratch / "GameJournal.xcarchive"
-    settings = signing_values(team, profile, intent["build"])
-    resource = catalog.prepare_archive(intent, settings, scratch)
-    with temporary_app_settings(Path.cwd(), intent["configuration"], settings, resource=resource):
-        run_archive_command([
-            "xcodebuild", *archive_arguments(intent["configuration"]),
-            "-archivePath", str(archive), "-derivedDataPath", str(scratch / "DerivedData"), "archive",
-        ], "Production archive failed. Check the Xcode diagnostics and verify production signing before rerunning.")
-    verify_archive(archive, intent)
-    options = scratch / "ExportOptions.plist"
-    options.write_bytes(plistlib.dumps(dict(EXPORT_OPTIONS, teamID=team, provisioningProfiles={APP: profile},
-                                            testFlightInternalTestingOnly=catalog.internal_only(intent))))
-    run_archive_command([
-        "xcodebuild", "-exportArchive", "-archivePath", str(archive), "-exportPath", str(scratch / "export"),
-        "-exportOptionsPlist", str(options), "-allowProvisioningUpdates", "-authenticationKeyPath", str(key),
-        "-authenticationKeyID", os.environ["ASC_KEY_ID"], "-authenticationKeyIssuerID", os.environ["ASC_ISSUER_ID"],
-    ], "Xcode did not confirm the upload. Check its validation diagnostics and the reserved build in App Store Connect before rerunning.")
-
-
 def verify_app(app, intent):
     if (app["CFBundleIdentifier"], app["CFBundleShortVersionString"], app["CFBundleVersion"]) != (
         APP, intent["version"], intent["build"]
@@ -647,7 +673,7 @@ def verify_app(app, intent):
         raise ValueError("The archive's bundle, version, or build number does not match the production plan.")
     if {"BGDB_API_KEY", "FIRAAppCheckDebugToken", "FIREBASE_APP_CHECK_DEBUG_TOKEN"} & app.keys():
         raise ValueError("Remove provider credentials and App Check debug tokens from the app plist.")
-    if intent.get("catalog") and app.get("CFBundleExecutable") != SCHEME:
+    if app.get("CFBundleExecutable") != SCHEME:
         raise ValueError("Expected the GameJournal executable in the production app.")
     if app.get("ITSAppUsesNonExemptEncryption") is not False:
         raise ValueError("The production archive must contain ITSAppUsesNonExemptEncryption as Boolean false.")
@@ -664,32 +690,32 @@ def verify_archive(archive, intent):
     catalog.verify_catalog(app_path, app, intent)
 
 
-def require_monday_runner(job):
+def require_delivery_runner(*, confirm=False):
     env = os.environ
-    expected = "self-hosted" if job == "candidate" else "github-hosted"
-    if (env.get("TESTFLIGHT_RELEASE_CANDIDATE") != "true" or env.get("GITHUB_REPOSITORY") != REPOSITORY
-            or env.get("GITHUB_REPOSITORY_ID") != "1457903488" or env.get("GITHUB_REF") != "refs/heads/main"
+    release = env.get("TESTFLIGHT_RELEASE_CANDIDATE") == "true"
+    workflow = RELEASE_WORKFLOW if release else TESTFLIGHT_WORKFLOW
+    job = "confirm" if confirm else ("candidate" if release else "upload")
+    expected = "github-hosted" if confirm else "self-hosted"
+    if (env.get("GITHUB_REPOSITORY") != REPOSITORY or env.get("GITHUB_REPOSITORY_ID") != "1457903488"
+            or env.get("GITHUB_REF") != "refs/heads/main"
             or env.get("GITHUB_EVENT_NAME") not in ("schedule", "workflow_dispatch")
-            or env.get("GITHUB_WORKFLOW_REF") != f"{REPOSITORY}/{RELEASE_WORKFLOW}@refs/heads/main"
+            or env.get("GITHUB_WORKFLOW_REF") != f"{REPOSITORY}/{workflow}@refs/heads/main"
             or env.get("GITHUB_JOB") != job or env.get("RUNNER_ENVIRONMENT") != expected):
-        raise ValueError(f"Run the Monday {job} job only from the production release workflow on main.")
+        raise ValueError(f"Run {job} only from {workflow} on main on its designated runner.")
+    return release
 
 
 def main():
     mode = sys.argv[1]
-    release = os.environ.get("TESTFLIGHT_RELEASE_CANDIDATE") == "true"
-    if release:
-        if mode not in ("plan", "publish"):
-            raise ValueError("Monday delivery requires NoMac managed signing and upload.")
-        require_monday_runner("candidate" if mode == "plan" else "confirm")
-    elif mode not in ("plan", "archive", "publish") or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise ValueError("The TestFlight upload runs on a GitHub-hosted runner.")
+    if mode not in ("plan", "publish"):
+        raise ValueError("Production delivery requires NoMac managed signing and upload.")
+    release = require_delivery_runner(confirm=mode == "publish")
     runner_temp = Path(os.environ["RUNNER_TEMP"])
     path = runner_temp / INTENT
     group = os.environ.get("ASC_INTERNAL_GROUP_ID")
     if not release and not group:
         raise ValueError("Set ASC_INTERNAL_GROUP_ID in the production environment.")
-    if (not release or mode == "plan") and not os.environ.get("APPLE_TEAM_ID"):
+    if mode == "plan" and not os.environ.get("APPLE_TEAM_ID"):
         raise ValueError("Set APPLE_TEAM_ID in the testflight-production environment.")
     with tempfile.TemporaryDirectory(prefix="testflight-key-", dir=runner_temp) as scratch:
         key_id = os.environ.get("ASC_KEY_ID", "")
@@ -700,10 +726,6 @@ def main():
         key = Path(scratch) / f"AuthKey_{key_id}.p8"
         key.write_text(contents)
         key.chmod(0o600)
-        if mode == "archive":
-            intent = json.loads(path.read_text())
-            archive_and_upload(intent, key, Path(scratch))
-            return
         if mode == "plan":
             # Remove the encoded client configuration before starting any child processes.
             selection, firebase_inputs = catalog.plan_catalog()
@@ -719,11 +741,7 @@ def main():
             intent = json.loads(os.environ["RELEASE_INTENT"])
             confirm_release(store, intent, os.environ["RELEASE_DRAFT"])
             return
-        intent = json.loads(path.read_text())
-        catalog.check_rollout(intent)
-        build = publish(store, intent, group)
-        report(f"Apple processed {APP} {intent['version']} ({intent['build']}) as VALID. "
-               f"The build is assigned to the internal TestFlight group. App Store Connect build ID `{build['id']}`.", build)
+        confirm_testflight(store, json.loads(os.environ["TESTFLIGHT_INTENT"]), group)
 
 
 if __name__ == "__main__":

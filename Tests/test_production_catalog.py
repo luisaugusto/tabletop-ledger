@@ -31,7 +31,10 @@ SETTINGS = {"LEDGER_FIREBASE_PROJECT_ID": CONFIG["PROJECT_ID"], "LEDGER_FIREBASE
 TEMPLATE = {"ProjectID": "$(LEDGER_FIREBASE_PROJECT_ID)", "ProjectNumber": "$(LEDGER_FIREBASE_PROJECT_NUMBER)",
             "ProductionAppID": "$(LEDGER_FIREBASE_PRODUCTION_APP_ID)", "PreviewAppID": "$(LEDGER_FIREBASE_PREVIEW_APP_ID)"}
 SIGNED = {catalog.ATTEST: "production", "application-identifier": f"TEAM.{APP}",
-          "com.apple.developer.team-identifier": "TEAM", "get-task-allow": False}
+          "com.apple.developer.team-identifier": "TEAM", "get-task-allow": False,
+          "com.apple.developer.icloud-container-identifiers": [f"iCloud.{APP}"],
+          "com.apple.developer.icloud-services": ["CloudKit"],
+          "com.apple.developer.icloud-container-environment": "Production"}
 PLIST_ENV = "LEDGER_PRODUCTION_FIREBASE_PLIST_BASE64"
 BINARY = catalog.ENDPOINT.encode() + b"\0X-Firebase-AppCheck"
 
@@ -48,9 +51,13 @@ class ProductionCatalogTests(unittest.TestCase):
             "GITHUB_WORKFLOW_REF": "tabletop-ledger/tabletop-ledger/.github/workflows/testflight.yml@refs/heads/main",
             "GITHUB_OUTPUT": str(self.root / "output"), "RUNNER_TEMP": str(self.root),
             "LEDGER_CATALOG_INTERNAL_ONLY": "true", **SETTINGS,
-            "APPLE_TEAM_ID": "TEAM", "TESTFLIGHT_PROFILE_UUID": "PROFILE",
-            "ASC_KEY_ID": "fixture", "ASC_ISSUER_ID": "fixture",
+            "APPLE_TEAM_ID": "TEAM", "NOMAC_TEAM_ID": "TEAM", "NOMAC_XCCONFIG": "fixture.xcconfig",
+            "NOMAC_EXPORT_OPTIONS": str(self.root / "nomac.plist"),
         }
+        (self.root / "nomac.plist").write_bytes(plistlib.dumps({
+            "method": "app-store-connect", "destination": "upload",
+            "manageAppVersionAndBuildNumber": True, "testFlightInternalTestingOnly": False,
+        }))
         env = patch.dict(os.environ, self.env, clear=True)
         env.start()
         self.addCleanup(env.stop)
@@ -74,6 +81,7 @@ class ProductionCatalogTests(unittest.TestCase):
         self.app.mkdir(parents=True)
         self.info = {"CFBundleIdentifier": APP, "CFBundleVersion": "5", "CFBundleShortVersionString": "1.0",
                      "CFBundleExecutable": SCHEME, "ITSAppUsesNonExemptEncryption": False,
+                     "JournalCloudContainer": f"iCloud.{APP}",
                      "LedgerCatalogFirebase": {key: SETTINGS[value[2:-1]] for key, value in self.template.items()}}
         (self.app / "Info.plist").write_bytes(plistlib.dumps(self.info))
         (self.app / catalog.PLIST).write_bytes(plistlib.dumps(CONFIG, fmt=plistlib.FMT_BINARY))
@@ -242,24 +250,103 @@ class ProductionCatalogTests(unittest.TestCase):
         self.assertEqual(project.read_bytes(), original)
 
     def test_internal_only_export_requires_signed_production_attestation_before_upload(self):
+        export = self.scratch / "export"
+        export.mkdir()
+        ipa = export / "GameJournal.ipa"
+        ipa.write_bytes(self.ipa(self.info).getvalue())
+        (export / "ExportOptions.plist").write_bytes(plistlib.dumps({
+            "method": "app-store-connect", "testFlightInternalTestingOnly": True,
+        }))
         for change in ({catalog.ATTEST: "development"}, {catalog.ATTEST: ""}, {"get-task-allow": True},
                        {"com.apple.developer.team-identifier": "OTHER"},
                        {"application-identifier": f"TEAM.{APP}.preview"}, {}):
             with self.subTest(change=change), \
-                 patch.object(testflight, "temporary_app_settings"), patch.object(testflight, "run_archive_command") as run, \
-                 patch.object(testflight, "command", side_effect=[self.intent["sha"], "platform IOS\nsdk 27.0"]), \
+                 patch.object(nomac_candidate, "temporary_app_settings"), \
+                 patch.object(nomac_candidate, "managed_settings", return_value={}), \
+                 patch.object(nomac_candidate, "command", return_value=self.intent["sha"]), \
+                 patch.object(catalog.subprocess, "run") as run, \
+                 patch.object(testflight, "command", return_value="platform IOS\nsdk 27.0"), \
                  patch.object(catalog.subprocess, "check_output", return_value=plistlib.dumps({**SIGNED, **change})):
                 (self.root / catalog.PREPARED).write_bytes(self.inputs)
                 if change:
                     with self.assertRaisesRegex(ValueError, "signed production App Attest"):
-                        testflight.archive_and_upload(self.intent, self.root / "fixture", self.scratch)
+                        nomac_candidate.archive(self.intent, self.scratch)
                     self.assertFalse(any("-exportArchive" in call.args[0] for call in run.call_args_list))
                 else:
-                    testflight.archive_and_upload(self.intent, self.root / "fixture", self.scratch)
+                    self.assertEqual(nomac_candidate.archive(self.intent, self.scratch), ipa)
                     self.assertIn("-exportArchive", run.call_args.args[0])
                     options = plistlib.loads((self.scratch / "ExportOptions.plist").read_bytes())
+                    self.assertEqual(options["destination"], "export")
                     self.assertIs(options["testFlightInternalTestingOnly"], True)
                     self.assertIs(options["manageAppVersionAndBuildNumber"], False)
+
+    def test_successful_export_without_internal_only_evidence_never_outputs_an_ipa(self):
+        # The sender must receive no path when Xcode returned success but
+        # omitted the restriction from its generated export record.
+        (self.root / testflight.INTENT).write_text(json.dumps(dict(self.intent, fingerprint="a" * 64)))
+        (self.root / catalog.PREPARED).write_bytes(self.inputs)
+
+        def simulate(args, **kwargs):
+            if "-exportArchive" in args:
+                export = Path(args[args.index("-exportPath") + 1])
+                export.mkdir()
+                (export / "GameJournal.ipa").write_bytes(self.ipa(self.info).getvalue())
+                (export / "ExportOptions.plist").write_bytes(plistlib.dumps({"method": "app-store-connect"}))
+
+        with patch.dict(os.environ, GITHUB_REPOSITORY=testflight.REPOSITORY, GITHUB_REPOSITORY_ID="1457903488",
+                        GITHUB_REF="refs/heads/main", GITHUB_JOB="upload", RUNNER_ENVIRONMENT="self-hosted"), \
+             patch.object(sys, "argv", ["nomac_candidate.py", "archive"]), \
+             patch.object(nomac_candidate, "temporary_app_settings"), \
+             patch.object(nomac_candidate, "managed_settings", return_value={}), \
+             patch.object(nomac_candidate, "command", return_value=self.intent["sha"]), \
+             patch.object(nomac_candidate, "verify_archive"), \
+             patch.object(catalog.subprocess, "run", side_effect=simulate), \
+             self.assertRaisesRegex(ValueError, "did not confirm"):
+            nomac_candidate.main()
+        self.assertFalse((self.root / "GameJournal.ipa").exists())
+        self.assertFalse(Path(self.env["GITHUB_OUTPUT"]).exists())
+
+    def test_internal_export_must_be_confirmed_by_xcode_before_exposing_ipa(self):
+        export = self.scratch / "export"
+        export.mkdir()
+        path = export / "ExportOptions.plist"
+        # A correct input plist alone is insufficient, even for a successful export.
+        (self.scratch / "ExportOptions.plist").write_bytes(
+            plistlib.dumps(nomac_candidate.export_options("TEAM", self.intent)))
+        for change in (None, {}, {"testFlightInternalTestingOnly": False}, {"testFlightInternalTestingOnly": 1},
+                       {"testFlightInternalTestingOnly": "true"}, {"testFlightInternalTestingOnly": True, "method": "debugging"},
+                       {"testFlightInternalTestingOnly": True, "destination": "upload"}):
+            if change is not None:
+                path.write_bytes(plistlib.dumps({"method": "app-store-connect", **change}))
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "did not confirm"):
+                nomac_candidate.verify_export_audience(export, self.intent)
+        path.write_bytes(plistlib.dumps({"method": "app-store-connect", "testFlightInternalTestingOnly": True}))
+        nomac_candidate.verify_export_audience(export, self.intent)
+        with self.assertRaisesRegex(ValueError, "did not confirm"):
+            nomac_candidate.verify_export_audience(export, dict(self.intent, catalog=None))
+
+    def test_export_checks_production_cloudkit_and_rejects_extra_firebase_resources_in_both_modes(self):
+        for attested in (True, False):
+            intent = self.intent if attested else dict(self.intent, catalog=None)
+            ipa = self.ipa(self.info)
+            if not attested:
+                with self.assertRaisesRegex(ValueError, "Firebase"):
+                    nomac_candidate.verify_ipa(ipa, intent)
+                ipa = io.BytesIO()
+                with zipfile.ZipFile(ipa, "w") as bundle:
+                    bundle.writestr("Payload/GameJournal.app/Info.plist", plistlib.dumps(self.info))
+                    bundle.writestr("Payload/GameJournal.app/GameJournal", b"keyless")
+            for change in ({"com.apple.developer.icloud-container-identifiers": [f"iCloud.{APP}.preview"]},
+                           {"com.apple.developer.icloud-services": []},
+                           {"com.apple.developer.icloud-container-environment": "Development"}):
+                with self.subTest(attested=attested, change=change), \
+                     patch.object(catalog.subprocess, "check_output", return_value=plistlib.dumps({**SIGNED, **change})), \
+                     self.assertRaisesRegex(ValueError, "CloudKit"):
+                    nomac_candidate.verify_ipa(ipa, intent)
+            with zipfile.ZipFile(ipa, "a") as bundle:
+                bundle.writestr("Payload/GameJournal.app/Resources/" + catalog.PLIST, self.data)
+            with self.assertRaisesRegex(ValueError, "Firebase"):
+                nomac_candidate.verify_ipa(ipa, intent)
 
     def test_missing_config_or_uncompiled_client_stops_before_signature_lookup(self):
         with patch.object(catalog.subprocess, "check_output") as signature:
@@ -308,14 +395,16 @@ class ProductionCatalogTests(unittest.TestCase):
             for value in ("", placeholder, 12345, "1:12345:ios:bbbb"):
                 cases.append(dict(self.info, LedgerCatalogFirebase={**resolved, field: value}))
         for info in cases:
-            with self.subTest(info=info), patch.object(testflight, "temporary_app_settings"), \
-                 patch.object(testflight, "run_archive_command") as run, \
-                 patch.object(testflight, "command", return_value=self.intent["sha"]), patch.object(testflight, "verify_archive_sdk"), \
+            with self.subTest(info=info), patch.object(nomac_candidate, "temporary_app_settings"), \
+                 patch.object(nomac_candidate, "managed_settings", return_value={}), \
+                 patch.object(nomac_candidate, "command", return_value=self.intent["sha"]), \
+                 patch.object(catalog.subprocess, "run") as run, \
+                 patch.object(testflight, "verify_archive_sdk"), \
                  patch.object(catalog.subprocess, "check_output", return_value=plistlib.dumps(SIGNED)) as signature:
                 (self.app / "Info.plist").write_bytes(plistlib.dumps(info))
                 (self.root / catalog.PREPARED).write_bytes(self.inputs)
                 with self.assertRaises(ValueError):
-                    testflight.archive_and_upload(self.intent, self.root / "fixture", self.scratch)
+                    nomac_candidate.archive(self.intent, self.scratch)
                 self.assertFalse(any("-exportArchive" in call.args[0] for call in run.call_args_list))
                 with self.assertRaises(ValueError):
                     nomac_candidate.verify_ipa(self.ipa(info), monday)

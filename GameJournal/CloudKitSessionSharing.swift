@@ -6,9 +6,34 @@ struct ReceivedSession: Identifiable, Equatable {
     let id: String
     let zone: CKRecordZone.ID
     let recap: SharedSessionRecap
+
+    init(id: String, zone: CKRecordZone.ID, recap: SharedSessionRecap, recipientKey: String? = nil) {
+        self.id = id
+        self.zone = zone
+        var visible = recap
+        if recipientKey == nil || recipientKey != recap.proposal?.recipient { visible.proposal = nil }
+        self.recap = visible
+    }
 }
 
 struct SessionShareDraft {
+    /// Private source metadata. Bind the row once, after Apple's sheet chooses
+    /// the recipient. Never transfer it to a later viewer or a replacement row.
+    struct Nomination: Codable, Equatable {
+        let id: UUID
+        let entryID: UUID
+        let playerID: UUID
+        var recipient: String?
+
+        func bound(to invitees: [String]) -> Self? {
+            if let recipient { return invitees.contains(recipient) ? self : nil }
+            guard invitees.count == 1 else { return nil }
+            var result = self
+            result.recipient = invitees[0]
+            return result
+        }
+    }
+
     struct Source: Codable {
         let version: JournalVersion?
         let date: Date
@@ -16,6 +41,7 @@ struct SessionShareDraft {
         // Older stamps omitted this field. A nil value within the map is a
         // participating player with no version yet (such as the default Me).
         let playerVersions: [String: JournalVersion?]?
+        let nomination: Nomination?
 
         func canReplace(_ previous: Source) -> Bool {
             if let prior = previous.version {
@@ -32,7 +58,8 @@ struct SessionShareDraft {
         }
 
         func isNewer(than previous: Source) -> Bool {
-            let changed = version != previous.version || playerVersions != previous.playerVersions
+            let changed = version != previous.version || playerVersions != previous.playerVersions ||
+                nomination != previous.nomination
             return changed && canReplace(previous)
         }
     }
@@ -41,7 +68,8 @@ struct SessionShareDraft {
     let recap: SharedSessionRecap
     let source: Source
 
-    @MainActor init(session: GameSession, journal: JournalStore, keepingDay: Date? = nil) {
+    @MainActor init(session: GameSession, journal: JournalStore, keepingDay: Date? = nil,
+                    nomination: Nomination? = nil) {
         sessionID = session.id
         let profileID = journal.me.id
         var playerVersions: [String: JournalVersion?] = [:]
@@ -49,19 +77,35 @@ struct SessionShareDraft {
             let key: JournalRecordKey = entry.playerID == profileID ? .profile : .player(entry.playerID)
             playerVersions.updateValue(journal.version(for: key), forKey: key.name)
         }
+        var recap = SharedSessionRecap(session: session, playerName: journal.name, keepingDay: keepingDay)
+        var selection: Nomination?
+        if let nomination, nomination.playerID != profileID,
+           let row = session.entries.firstIndex(where: { $0.id == nomination.entryID && $0.playerID == nomination.playerID }) {
+            selection = nomination
+            if let recipient = nomination.recipient {
+                recap.proposal = .init(id: nomination.id, row: row, recipient: recipient)
+            }
+        }
         source = Source(version: journal.version(for: .session(session.id)), date: session.date,
-                        playerVersions: playerVersions)
-        recap = SharedSessionRecap(session: session, playerName: journal.name, keepingDay: keepingDay)
+                        playerVersions: playerVersions, nomination: selection)
+        self.recap = recap
     }
 }
 
-@MainActor final class CloudKitSessionSharing {
+@MainActor protocol ParticipationStorage {
+    func choices(for ids: Set<String>, account: CKRecord.ID) async throws -> [String: ParticipationChoice]
+    func saveChoice(_ choice: ParticipationChoice, for id: String, replacing previous: ParticipationChoice?,
+                    account: CKRecord.ID) async throws
+}
+
+@MainActor final class CloudKitSessionSharing: ParticipationStorage {
     static let title = "Tabletop Ledger session"
     static let shareType = "app.luis.GameJournal.shared-session"
     static let zonePrefix = "LedgerSessionShares-"
     static let recapType = "LedgerSharedRecap"
     static let recapField = "recap"
 
+    private static let choiceType = "LedgerSharedParticipation"
     private static let sourceType = "LedgerSharedRecapSource"
     private static let sourceField = "source"
     private let containerID: String
@@ -176,8 +220,11 @@ struct SessionShareDraft {
                   let stamp = records[sourceID(for: root.recordID).recordName] else { continue }
             try validateOwner(of: stamp, account: account)
             let previous = try source(from: stamp)
+            let invitees = share.participants.filter { $0.role != .owner && $0.acceptanceStatus != .removed }
+            let keys = invitees.map { Self.recipientKey(shareID: shareID, participantID: $0.participantID) }
             let draft = SessionShareDraft(session: session, journal: journal,
-                                          keepingDay: previous.date == session.date ? recap.day : nil)
+                                          keepingDay: previous.date == session.date ? recap.day : nil,
+                                          nomination: previous.nomination?.bound(to: keys))
             guard draft.source.isNewer(than: previous) else { continue }
             do {
                 try encode(draft.source, into: stamp)
@@ -207,7 +254,30 @@ struct SessionShareDraft {
         for zone in zones {
             do {
                 let records = try await self.records(in: zone, database: database)
-                received += records.values.compactMap { try? receivedSession(from: $0, account: account) }
+                let roots = records.values.filter { $0.recordType == Self.recapType && $0.share != nil }
+                // CloudKit can omit CKShare records from zone changes. Verify the
+                // current participant on the share before exposing any proposal.
+                let ids = roots.compactMap { root -> CKRecord.ID? in
+                    guard let id = root.share?.recordID, records[id.recordName] == nil,
+                          (try? Self.recap(from: root))?.proposal != nil else { return nil }
+                    return id
+                }
+                var shares: [CKRecord.ID: Result<CKRecord, Error>] = [:]
+                for start in stride(from: 0, to: ids.count, by: 200) {
+                    let batch = Array(ids[start...].prefix(200))
+                    shares.merge(try await database.records(for: batch)) { _, new in new }
+                }
+                var visible: [ReceivedSession] = []
+                for root in roots {
+                    guard let id = root.share?.recordID else { continue }
+                    let share: CKRecord?
+                    do { share = try records[id.recordName] ?? shares[id]?.get() }
+                    catch where Self.accessLost(error) { continue }
+                    if let session = try? receivedSession(from: root, share: share, account: account) {
+                        visible.append(session)
+                    }
+                }
+                received += visible
             } catch where Self.accessLost(error) {
                 continue
             } catch {
@@ -245,19 +315,81 @@ struct SessionShareDraft {
     }
 
     private func fetchAccepted(_ id: CKRecord.ID, shareID: CKRecord.ID, account: CKRecord.ID) async throws -> ReceivedSession {
-        let root = try await container.sharedCloudDatabase.record(for: id)
-        try await requireAccount(account)
+        let database = container.sharedCloudDatabase
+        let root = try await database.record(for: id)
         guard root.share?.recordID == shareID else { throw JournalCloudError.invalidRecord }
-        return try receivedSession(from: root, account: account)
+        let share = try Self.recap(from: root).proposal == nil ? nil : try await database.record(for: shareID)
+        try await requireAccount(account)
+        return try receivedSession(from: root, share: share, account: account)
     }
 
-    private func receivedSession(from root: CKRecord, account: CKRecord.ID) throws -> ReceivedSession {
+    static func recipientKey(shareID: CKRecord.ID, participantID: String) -> String {
+        opaqueKey([shareID.recordName, participantID])
+    }
+
+    private func receivedSession(from root: CKRecord, share: CKRecord?, account: CKRecord.ID) throws -> ReceivedSession {
         guard let shareID = root.share?.recordID, shareID.zoneID == root.recordID.zoneID else {
             throw JournalCloudError.invalidRecord
         }
         let id = Self.opaqueKey([containerID, account.recordName, shareID.zoneID.ownerName,
                                  shareID.zoneID.zoneName, shareID.recordName])
-        return ReceivedSession(id: id, zone: root.recordID.zoneID, recap: try Self.recap(from: root))
+        let recap = try Self.recap(from: root)
+        var recipientKey: String?
+        if recap.proposal != nil {
+            guard let share, share.recordID == shareID,
+                  let viewer = try Self.privateShare(share).currentUserParticipant,
+                  viewer.role == .privateUser, viewer.permission == .readOnly, viewer.acceptanceStatus == .accepted else {
+                throw JournalCloudError.invalidRecord
+            }
+            recipientKey = Self.recipientKey(shareID: shareID, participantID: viewer.participantID)
+        }
+        return ReceivedSession(id: id, zone: root.recordID.zoneID, recap: recap, recipientKey: recipientKey)
+    }
+
+    // One private, unshared record per account-scoped share ID. Read by ID in
+    // the default zone so the choice follows the viewer even with journal sync off.
+    private func choiceID(_ id: String) -> CKRecord.ID {
+        CKRecord.ID(recordName: "participation-\(id)")
+    }
+
+    static func choice(from record: CKRecord) throws -> ParticipationChoice {
+        guard record.recordType == choiceType, record.parent == nil, record.share == nil,
+              let payload = record["choice"] as? Data else { throw JournalCloudError.invalidRecord }
+        return try JSONDecoder().decode(ParticipationChoice.self, from: payload)
+    }
+
+    func choices(for ids: Set<String>, account: CKRecord.ID) async throws -> [String: ParticipationChoice] {
+        let database = container.privateCloudDatabase
+        var choices: [String: ParticipationChoice] = [:]
+        var remaining = ids[...]
+        while !remaining.isEmpty {
+            try await requireAccount(account)
+            let batch = remaining.prefix(200)
+            let records = try await database.records(for: batch.map(choiceID))
+            for id in batch {
+                guard let result = records[choiceID(id)] else { throw JournalCloudError.unavailable }
+                do { choices[id] = try Self.choice(from: result.get()) }
+                catch CKError.unknownItem { continue }
+            }
+            remaining = remaining.dropFirst(batch.count)
+        }
+        try await requireAccount(account)
+        return choices
+    }
+
+    func saveChoice(_ choice: ParticipationChoice, for id: String, replacing previous: ParticipationChoice?,
+                    account: CKRecord.ID) async throws {
+        try await requireAccount(account)
+        let database = container.privateCloudDatabase
+        let existing = try await recordIfPresent(choiceID(id), in: database)
+        let current = try existing.map(Self.choice(from:))
+        if current == choice { return }
+        guard current == previous else { throw JournalCloudError.conflict }
+        let record = existing ?? CKRecord(recordType: Self.choiceType, recordID: choiceID(id))
+        record["choice"] = try JSONEncoder().encode(choice)
+        try await requireAccount(account)
+        _ = try await database.save(record)
+        try await requireAccount(account)
     }
 
     static func makeShare(root: CKRecord) -> CKShare {

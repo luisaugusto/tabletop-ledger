@@ -460,6 +460,81 @@ func testSharedSessionLists() {
 }
 
 testSharedSessionLists()
+
+func testSharedParticipation() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    let today = date(in: calendar, 2026, 3, 8)
+    let local = GameSession(game: " Lantern  Grove ", date: today.addingTimeInterval(3_600), entries: [myWin, friendWin])
+    let journal = JournalData(players: [me, friend], sessions: [local])
+    let empty = JournalData(players: [me, friend])
+    var owner = GameSession(game: "lantern grove", date: today, entries: [
+        Entry(playerID: UUID(), score: "68", isWinner: true), Entry(playerID: UUID(), score: "92")
+    ])
+    let proposal = SharedSessionRecap.Proposal(id: UUID(), row: 1, recipient: "one-viewer")
+    func recap() -> SharedSessionRecap {
+        var received = SharedSessionRecap(session: owner, playerName: { _ in "Alex" }, timeZone: calendar.timeZone)
+        received.proposal = proposal
+        return received
+    }
+    let id = "shared-session"
+    func participation(_ answer: ParticipationChoice?, in data: JournalData = journal) -> SharedParticipation {
+        SharedParticipation(id: id, recap: recap(), answer: answer, journal: data, calendar: calendar)!
+    }
+    let pending = participation(nil)
+    assert(!pending.isCounted && pending.matches.count == 1)
+    assert(!participation(pending.answer(including: false)).isCounted)
+    let noDuplicate = participation(nil, in: empty)
+    let firstAnswer = noDuplicate.answer(including: true)
+    assert(participation(firstAnswer, in: empty).isCounted)
+    assert(!participation(firstAnswer).isCounted, "A later local match needs review")
+    let answer = pending.answer(including: true)
+    let saved = try JSONDecoder().decode(ParticipationChoice.self, from: JSONEncoder().encode(answer))
+    let confirmed = participation(saved)
+    assert(confirmed.isCounted && confirmed.play.date == today)
+    let otherLocal = GameSession(game: local.game, date: local.date, entries: [myWin])
+    let otherJournal = JournalData(players: [me], sessions: [otherLocal])
+    let secondReview = participation(saved, in: otherJournal)
+    assert(!secondReview.isCounted)
+    let bothReviewed = secondReview.answer(including: true)
+    assert(participation(bothReviewed).isCounted && participation(bothReviewed, in: otherJournal).isCounted)
+    assert(confirmed.player.score == "92" && confirmed.play.outcome == .losses, "Use the proposed row, never name or score order")
+    let plays = [confirmed.play]
+    let summary = HistorySummary(playerID: me.id, sessions: [local], now: today, calendar: calendar, shared: plays)
+    assert(summary.stats.played == 2 && summary.stats.decided == 2 && summary.stats.wins == 1 && summary.stats.rate == "50%")
+    assert(summary.companionCount == 1)
+    let profile = MeProfileStats(journal: journal, playerID: me.id, calendar: calendar, today: today, shared: plays)
+    assert(profile.weeks.last?.count == 2 && profile.mostPlayedGame.count == 2)
+    assert(profile.mostPlayedWith.count == 1 && profile.mostPlayedWith.names == [friend.name])
+    let games = GameTitleGroup.all(in: [local], playerID: me.id, shared: plays)
+    assert(games.count == 1 && games[0].stats.rate == "50%" && games[0].sessions == [local] && games[0].shared == plays)
+    let sharedOnly = GameTitleGroup.find("lantern grove", in: [], playerID: me.id, shared: plays)
+    assert(sharedOnly?.stats.rate == "0%" && sharedOnly?.sessions.isEmpty == true)
+    func sharedRows(_ filters: SessionFilters) -> Int {
+        filters.listItems(in: journal, shared: [(id, recap())], calendar: calendar, confirmed: plays).count
+    }
+    assert(sharedRows(SessionFilters(outcome: .losses, sharedOnly: true)) == 1)
+    assert(sharedRows(SessionFilters(outcome: .wins, sharedOnly: true)) == 0)
+    assert(sharedRows(SessionFilters(playerID: me.id)) == 2 && sharedRows(SessionFilters(playerID: friend.id)) == 1)
+
+    owner.entries[1].isWinner = true
+    let win = participation(saved)
+    assert(win.play.outcome == .wins && win.play.winnerCount == 2)
+    owner.entries[0].isWinner = false
+    owner.entries[1].isWinner = false
+    let undecided = participation(saved)
+    assert(undecided.isCounted && undecided.play.outcome == nil)
+    let totals = PlayerStats.calculate(me.id, sessions: [], shared: [undecided.play])
+    assert(totals.played == 1 && totals.wins == 0 && totals.decided == 0 && totals.rate == "—")
+    var replacement = recap()
+    replacement.proposal = .init(id: UUID(), row: 1, recipient: proposal.recipient)
+    assert(SharedParticipation(id: id, recap: replacement, answer: saved, journal: journal, calendar: calendar)?.isCounted == false)
+    owner.entries.removeLast()
+    assert(SharedParticipation(id: id, recap: recap(), answer: saved, journal: journal, calendar: calendar) == nil)
+}
+
+try testSharedParticipation()
+print("PASS: confirmed shared plays, duplicate review, day, weekly and game totals, outcomes, filters and companion isolation")
 print("PASS: mixed session order, stable calendar days, distinct IDs and shared, game, date, player and outcome filters")
 
 func testSessionDatePresets() {

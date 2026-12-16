@@ -349,6 +349,142 @@ final class ApplicationTests: XCTestCase {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    private final class SyntheticParticipationStore: ParticipationStorage {
+        var saved: [String: ParticipationChoice] = [:]
+        var offline = false
+
+        func choices(for ids: Set<String>, account: CKRecord.ID) async throws -> [String: ParticipationChoice] {
+            if offline { throw JournalCloudError.offline }
+            return saved.filter { ids.contains($0.key) }
+        }
+
+        func saveChoice(_ choice: ParticipationChoice, for id: String, replacing previous: ParticipationChoice?,
+                        account: CKRecord.ID) async throws {
+            if offline { throw JournalCloudError.offline }
+            guard saved[id] == previous else { throw JournalCloudError.conflict }
+            saved[id] = choice
+        }
+    }
+
+    func testProposedRowIsPrivateAndBoundToOneRecipient() throws {
+        let (owner, alex, session) = try fixture()
+        let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: session.entries[1].id, playerID: alex.id)
+        let preview = SessionShareDraft(session: session, journal: owner, nomination: nomination)
+        XCTAssertNil(preview.recap.proposal)
+        let share = CKRecord.ID(recordName: "synthetic-share")
+        let first = CloudKitSessionSharing.recipientKey(shareID: share, participantID: "synthetic-a")
+        let other = CloudKitSessionSharing.recipientKey(shareID: share, participantID: "synthetic-b")
+        XCTAssertNotEqual(first, other)
+        XCTAssertNotEqual(first, CloudKitSessionSharing.recipientKey(shareID: CKRecord.ID(recordName: "another"),
+                                                                     participantID: "synthetic-a"))
+        XCTAssertNil(nomination.bound(to: []))
+        XCTAssertNil(nomination.bound(to: [first, other]))
+        let bound = try XCTUnwrap(nomination.bound(to: [first]))
+        XCTAssertEqual(bound.bound(to: [first, other]), bound)
+        XCTAssertNil(bound.bound(to: [other]))
+        let draft = SessionShareDraft(session: session, journal: owner, nomination: bound)
+        XCTAssertTrue(draft.source.isNewer(than: preview.source))
+        XCTAssertEqual(draft.recap.proposal?.row, 1)
+        let target = ReceivedSession(id: "a", zone: share.zoneID, recap: draft.recap, recipientKey: first)
+        let viewer = ReceivedSession(id: "b", zone: share.zoneID, recap: draft.recap, recipientKey: other)
+        XCTAssertNotNil(target.recap.proposal)
+        XCTAssertNil(viewer.recap.proposal)
+        XCTAssertEqual(viewer.recap.players, target.recap.players)
+        let data = try JSONEncoder().encode(draft.recap)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let proposal = try XCTUnwrap(json["proposal"] as? [String: Any])
+        XCTAssertEqual(Set(proposal.keys), ["row", "id", "recipient"])
+        let text = String(decoding: data, as: UTF8.self)
+        for field in [session.id.uuidString, session.entries[1].id.uuidString, alex.id.uuidString, "synthetic-a", session.notes] {
+            XCTAssertFalse(text.contains(field))
+        }
+
+        let record = CKRecord(recordType: "LedgerSharedParticipation")
+        let choice = ParticipationChoice(proposalID: bound.id, included: true, reviewedMatches: [])
+        record["choice"] = try JSONEncoder().encode(choice)
+        XCTAssertEqual(try CloudKitSessionSharing.choice(from: record), choice)
+        record.setParent(CKRecord.ID(recordName: "unexpected"))
+        XCTAssertThrowsError(try CloudKitSessionSharing.choice(from: record))
+    }
+
+    func testSharedParticipationAcrossDevicesCorrectionsAndRemoval() async throws {
+        let directory = try scratch()
+        let (owner, alex, original) = try fixture()
+        let selection = SessionShareDraft.Nomination(id: UUID(), entryID: original.entries[1].id,
+                                                      playerID: alex.id, recipient: "synthetic-viewer")
+        let calendar = Calendar.current
+        let zone = CKRecordZone.ID(zoneName: "synthetic-zone", ownerName: "synthetic-owner")
+        let choices = SyntheticParticipationStore()
+        let localFile = directory.appending(path: "viewer.json")
+        let viewer = JournalStore(url: localFile)
+        let local = GameSession(game: original.game, date: original.date, entries: [Entry(playerID: viewer.me.id)])
+        try viewer.save(local, players: [])
+        let saved = try Data(contentsOf: localFile)
+        func device(_ name: String) -> SessionSharing {
+            SessionSharing(journal: viewer, containerID: nil, removalsURL: directory.appending(path: name), choiceStore: choices)
+        }
+        func receive(_ session: GameSession) -> ReceivedSession {
+            let draft = SessionShareDraft(session: session, journal: owner, nomination: selection)
+            return ReceivedSession(id: "one-play", zone: zone, recap: draft.recap, recipientKey: selection.recipient)
+        }
+        let first = device("a")
+        let second = device("b")
+        let initial = receive(original)
+        let id = try await first.accept(.fixture(initial))
+        XCTAssertTrue(first.confirmedPlays(calendar: calendar).isEmpty)
+        let pending = try XCTUnwrap(first.participation(for: initial, calendar: calendar))
+        XCTAssertEqual(pending.matches.count, 1)
+        try await first.decide(pending, include: false, calendar: calendar)
+        _ = try await first.accept(.fixture(initial))
+        XCTAssertEqual(first.received.count, 1)
+        XCTAssertTrue(first.confirmedPlays(calendar: calendar).isEmpty)
+        let declined = try XCTUnwrap(first.participation(for: initial, calendar: calendar))
+        try await first.decide(declined, include: true, calendar: calendar)
+        _ = try await second.accept(.fixture(initial))
+        _ = try await second.accept(.fixture(initial))
+        second.simulateRefresh([initial, initial])
+        XCTAssertEqual(second.confirmedPlays(calendar: calendar).map(\.outcome), [.wins])
+        XCTAssertEqual(choices.saved.count, 1)
+        XCTAssertTrue(second.confirmedPlays(calendar: calendar, in: Date.now..<Date.distantFuture).isEmpty)
+
+        var correction = original
+        correction.entries[1].score = "24"
+        correction.entries[1].isWinner = false
+        correction.entries.swapAt(1, 2)
+        let loss = receive(correction)
+        second.simulateRefresh([loss])
+        XCTAssertEqual(second.confirmedPlays(calendar: calendar).map(\.outcome), [.losses])
+        XCTAssertEqual(second.participation(for: loss, calendar: calendar)?.player.score, "24")
+        correction.entries[0].isWinner = false
+        second.simulateRefresh([receive(correction)])
+        XCTAssertEqual(second.confirmedPlays(calendar: calendar).map(\.outcome), [nil])
+        correction.entries[2] = Entry(playerID: alex.id)
+        second.simulateRefresh([receive(correction)])
+        XCTAssertTrue(second.confirmedPlays(calendar: calendar).isEmpty)
+        XCTAssertNil(second.received.first?.recap.proposal)
+
+        try await first.removeFromView(id)
+        XCTAssertTrue(first.received.isEmpty)
+        XCTAssertTrue(first.confirmedPlays(calendar: calendar).isEmpty)
+        _ = try await second.accept(.fixture(initial))
+        XCTAssertTrue(second.confirmedPlays(calendar: calendar).isEmpty)
+        let reopened = try XCTUnwrap(second.participation(for: initial, calendar: calendar))
+        choices.offline = true
+        do {
+            try await second.decide(reopened, include: true, calendar: calendar)
+            XCTFail("Failed saves must leave participation unchanged")
+        } catch JournalCloudError.offline { }
+        XCTAssertTrue(second.confirmedPlays(calendar: calendar).isEmpty)
+        choices.offline = false
+        try await second.decide(reopened, include: true, calendar: calendar)
+        XCTAssertEqual(second.confirmedPlays(calendar: calendar).count, 1)
+        second.simulateRefresh([])
+        XCTAssertTrue(second.confirmedPlays(calendar: calendar).isEmpty)
+        XCTAssertEqual(viewer.data.sessions, [local])
+        XCTAssertEqual(viewer.data.players.count, 1)
+        XCTAssertEqual(try Data(contentsOf: localFile), saved)
+    }
+
     func testReceivedSessionLifecycleKeepsJournalAndStatsUnchanged() async throws {
         let directory = try scratch()
         let file = directory.appending(path: "viewer.json")
@@ -402,7 +538,7 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(rows().first?.game, edited.recap.game)
         XCTAssertEqual(sharing.received.first?.recap.players.first?.score, "64")
         XCTAssertFalse(rows().contains { $0.game == initial.recap.game })
-        try sharing.removeFromView(id)
+        try await sharing.removeFromView(id)
         sharing.simulateRefresh([edited])
         XCTAssertTrue(sharing.receivedIDs.isEmpty)
         XCTAssertEqual(rows().count, original.sessions.count)

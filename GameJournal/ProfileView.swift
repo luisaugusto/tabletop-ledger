@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ProfileView: View {
     @Environment(JournalStore.self) private var store
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
     @Environment(\.dynamicTypeSize) private var textSize
     let sync: JournalSync
     var navigationID: UUID? = nil
@@ -12,20 +13,22 @@ struct ProfileView: View {
         let me = store.me
         let journal = store.data
         let calendar = Calendar.current
-        let stats = MeProfileStats(journal: journal, playerID: me.id, calendar: calendar, today: today)
+        let shared = sharing?.confirmedPlays(calendar: calendar) ?? []
+        let stats = MeProfileStats(journal: journal, playerID: me.id, calendar: calendar, today: today, shared: shared)
 
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatsCard(player: me, sessions: journal.sessions, linksToGames: true, onShowPlayers: onShowPlayers)
+                        StatsCard(player: me, sessions: journal.sessions, shared: shared,
+                                  linksToGames: true, onShowPlayers: onShowPlayers)
                         Text("Win rate uses sessions with a recorded winner. Shared wins count.")
                             .font(.caption)
                             .foregroundStyle(profileSecondary)
                             .padding(.horizontal, 4)
                     }
                     WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
-                    highlights(stats)
+                    highlights(stats, hasSharedPlays: !shared.isEmpty)
                     ProfileSessionsLink(count: journal.sessions.count)
                 }
                 .padding(.horizontal, 20)
@@ -59,14 +62,15 @@ struct ProfileView: View {
         }
     }
 
-    private func highlights(_ stats: MeProfileStats) -> some View {
+    private func highlights(_ stats: MeProfileStats, hasSharedPlays: Bool) -> some View {
         let stacked = textSize >= .xxLarge
         let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
         return layout {
             ProfileHighlightTile(title: "Most-played game", icon: "dice.fill", emptyLabel: "No games played yet",
                                  highlight: stats.mostPlayedGame, minHeight: stacked ? 0 : 86)
                 .accessibilityIdentifier("profile-most-played-game")
-            ProfileHighlightTile(title: "Most played with", icon: "person.2.fill", emptyLabel: "No shared sessions yet",
+            ProfileHighlightTile(title: "Most played with", icon: "person.2.fill",
+                                 emptyLabel: hasSharedPlays ? "No logged companions yet" : "No shared sessions yet",
                                  highlight: stats.mostPlayedWith, minHeight: stacked ? 0 : 86)
                 .accessibilityIdentifier("profile-most-played-with")
         }

@@ -179,7 +179,7 @@ struct JournalTabs: View {
             Button("Accept invitation") { accepting = invitation }
             Button("Not now", role: .cancel) { }
         } message: { _ in
-            Text("Accept to add this read-only session to your sessions. It won’t affect your stats.")
+            Text("Accept to view this session. It only counts in your stats if you confirm you played.")
         }
         .alert("Couldn’t open invitation", isPresented: $invitationFailed) {
             Button("OK", role: .cancel) { }
@@ -274,7 +274,8 @@ struct HistoryView: View {
                             let now = context.date
                             #endif
                             let summary = HistorySummary(playerID: store.me.id, sessions: store.data.sessions,
-                                                         now: now, calendar: calendar)
+                                                         now: now, calendar: calendar,
+                                                         shared: sharing?.confirmedPlays(calendar: calendar) ?? [])
                             HistorySummaryCard(summary: summary, openMe: openMe)
                         }
                         recentSessions
@@ -501,12 +502,13 @@ private struct HistorySummaryCard: View {
 struct StatsCard: View {
     let player: Player
     let sessions: [GameSession]
+    var shared: [SharedPlay] = []
     var period: LocalizedStringKey? = "All time"
     var linksToGames = false
     var onShowPlayers: (() -> Void)? = nil
 
     var body: some View {
-        let stats = PlayerStats.calculate(player.id, sessions: sessions)
+        let stats = PlayerStats.calculate(player.id, sessions: sessions, shared: player.isMe ? shared : [])
         let playedWith = PlayerStats.companionCount(player.id, sessions: sessions)
 
         VStack(alignment: .leading, spacing: 14) {

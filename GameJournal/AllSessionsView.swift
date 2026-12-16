@@ -43,7 +43,8 @@ struct AllSessionsView: View {
 
     var body: some View {
         let shared = sharing?.visibleRecaps ?? []
-        let sessions = filters.listItems(in: store.data, shared: shared, calendar: playCalendar)
+        let sessions = filters.listItems(in: store.data, shared: shared, calendar: playCalendar,
+                                         confirmed: sharing?.confirmedPlays(calendar: playCalendar) ?? [])
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -217,7 +218,8 @@ private struct SessionFilterSheet: View {
     }
 
     var body: some View {
-        let count = draft.listItems(in: journal, shared: sharing?.visibleRecaps ?? [], calendar: calendar).count
+        let count = draft.listItems(in: journal, shared: sharing?.visibleRecaps ?? [], calendar: calendar,
+                                    confirmed: sharing?.confirmedPlays(calendar: calendar) ?? []).count
         NavigationStack {
             ScrollView {
                 VStack(spacing: 0) {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The entire application payload of a shared root. It has no journal or player identifiers.
@@ -8,11 +9,28 @@ struct SharedSessionRecap: Codable, Equatable {
         let isWinner: Bool
     }
 
+    // The owner keeps the stable entry and player IDs in the private source record.
+    // This row is only meaningful within the current version of this recap.
+    struct Proposal: Codable, Equatable {
+        let id: UUID
+        let row: Int
+        let recipient: String
+    }
+
+    var proposal: Proposal?
     let game: String
     let day: Date
     let players: [PlayerScore]
     // Random, share-specific child keys in gallery order. Absent on legacy and private galleries.
     var photoIDs: [UUID]?
+
+    func date(in calendar: Calendar) -> Date? {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = calendar.timeZone
+        return local.date(from: utc.dateComponents([.year, .month, .day], from: day))
+    }
 
     var winnerCount: Int { players.filter(\.isWinner).count }
     var dateLabel: String {
@@ -33,6 +51,53 @@ struct SharedSessionRecap: Codable, Equatable {
         players = session.entries.map { entry in
             PlayerScore(displayName: playerName(entry.playerID), score: session.finalScore(for: entry), isWinner: entry.isWinner)
         }
+    }
+}
+
+/// Only the recipient's private database sees the answer. Neither results nor
+/// identities are copied here. Each answer is tied to a particular proposal.
+struct ParticipationChoice: Codable, Equatable {
+    let proposalID: UUID
+    let included: Bool
+    let reviewedMatches: Set<String>
+}
+
+struct SharedParticipation: Equatable {
+    let proposal: SharedSessionRecap.Proposal
+    let player: SharedSessionRecap.PlayerScore
+    let play: SharedPlay
+    let choice: ParticipationChoice?
+    let matches: Set<String>
+
+    init?(id: String, recap: SharedSessionRecap, answer: ParticipationChoice?, journal: JournalData, calendar: Calendar) {
+        guard let proposal = recap.proposal, recap.players.indices.contains(proposal.row),
+              let date = recap.date(in: calendar) else { return nil }
+        let key = JournalData.gameTitleKey(recap.game)
+        guard !key.isEmpty else { return nil }
+        self.proposal = proposal
+        let player = recap.players[proposal.row]
+        self.player = player
+        play = SharedPlay(id: id, game: recap.game, date: date, playerCount: recap.players.count,
+                          winnerCount: recap.winnerCount, won: player.isWinner)
+        choice = answer?.proposalID == proposal.id ? answer : nil
+        // Hash each candidate in the scope of this invitation. A later import
+        // or an owner correction can introduce a match that hasn't been reviewed.
+        matches = Set(journal.sessions.compactMap { session in
+            guard calendar.isDate(session.date, inSameDayAs: date),
+                  JournalData.gameTitleKey(session.game) == key else { return nil }
+            return Data(SHA256.hash(data: Data((id + session.id.uuidString).utf8))).base64EncodedString()
+        })
+    }
+
+    var isCounted: Bool {
+        guard let choice, choice.included else { return false }
+        return matches.isSubset(of: choice.reviewedMatches)
+    }
+
+    func answer(including: Bool) -> ParticipationChoice {
+        // Another device may already have reviewed a different local journal.
+        let reviewed = matches.union(choice?.reviewedMatches ?? [])
+        return ParticipationChoice(proposalID: proposal.id, included: including, reviewedMatches: including ? reviewed : [])
     }
 }
 
@@ -77,21 +142,17 @@ enum SessionListItem: Identifiable {
 
 extension SessionFilters {
     func listItems(in journal: JournalData, shared: [(id: String, recap: SharedSessionRecap)],
-                   calendar: Calendar, now: Date = .now) -> [SessionListItem] {
+                   calendar: Calendar, now: Date = .now, confirmed: [SharedPlay] = []) -> [SessionListItem] {
         let logged = sessions(in: journal, calendar: calendar, now: now).map(SessionListItem.logged)
-        // A display name in someone else's recap cannot establish identity or participation.
-        guard !shared.isEmpty, outcome == nil, playerID == nil else { return logged }
+        guard !shared.isEmpty else { return logged }
+        if let playerID, playerID != journal.players.first(where: \.isMe)?.id { return logged }
+        let eligible = Set(confirmed.filter { outcome == nil || outcome == $0.outcome }.map(\.id))
         let key = gameTitle.map(JournalData.gameTitleKey)
         let dates = playDate?.dates(through: now, calendar: calendar)
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = .gmt
-        var local = Calendar(identifier: .gregorian)
-        local.timeZone = calendar.timeZone
         let received = shared.compactMap { id, recap -> SessionListItem? in
+            if (outcome != nil || playerID != nil) && !eligible.contains(id) { return nil }
             if let key, key != JournalData.gameTitleKey(recap.game) { return nil }
-            // Compare the owner's calendar day at midnight in the viewer's time zone.
-            let day = utc.dateComponents([.year, .month, .day], from: recap.day)
-            guard let date = local.date(from: day) else { return nil }
+            guard let date = recap.date(in: calendar) else { return nil }
             if let dates, !dates.includesDay(of: date, calendar: calendar) { return nil }
             return .shared(id: id, recap: recap, date: date)
         }

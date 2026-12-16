@@ -42,9 +42,13 @@ enum UITestJournal {
         let session = GameSession(game: "Lantern Grove", date: date, entries: [
             Entry(playerID: host.id, score: "58", isWinner: true), Entry(playerID: guest.id, score: "42")
         ], notes: "Synthetic owner notes", photos: [SessionPhoto(data: Data([1, 2]))])
-        let recap = SharedSessionRecap(session: session, playerName: { $0 == host.id ? host.name : guest.name })
+        var recap = SharedSessionRecap(session: session, playerName: { $0 == host.id ? host.name : guest.name })
+        if environment["TABLETOP_LEDGER_TEST_PROPOSAL"] == "1" {
+            recap.proposal = .init(id: id, row: 1, recipient: "synthetic-viewer")
+        }
         let zone = CKRecordZone.ID(zoneName: "synthetic-zone", ownerName: "synthetic-owner")
-        SessionSharingAppDelegate.inbox.invitation = .fixture(ReceivedSession(id: "synthetic-share", zone: zone, recap: recap))
+        let received = ReceivedSession(id: "synthetic-share", zone: zone, recap: recap, recipientKey: "synthetic-viewer")
+        SessionSharingAppDelegate.inbox.invitation = .fixture(received)
         return sharing
     }
 

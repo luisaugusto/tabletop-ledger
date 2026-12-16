@@ -4,15 +4,21 @@ private let secondaryInk = Color(red: 0.36, green: 0.34, blue: 0.30)
 
 struct GamesPlayedView: View {
     @Environment(JournalStore.self) private var store
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
+    @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var textSize
     var window: Range<Date>? = nil
 
     var body: some View {
-        let games = GameTitleGroup.all(in: store.data.sessions(in: window), playerID: store.me.id)
+        let shared = sharing?.confirmedPlays(calendar: calendar, in: window) ?? []
+        let games = GameTitleGroup.all(in: store.data.sessions(in: window), playerID: store.me.id, shared: shared)
         Group {
             if games.isEmpty {
+                let canConfirm = sharing?.received.contains { $0.recap.proposal != nil } == true
                 ContentUnavailableView("No games yet", systemImage: "dice",
-                                       description: Text("Games appear here after you log a session."))
+                                       description: Text(canConfirm
+                                           ? "Log a session or confirm you played in a shared session."
+                                           : "Games appear here after you log a session."))
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -101,12 +107,15 @@ struct GamesPlayedView: View {
 
 struct GameHistoryView: View {
     @Environment(JournalStore.self) private var store
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
+    @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var textSize
     let gameKey: String
     var window: Range<Date>? = nil
 
     var body: some View {
-        let game = GameTitleGroup.find(gameKey, in: store.data.sessions(in: window), playerID: store.me.id)
+        let shared = sharing?.confirmedPlays(calendar: calendar, in: window) ?? []
+        let game = GameTitleGroup.find(gameKey, in: store.data.sessions(in: window), playerID: store.me.id, shared: shared)
         Group {
             if let game {
                 ScrollView {
@@ -115,7 +124,7 @@ struct GameHistoryView: View {
                             .font(.subheadline)
                             .foregroundStyle(secondaryInk)
                             .accessibilityLabel("\(game.sessionCount), \(game.accessibleRate)")
-                        ForEach(game.sessions) { session in
+                        ForEach(history(for: game)) { session in
                             row(session)
                         }
                     }
@@ -134,21 +143,43 @@ struct GameHistoryView: View {
         .historyStatsSubtitle(for: window)
     }
 
-    private func row(_ session: GameSession) -> some View {
+    private struct HistoryRow: Identifiable {
+        let id: String
+        let route: SessionRoute
+        let date: Date
+        let count: Int
+        let outcome: (label: String, isWin: Bool)
+    }
+
+    private func history(for game: GameTitleGroup) -> [HistoryRow] {
+        let logged = game.sessions.map {
+            HistoryRow(id: $0.id.uuidString, route: .session($0.id, keepsNavigationAfterEdit: true),
+                       date: $0.date, count: $0.entries.count, outcome: outcome(for: $0))
+        }
+        let shared = game.shared.map { play in
+            HistoryRow(id: "shared-\(play.id)", route: .sharedSession(play.id),
+                       date: play.date, count: play.playerCount, outcome: (play.resultLabel, play.won))
+        }
+        return (logged + shared).sorted { $0.date > $1.date }
+    }
+
+    private func row(_ session: HistoryRow) -> some View {
         let layout = textSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 10))
         let date = session.date.formatted(.dateTime.month(.abbreviated).day().year())
-        let count = session.entries.count
+        let count = session.count
         let playerCount = count == 1 ? "1 player" : "\(count) players"
-        let outcome = outcome(for: session)
+        let outcome = session.outcome
+        let detail: String
+        if case .sharedSession = session.route { detail = "\(playerCount) · Shared" } else { detail = playerCount }
 
-        return SessionLink(id: session.id, keepsNavigationAfterEdit: true) {
+        return SessionLink(route: session.route) {
             HStack(spacing: 11) {
                 layout {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(date).font(.headline).foregroundStyle(Theme.forest)
-                        Text(playerCount).font(.subheadline).foregroundStyle(secondaryInk)
+                        Text(detail).font(.subheadline).foregroundStyle(secondaryInk)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -170,7 +201,7 @@ struct GameHistoryView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(date)
-        .accessibilityValue("\(playerCount), \(outcome.label)")
+        .accessibilityValue("\(detail), \(outcome.label)")
         .accessibilityIdentifier("game-session")
     }
 
@@ -185,6 +216,9 @@ struct GameHistoryView: View {
 }
 
 private extension GameTitleGroup {
-    var sessionCount: String { sessions.count == 1 ? "1 session" : "\(sessions.count) sessions" }
+    var sessionCount: String {
+        let count = sessions.count + shared.count
+        return count == 1 ? "1 session" : "\(count) sessions"
+    }
     var accessibleRate: String { stats.decided == 0 ? "No decided sessions" : "\(stats.rate) win rate" }
 }

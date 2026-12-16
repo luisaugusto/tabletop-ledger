@@ -411,6 +411,126 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["See all 2 sessions"].waitForExistence(timeout: 15))
     }
 
+    func testOwnerSelectsInvitedPlayer() throws {
+        let session = makeSession(game: "Mosslight Routes", scores: ["65", "38", "71"], winners: [2])
+        let app = try launch(journalWith: [session])
+        defer { app.terminate() }
+        openSavedSession(session, in: app)
+        let invite = app.buttons["invite-to-session"]
+        XCTAssertTrue(app.revealBySwipingUp(invite, maxSwipes: 3))
+        invite.tap()
+        let menu = app.buttons["invite-player"]
+        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(menu.label.contains("View only"))
+        menu.tap()
+        let player = app.buttons["invite-player-2"]
+        XCTAssertTrue(player.waitForExistence(timeout: 5))
+        player.tap()
+        XCTAssertTrue(menu.label.contains(players[2].name))
+        XCTAssertTrue(app.buttons["choose-how-to-invite"].isHittable)
+        capture("suggest-player")
+    }
+
+    func testSharedPlayUpdatesProfileUntilRemoved() throws {
+        let app = try launch(journalWith: [], invitation: true, proposePlayer: true)
+        defer { app.terminate() }
+        let accept = app.alerts["Session invitation"].buttons["Accept invitation"]
+        XCTAssertTrue(accept.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        accept.tap()
+        let count = app.buttons["count-shared-session"]
+        XCTAssertTrue(count.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        count.tap()
+        XCTAssertTrue(app.buttons["stop-counting"].waitForExistence(timeout: 5))
+
+        let detail = app.navigationBars["Shared session"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        detail.buttons["Back"].tap()
+        let me = app.tabBars.buttons["Me"]
+        XCTAssertTrue(me.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        me.tap()
+        let played = app.buttons["profile.games-played"]
+        XCTAssertTrue(played.waitForExistence(timeout: 8))
+        XCTAssertEqual(played.value as? String, "1")
+        XCTAssertEqual(app.buttons["Played with"].value as? String, "0")
+        let weekly = app.descendants(matching: .any).matching(identifier: "profile-weekly-activity").firstMatch
+        let game = app.descendants(matching: .any).matching(identifier: "profile-most-played-game").firstMatch
+        XCTAssertTrue((weekly.value as? String)?.hasPrefix("1 session over 12 weeks") == true)
+        XCTAssertTrue(game.label.contains("Lantern Grove"))
+        capture("confirmed-profile")
+
+        app.tabBars.buttons["History"].tap()
+        let recent = app.buttons["history-shared-session"]
+        XCTAssertTrue(recent.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        recent.tap()
+        let menu = detail.buttons["shared-session-actions"]
+        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        menu.tap()
+        app.buttons["Remove from my view"].tap()
+        app.alerts["Remove shared session?"].buttons["Remove"].tap()
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 8))
+
+        XCTAssertTrue(me.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        me.tap()
+        XCTAssertTrue(played.waitForExistence(timeout: 8))
+        XCTAssertEqual(played.value as? String, "0")
+        XCTAssertTrue((weekly.value as? String)?.hasPrefix("0 sessions over 12 weeks") == true)
+        XCTAssertTrue(game.label.contains("No games played yet"))
+    }
+
+    func testParticipationRequiresConfirmationAndDuplicateReview() throws {
+        let logged = makeSession(game: "Lantern Grove", scores: ["51", "43"], winners: [0], daysEarlier: 1)
+        let app = try launch(journalWith: [logged], invitation: true, proposePlayer: true)
+        defer { app.terminate() }
+        let accept = app.alerts["Session invitation"].buttons["Accept invitation"]
+        XCTAssertTrue(accept.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        accept.tap()
+        let detail = app.navigationBars["Shared session"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Did you play as Finch Moss?"].exists)
+        let decline = app.buttons["decline-participation"]
+        XCTAssertTrue(app.revealBySwipingUp(decline, maxSwipes: 2))
+        capture("confirm-player")
+        decline.tap()
+        let review = app.buttons["review-player"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        detail.buttons["Back"].tap()
+        let recent = app.buttons["history-shared-session"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.buttons["Games played"].value as? String, "1")
+        recent.tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.tap()
+        let count = app.buttons["count-shared-session"]
+        XCTAssertTrue(app.revealBySwipingUp(count, maxSwipes: 2))
+        count.tap()
+        let warning = app.alerts["Already logged this game?"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        capture("review-duplicate")
+        warning.buttons["Count both"].tap()
+        XCTAssertTrue(app.buttons["stop-counting"].waitForExistence(timeout: 5))
+        capture("counted-play")
+        detail.buttons["Back"].tap()
+        let games = app.buttons["Games played"]
+        XCTAssertTrue(games.waitForExistence(timeout: 8))
+        XCTAssertEqual(games.value as? String, "2")
+        XCTAssertEqual(app.buttons["Played with"].value as? String, "1")
+        games.tap()
+        let group = app.buttons["game.lantern grove"]
+        XCTAssertTrue(group.waitForExistence(timeout: 8))
+        XCTAssertEqual(group.value as? String, "2 sessions, 50% win rate")
+        group.tap()
+        let shared = app.buttons.matching(NSPredicate(format: "identifier == 'game-session' AND value CONTAINS 'Shared'")).firstMatch
+        XCTAssertTrue(shared.waitForExistence(timeout: 8))
+        capture("game-results")
+        shared.tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        app.buttons["stop-counting"].tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        detail.buttons["BackButton"].tap()
+        XCTAssertTrue(app.staticTexts["1 session, 100% win rate"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["game-session"].exists)
+    }
+
     private func capture(_ name: String) {
         let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         image.name = name
@@ -469,7 +589,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func launch(journalWith sessions: [GameSession], analytics: String? = nil,
-                        invitation: Bool = false, gallery: String? = nil) throws -> XCUIApplication {
+                        invitation: Bool = false, proposePlayer: Bool = false, gallery: String? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         let fixture = JournalData(players: players, sessions: sessions)
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -484,7 +604,8 @@ final class SessionRecapUITests: XCTestCase {
         }
         if invitation {
             app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITATION"] = "1"
-            app.launchEnvironment["TABLETOP_LEDGER_TEST_HISTORY_DATE"] = "1700000000"
+            if proposePlayer { app.launchEnvironment["TABLETOP_LEDGER_TEST_PROPOSAL"] = "1" }
+            if !sessions.isEmpty { app.launchEnvironment["TABLETOP_LEDGER_TEST_HISTORY_DATE"] = "1700000000" }
         }
         app.launch()
         return app

@@ -504,16 +504,38 @@ struct JournalVersion: Codable, Comparable {
     }
 }
 
+/// One confirmed play, derived from a visible recap. It cannot be saved as a journal session.
+struct SharedPlay: Identifiable, Equatable {
+    let id: String
+    let game: String
+    let date: Date
+    let playerCount: Int
+    let winnerCount: Int
+    let won: Bool
+
+    var outcome: SessionOutcome? { winnerCount == 0 ? nil : (won ? .wins : .losses) }
+
+    var resultLabel: String {
+        switch outcome {
+        case .wins: winnerCount > 1 ? String(localized: "Shared win") : String(localized: "Win")
+        case .losses: String(localized: "Loss")
+        case nil: String(localized: "No winner recorded")
+        }
+    }
+}
+
 struct PlayerStats {
     var played: Int
     var wins: Int
     var decided: Int
     var rate: String { decided == 0 ? "—" : "\(Int((Double(wins) / Double(decided) * 100).rounded()))%" }
-    static func calculate(_ playerID: UUID, sessions: [GameSession]) -> PlayerStats {
+    static func calculate(_ playerID: UUID, sessions: [GameSession], shared: [SharedPlay] = []) -> PlayerStats {
         let played = sessions.filter { $0.entries.contains { $0.playerID == playerID } }
         let decided = played.filter { $0.entries.contains(where: \.isWinner) }
         let wins = decided.filter { $0.entries.contains { $0.playerID == playerID && $0.isWinner } }
-        return .init(played: played.count, wins: wins.count, decided: decided.count)
+        return .init(played: played.count + shared.count,
+                     wins: wins.count + shared.filter { $0.outcome == .wins }.count,
+                     decided: decided.count + shared.filter { $0.outcome != nil }.count)
     }
 
     static func companionCount(_ playerID: UUID, sessions: [GameSession]) -> Int {
@@ -539,7 +561,7 @@ struct HistorySummary {
 
     var start: Date { window.lowerBound }
 
-    init(playerID: UUID, sessions: [GameSession], now: Date, calendar: Calendar) {
+    init(playerID: UUID, sessions: [GameSession], now: Date, calendar: Calendar, shared: [SharedPlay] = []) {
         let today = calendar.startOfDay(for: now)
         let start = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -29, to: today) ?? today)
         let tomorrow = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: today) ?? today)
@@ -548,7 +570,7 @@ struct HistorySummary {
 
         self.window = window
         self.today = today
-        stats = PlayerStats.calculate(playerID, sessions: recentSessions)
+        stats = PlayerStats.calculate(playerID, sessions: recentSessions, shared: shared.filter { window.contains($0.date) })
         companionCount = PlayerStats.companionCount(playerID, sessions: recentSessions)
     }
 }
@@ -557,32 +579,45 @@ struct GameTitleGroup: Identifiable {
     let id: String
     let title: String
     let sessions: [GameSession]
+    let shared: [SharedPlay]
     let stats: PlayerStats
 
-    static func all(in sessions: [GameSession], playerID: UUID) -> [Self] {
-        Dictionary(grouping: sessions) { JournalData.gameTitleKey($0.game) }
-            .compactMap { Self(id: $0.key, sessions: $0.value, playerID: playerID) }
+    static func all(in sessions: [GameSession], playerID: UUID, shared: [SharedPlay] = []) -> [Self] {
+        let logged = Dictionary(grouping: sessions) { JournalData.gameTitleKey($0.game) }
+        let received = Dictionary(grouping: shared) { JournalData.gameTitleKey($0.game) }
+        return Set(logged.keys).union(received.keys)
+            .compactMap { Self(id: $0, sessions: logged[$0] ?? [], playerID: playerID, shared: received[$0] ?? []) }
             .sorted { lhs, rhs in
                 let order = lhs.title.localizedStandardCompare(rhs.title)
                 return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
             }
     }
 
-    static func find(_ id: String, in sessions: [GameSession], playerID: UUID) -> Self? {
-        Self(id: id, sessions: sessions.filter { JournalData.gameTitleKey($0.game) == id }, playerID: playerID)
+    static func find(_ id: String, in sessions: [GameSession], playerID: UUID, shared: [SharedPlay] = []) -> Self? {
+        Self(id: id, sessions: sessions.filter { JournalData.gameTitleKey($0.game) == id }, playerID: playerID,
+             shared: shared.filter { JournalData.gameTitleKey($0.game) == id })
     }
 
-    private init?(id: String, sessions: [GameSession], playerID: UUID) {
+    private init?(id: String, sessions: [GameSession], playerID: UUID, shared: [SharedPlay]) {
         guard !id.isEmpty else { return nil }
         let newestFirst = sessions.sorted { lhs, rhs in
             if lhs.date == rhs.date { return lhs.id.uuidString < rhs.id.uuidString }
             return lhs.date > rhs.date
         }
-        guard let newest = newestFirst.first else { return nil }
+        let newestShared = shared.max { $0.date < $1.date }
+        let newestTitle: String
+        if let newest = newestFirst.first, newest.date >= (newestShared?.date ?? .distantPast) {
+            newestTitle = newest.game
+        } else if let newestShared {
+            newestTitle = newestShared.game
+        } else {
+            return nil
+        }
         self.id = id
-        title = JournalData.gameTitleLabel(newest.game)
+        title = JournalData.gameTitleLabel(newestTitle)
         self.sessions = newestFirst
-        stats = PlayerStats.calculate(playerID, sessions: sessions)
+        self.shared = shared
+        stats = PlayerStats.calculate(playerID, sessions: sessions, shared: shared)
     }
 }
 
@@ -613,13 +648,14 @@ struct MeProfileStats {
     let mostPlayedGame: Highlight
     let mostPlayedWith: Highlight
 
-    init(journal: JournalData, playerID: UUID, calendar: Calendar, today: Date) {
-        let played = journal.sessionsNewestFirst().filter { session in
+    init(journal: JournalData, playerID: UUID, calendar: Calendar, today: Date, shared: [SharedPlay] = []) {
+        let played = journal.sessions.filter { session in
             session.entries.contains { $0.playerID == playerID }
         }
-        weeks = Self.weeklyActivity(played, calendar: calendar, today: today)
+        let activity = played.map { (game: $0.game, date: $0.date) } + shared.map { (game: $0.game, date: $0.date) }
+        weeks = Self.weeklyActivity(activity.map(\.date), calendar: calendar, today: today)
 
-        let titles = Dictionary(grouping: played) { JournalData.gameTitleKey($0.game) }
+        let titles = Dictionary(grouping: activity.sorted { $0.date > $1.date }) { JournalData.gameTitleKey($0.game) }
         mostPlayedGame = Highlight(leadersOf: titles.compactMap { key, sessions in
             guard !key.isEmpty, let newest = sessions.first else { return nil }
             return (JournalData.gameTitleLabel(newest.game), sessions.count)
@@ -632,7 +668,7 @@ struct MeProfileStats {
         })
     }
 
-    private static func weeklyActivity(_ sessions: [GameSession], calendar: Calendar, today: Date) -> [Week] {
+    private static func weeklyActivity(_ dates: [Date], calendar: Calendar, today: Date) -> [Week] {
         guard let current = calendar.dateInterval(of: .weekOfYear, for: today)?.start,
               let tomorrow = calendar.dateInterval(of: .day, for: today)?.end else { return [] }
 
@@ -644,8 +680,8 @@ struct MeProfileStats {
         guard let earliest = starts.first else { return [] }
 
         var counts: [Date: Int] = [:]
-        for session in sessions where session.date >= earliest && session.date < tomorrow {
-            if let start = calendar.dateInterval(of: .weekOfYear, for: session.date)?.start {
+        for date in dates where date >= earliest && date < tomorrow {
+            if let start = calendar.dateInterval(of: .weekOfYear, for: date)?.start {
                 counts[start, default: 0] += 1
             }
         }

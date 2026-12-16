@@ -10,9 +10,26 @@ enum UITestJournal {
     #if targetEnvironment(simulator)
     // Scratch journals never use the public catalog, even while UI tests type.
     static var gameCatalog: BGDBClient? {
-        guard let fixture = ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_CATALOG"] else { return nil }
-        return BGDBClient(report: { _ in preconditionFailure("Invalid catalog fixture") }) { request in
-            (Data(fixture.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        let environment = ProcessInfo.processInfo.environment
+        let titles = environment["TABLETOP_LEDGER_TEST_CATALOG"]
+        let expansions = environment["TABLETOP_LEDGER_TEST_EXPANSIONS"]
+        guard titles != nil || expansions != nil else { return nil }
+        return BGDBClient(report: { failure in
+            precondition(expansions == "offline" && failure == .init(.transport, endpoint: .game),
+                         "Invalid catalog fixture")
+        }) { request in
+            let url = request.url!
+            let fixture: String?
+            if url.path == "/v1/suggest" {
+                fixture = titles
+            } else {
+                precondition(url.path.hasPrefix("/v1/games/"))
+                if expansions == "offline" { throw URLError(.notConnectedToInternet) }
+                fixture = expansions
+            }
+            let response = HTTPURLResponse(url: url, statusCode: fixture == nil ? 204 : 200,
+                                           httpVersion: nil, headerFields: nil)!
+            return (Data((fixture ?? "").utf8), response)
         }
     }
 

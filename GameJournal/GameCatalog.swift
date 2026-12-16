@@ -74,15 +74,63 @@ final class GameTitleSearch {
     }
 }
 
+enum CatalogReadError: Error {
+    case offline, rateLimited, unavailable
+}
+
+/// Only an explicit selection or opening the picker for an existing link starts a read.
+/// The editor owns the visible result, including when no reusable cache is allowed.
+@MainActor @Observable
+final class ExpansionLookup {
+    private(set) var result: Result<[SessionExpansion], CatalogReadError>?
+    @ObservationIgnored private(set) var pending: Task<Void, Never>?
+    private var gameID: String?
+
+    func select(_ reference: BGDBReference?, catalog: BGDBClient?) {
+        guard reference?.id != gameID else { return }
+        cancel()
+        guard let id = reference?.id else { return }
+        gameID = id
+        guard let catalog else {
+            result = .failure(.unavailable)
+            return
+        }
+        pending = Task { [weak self] in
+            let response = await catalog.expansions(for: id)
+            guard !Task.isCancelled else { return }
+            self?.result = response
+        }
+    }
+
+    func cancel() {
+        pending?.cancel()
+        pending = nil
+        gameID = nil
+        result = nil
+    }
+}
+
 @MainActor
 final class BGDBClient {
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
 
+    // The provider meters suggestion and individual game reads separately.
+    private final class Bucket<Match> {
+        let endpoint: CatalogFailure.Endpoint
+        var retryAt = Date.distantPast
+        var cache: [String: (expires: Date, matches: [Match])] = [:]
+
+        init(_ endpoint: CatalogFailure.Endpoint) {
+            self.endpoint = endpoint
+        }
+    }
+
     private let send: Transport
     private let now: () -> Date
     private let report: (CatalogFailure) -> Void
-    private var retryAt = Date.distantPast
-    private var cache: [String: (expires: Date, matches: [GameTitleSuggestion])] = [:]
+    private let titles = Bucket<GameTitleSuggestion>(.suggest)
+    private let games = Bucket<SessionExpansion>(.game)
+    private var gameReads: [String: Task<Result<[SessionExpansion], CatalogReadError>, Never>] = [:]
 
     init(now: @escaping () -> Date = Date.init, report: @escaping (CatalogFailure) -> Void,
          send: @escaping Transport) {
@@ -122,57 +170,123 @@ final class BGDBClient {
 
     func suggestions(for text: String) async -> Suggestions {
         guard let query = Self.query(from: text), !Task.isCancelled else { return .cancelled }
-        let start = now()
-        cache = cache.filter { $0.value.expires > start }
-        if let cached = cache[query] { return .games(cached.matches, cached: true) }
-        guard start >= retryAt else { return .rateLimited }
-
         var components = URLComponents(string: "https://api.theboardgamedb.com/v1/suggest")!
         components.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "limit", value: "10")]
         // A literal plus is otherwise interpreted as a space by form-style decoders.
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else { return .unavailable }
+        let result = await read(url, key: query, bucket: titles) { data in
+            let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+            var seen = Set<GameTitleSuggestion.ID>()
+            return Array(envelope.data.compactMap(\.game).filter { seen.insert($0.id).inserted }.prefix(5))
+        }
+        switch result {
+        case let .success(games, cached): return .games(games, cached: cached)
+        case .failure(.rateLimited): return .rateLimited
+        case .failure(.offline), .failure(.unavailable): return .unavailable
+        case .cancelled: return .cancelled
+        }
+    }
+
+    func expansions(for id: String) async -> Result<[SessionExpansion], CatalogReadError> {
+        // An imported ID must be a single path segment, never a query or path.
+        guard !Task.isCancelled, !id.isEmpty,
+              id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
+              let url = URL(string: "https://api.theboardgamedb.com/v1/games/\(id)") else {
+            return .failure(.unavailable)
+        }
+        if let current = gameReads[id] { return await current.value }
+        // Several editors can await the same request. Each ignores its own stale result.
+        let task = Task<Result<[SessionExpansion], CatalogReadError>, Never> {
+            defer { gameReads[id] = nil }
+            let result = await read(url, key: id, bucket: games) { data in
+                let game = try JSONDecoder().decode(GameDetail.self, from: data).data
+                guard game.id.value == id else { throw URLError(.badServerResponse) }
+                var seen: Set<String> = [id]
+                return game.relations.expansions.compactMap { row in
+                    let name = row.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty, seen.insert(row.id.value).inserted else { return nil }
+                    return SessionExpansion(bgdbID: row.id.value, name: name)
+                }
+            }
+            switch result {
+            case let .success(expansions, _): return .success(expansions)
+            case let .failure(error): return .failure(error)
+            case .cancelled: return .failure(.unavailable)
+            }
+        }
+        gameReads[id] = task
+        return await task.value
+    }
+
+    private enum ReadResult<Match> {
+        case success([Match], cached: Bool = false)
+        case failure(CatalogReadError)
+        case cancelled
+    }
+
+    private func read<Match>(_ url: URL, key: String, bucket: Bucket<Match>,
+                             decode: (Data) throws -> [Match]) async -> ReadResult<Match> {
+        let start = now()
+        bucket.cache = bucket.cache.filter { $0.value.expires > start }
+        if let cached = bucket.cache[key] { return .success(cached.matches, cached: true) }
+        guard start >= bucket.retryAt else { return .failure(.rateLimited) }
+
         do {
             let (data, response) = try await send(URLRequest(url: url))
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             let status = http.statusCode
             let received = now()
-            if status == 429 {
-                let alreadyLimited = received < retryAt
-                let retry = http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces)
-                let seconds = retry.flatMap(Int.init).flatMap { $0 >= 0 ? TimeInterval($0) : nil }
-                let deadline = seconds.map { received.addingTimeInterval($0) }
-                    ?? retry.flatMap(Self.httpDate) ?? received.addingTimeInterval(60)
-                retryAt = max(retryAt, deadline)
-                if !alreadyLimited && !Task.isCancelled { report(.init(.rateLimited, status: status)) }
-                return .rateLimited
+            let remaining = http.value(forHTTPHeaderField: "RateLimit-Remaining")
+                ?? http.value(forHTTPHeaderField: "X-RateLimit-Remaining")
+            if status == 429 || remaining == "0" {
+                let alreadyLimited = received < bucket.retryAt
+                bucket.retryAt = max(bucket.retryAt, Self.retryDate(http, received: received))
+                if status == 429 {
+                    if !alreadyLimited && !Task.isCancelled {
+                        report(.init(.rateLimited, status: status, endpoint: bucket.endpoint))
+                    }
+                    return .failure(.rateLimited)
+                }
             }
             guard !Task.isCancelled else { return .cancelled }
             guard (200...299).contains(status) else {
-                report(.init(.http, status: status))
-                return .unavailable
+                report(.init(.http, status: status, endpoint: bucket.endpoint))
+                return .failure(.unavailable)
             }
-            guard status != 204 else { return .games([]) }
-            guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
-                report(.init(.decoding, status: status))
-                return .unavailable
+            guard let matches = status == 204 ? [] : try? decode(data) else {
+                report(.init(.decoding, status: status, endpoint: bucket.endpoint))
+                return .failure(.unavailable)
             }
-            var seen = Set<GameTitleSuggestion.ID>()
-            let matches = Array(envelope.data.compactMap(\.game).filter { seen.insert($0.id).inserted }.prefix(5))
             if let expires = Self.expiration(http, received: received), expires > received {
-                if cache.count >= 32, let oldest = cache.min(by: { $0.value.expires < $1.value.expires }) {
-                    cache.removeValue(forKey: oldest.key)
+                if bucket.cache.count >= 32, let oldest = bucket.cache.min(by: { $0.value.expires < $1.value.expires }) {
+                    bucket.cache.removeValue(forKey: oldest.key)
                 }
-                cache[query] = (expires, matches)
+                bucket.cache[key] = (expires, matches)
             }
-            return .games(matches)
+            return .success(matches)
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else {
                 return .cancelled
             }
-            report(.init(.transport))
-            return .unavailable
+            report(.init(.transport, endpoint: bucket.endpoint))
+            return .failure((error as? URLError)?.code == .notConnectedToInternet ? .offline : .unavailable)
         }
+    }
+
+    private static func retryDate(_ response: HTTPURLResponse, received: Date) -> Date {
+        if let retry = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces) {
+            if let seconds = Int(retry), seconds >= 0 { return received.addingTimeInterval(TimeInterval(seconds)) }
+            if let date = httpDate(retry) { return date }
+        }
+        if let reset = response.value(forHTTPHeaderField: "RateLimit-Reset").flatMap(Int.init), reset > 0 {
+            return received.addingTimeInterval(TimeInterval(reset))
+        }
+        if let epoch = response.value(forHTTPHeaderField: "X-RateLimit-Reset").flatMap(TimeInterval.init),
+           epoch > received.timeIntervalSince1970 {
+            return Date(timeIntervalSince1970: epoch)
+        }
+        return received.addingTimeInterval(60)
     }
 
     private static func httpDate(_ text: String) -> Date? {
@@ -203,6 +317,40 @@ final class BGDBClient {
         return received.addingTimeInterval(lifetime - max(0, age, received.timeIntervalSince(date)))
     }
 
+    private struct GameDetail: Decodable {
+        struct Game: Decodable {
+            let id: CatalogID
+            let relations: Relations
+        }
+
+        struct Relations: Decodable {
+            let expansions: [Expansion]
+        }
+
+        struct Expansion: Decodable {
+            let id: CatalogID
+            let name: String
+        }
+
+        let data: Game
+    }
+
+    private struct CatalogID: Decodable {
+        let value: String
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let number = try? container.decode(Int64.self) {
+                value = String(number)
+            } else {
+                value = try container.decode(String.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard !value.isEmpty else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Missing catalog ID")
+            }
+        }
+    }
+
     private struct Envelope: Decodable {
         let data: [Item]
     }
@@ -217,14 +365,9 @@ final class BGDBClient {
                 game = nil
                 return
             }
-            let id: String
-            if let value = try? row.decode(Int64.self, forKey: .id) {
-                id = String(value)
-            } else {
-                id = try row.decode(String.self, forKey: .id).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+            let id = try row.decode(CatalogID.self, forKey: .id).value
             let name = try row.decode(String.self, forKey: .name).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, !name.isEmpty else {
+            guard !name.isEmpty else {
                 throw DecodingError.dataCorruptedError(forKey: .name, in: row, debugDescription: "Missing game identity")
             }
             let year: Int?

@@ -1,22 +1,28 @@
 import Foundation
 
 struct CatalogFailure: Equatable {
+    enum Endpoint: String {
+        case suggest, game
+    }
+
     enum Category: String {
         case transport, http, decoding
         case rateLimited = "rate_limited"
     }
 
+    let endpoint: Endpoint
     let category: Category
     let status: Int?
 
-    init(_ category: Category, status: Int? = nil) {
+    init(_ category: Category, status: Int? = nil, endpoint: Endpoint = .suggest) {
+        self.endpoint = endpoint
         self.category = category
         self.status = status.flatMap { (100...599).contains($0) ? $0 : nil }
     }
 
     var properties: [String: Any] {
         var values: [String: Any] = [
-            "provider": "bgdb", "endpoint": "suggest", "failure_category": category.rawValue
+            "provider": "bgdb", "endpoint": endpoint.rawValue, "failure_category": category.rawValue
         ]
         values["http_status"] = status
         return values
@@ -24,10 +30,11 @@ struct CatalogFailure: Equatable {
 
     // Rebuild only the permitted fields at the SDK boundary.
     static func sanitizedProperties(_ input: [String: Any]) -> [String: Any] {
-        guard input["provider"] as? String == "bgdb", input["endpoint"] as? String == "suggest",
+        guard input["provider"] as? String == "bgdb",
+              let label = input["endpoint"] as? String, let endpoint = Endpoint(rawValue: label),
               let value = input["failure_category"] as? String,
               let category = Category(rawValue: value) else { return [:] }
-        return CatalogFailure(category, status: input["http_status"] as? Int).properties
+        return CatalogFailure(category, status: input["http_status"] as? Int, endpoint: endpoint).properties
     }
 }
 
@@ -305,7 +312,7 @@ private final class PostHogConsentSink: AnalyticsSink {
     func captureCatalogFailure(_ failure: CatalogFailure) {
         guard started else { return }
         let sanitized = NSError(domain: "TabletopLedger.CatalogFailure", code: 1,
-                                userInfo: [NSLocalizedDescriptionKey: "Game suggestions unavailable"])
+                                userInfo: [NSLocalizedDescriptionKey: "Game catalog unavailable"])
         PostHogSDK.shared.captureException(sanitized, properties: failure.properties)
     }
 

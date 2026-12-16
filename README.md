@@ -15,6 +15,7 @@ To install a reviewed PR on an iPhone with TestFlight, see [iPhone PR previews](
 - Illustrated forest-and-sun header, warm cream/forest palette, SF Symbols, terracotta action button.
 - Session history and personal statistics.
 - Type a game title, choose a recent game or search [The Board Game Database](https://theboardgamedb.com/). The editor shows publication years to distinguish editions. Manual entry and recent games work offline.
+- Use **Expansions played** below the game name to choose any number of linked expansions or add one by name, even offline. Tap **Done** to update the draft. Saved sessions show the names in their details. New plays start with no expansions, and statistics stay grouped by base game.
 - Date, reusable internal players, optional scores, multiple winner selection (including no recorded winner), optional single session rating, notes.
 - Read-only session detail screens with an Edit action. Unsaved changes are discarded only after confirmation.
 - Optional photo-library selection and camera capture. Images are resized to a maximum 1600 pixels and JPEG-encoded, stripping source metadata. Camera permission is requested only when you tap Take photo.
@@ -34,10 +35,11 @@ Every selected winner receives one win. Win-rate denominators include only sessi
 - Run `bash scripts/ci/foundation-tests.sh --coverage` for model, store and catalog tests, including a simulated clock and network responses.
 - Simulator launch verified on iPhone 18 Pro / iOS 27.2: installed, launched, and visually checked the rendered home screen. The earlier CoreSimulator version mismatch is no longer blocking launch. Session detail/edit navigation, saving, cancellation, and launch animation have been checked in the simulator. Broader device testing remains pending.
 
-### Game suggestions before release
+### Game suggestions and expansions before release
 
 - [ ] Confirm that Ledger’s intended distribution qualifies for keyless noncommercial use under the current [BGDB API terms](https://theboardgamedb.com/api-terms). Check attribution, quotas and [caching requirements](https://docs.theboardgamedb.com/guides/limits-and-caching/) before shipping.
 - [ ] In an authorized live check, paste `Dune` and `Parks Europe` once each into the editor. Compare the [suggest response](https://docs.theboardgamedb.com/reference/operations/suggest_games/) with the displayed games and years. Check that expansion-only matches stay out of the list. Stop on a rate limit. Automated tests use synthetic responses.
+- [ ] During that authorized check, select one game with known expansions. Confirm that `GET /v1/games/{id}` returns the selected `data.id` and direct `data.relations.expansions` entries with `id` and `name`. Verify the individual read quota and cache headers. Check that editing a saved play offline retains its choices.
 
 ## TestFlight
 

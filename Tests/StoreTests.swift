@@ -416,6 +416,9 @@ struct StoreTests {
         }
         _ = await catalog.suggestions(for: session.game)
         try check(sink.catalogFailures == [.init(.transport)], "Only a consented catalog failure reaches the sink")
+        _ = await catalog.expansions(for: "synthetic")
+        try check(sink.catalogFailures == [.init(.transport), .init(.transport, endpoint: .game)],
+                  "Game read diagnostics use the same consent gate")
         try check(sink.writeFailures == [.saveSession, .renameProfile],
                   "Handled write failures contain only the allowlisted operation")
 
@@ -441,6 +444,7 @@ struct StoreTests {
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
         try check(!consent.captureSyncFailure(.creatorMismatch, step: .listChanges), "Withdrawal blocks sync errors")
         _ = await catalog.suggestions(for: session.game)
+        _ = await catalog.expansions(for: "synthetic")
         try check(sink.catalogFailures.isEmpty, "Withdrawal discards and blocks catalog failures")
         try check(sink.stops == 1 && sink.events.isEmpty && sink.writeFailures.isEmpty && sink.syncFailures.isEmpty,
                   "Withdrawal discards buffered captures and stops both product and diagnostic capture")
@@ -483,6 +487,7 @@ struct StoreTests {
         let store = JournalStore(url: url)
         try check(store.error == nil && store.data.sessions.count == 1, "Open a journal written before score breakdowns")
         var session = store.data.sessions[0]
+        try check(session.expansions.isEmpty && session.bgdb == nil, "Legacy games are unlinked with no expansions")
         try check(session.scoreFormat == .single && session.scoreCategories.isEmpty, "Legacy sessions default to Single score without categories")
         try check(session.entries.allSatisfy { $0.subtotals.isEmpty }, "Legacy entries start without subtotals")
         try check(session.entries.map(\.score) == ["17", "7", ""], "Legacy scores retain their stored text and blanks")

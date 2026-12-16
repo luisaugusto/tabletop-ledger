@@ -57,6 +57,220 @@ extension StoreTests {
         try await testCatalogPersistence(matches, in: root)
         try await testSavedGameNames(in: root)
         try testGameNameProperties()
+        try await testExpansionLookup(matches)
+        try await testExpansionLimits()
+        try await testExpansionEdits(matches, in: root)
+    }
+
+    private static func detail(_ id: String, rows: String = "") -> String {
+        """
+        {"data":{"id":"\(id)","relations":{
+            "expansions":[\(rows)],
+            "baseGames":[{"id":"unrelated","name":"Dune Extras"}]
+        }}}
+        """
+    }
+
+    private static func testExpansionLookup(_ games: [GameTitleSuggestion]) async throws {
+        let late = Gate()
+        var calls: [URLRequest] = []
+        var failures: [CatalogFailure] = []
+        let client = BGDBClient(report: { failures.append($0) }) { request in
+            calls.append(request)
+            let id = request.url!.lastPathComponent
+            if calls.count == 1 { await late.pause() }
+            let rows = """
+            {"id":"\(id)","name":"Self"}, {"id":8,"name":" Tower "}, {"id":"8","name":"Duplicate"},
+            {"id":"nine","name":"Harbor"}, {"id":"blank","name":" "}
+            """
+            return response(request, detail(id, rows: id == "a" ? rows : ""))
+        }
+        var session = GameSession()
+        session.selectGame(games[0])
+        let recent = GameSession.recentTitles(in: [session], matching: "")[0]
+        let lookup = ExpansionLookup()
+        lookup.select(recent.bgdb, catalog: client)
+        await late.waitUntilPaused()
+        lookup.select(recent.bgdb, catalog: client)
+        let first = lookup.pending
+        lookup.select(games[1].bgdb, catalog: client)
+        await lookup.pending?.value
+        try check(first?.isCancelled == true && lookup.result == .success([]),
+                  "Switching editions clears prior choices. Other relations are not expansions")
+        // The old read is still in flight. A second editor can join before the gate opens.
+        Task { late.resume() }
+        let shared = await client.expansions(for: "a")
+        await first?.value
+        let options = [SessionExpansion(bgdbID: "8", name: "Tower"), SessionExpansion(bgdbID: "nine", name: "Harbor")]
+        try check(shared == .success(options) && lookup.result == .success([]),
+                  "Use only direct expansions, deduplicated by ID. Ignore late responses")
+        try check(calls.compactMap(\.url?.absoluteString) == ["https://api.theboardgamedb.com/v1/games/a",
+                                                               "https://api.theboardgamedb.com/v1/games/b"] &&
+                  calls.allSatisfy { $0.httpMethod == "GET" && $0.allHTTPHeaderFields?.isEmpty != false },
+                  "One keyless read per selected ID, including linked recents")
+        lookup.select(nil, catalog: client)
+        _ = await client.expansions(for: "../other?private")
+        try check(lookup.result == nil && lookup.pending == nil && calls.count == 2 && failures.isEmpty,
+                  "Unlinked games and invalid IDs cannot trigger a request")
+        print("PASS: linked recents, shared game read, title switch, direct relations and empty result")
+    }
+
+    private static func testExpansionLimits() async throws {
+        var now = Date(timeIntervalSince1970: 0)
+        var calls = 0
+        var failures: [CatalogFailure] = []
+        var status = 200
+        var headers = ["Cache-Control": "max-age=10", "Age": "4"]
+        let client = BGDBClient(now: { now }, report: { failures.append($0) }) { request in
+            calls += 1
+            let path = request.url!.lastPathComponent
+            return response(request, path == "suggest" ? sample : detail(path), status: status, headers: headers)
+        }
+        _ = await client.expansions(for: "a")
+        now.addTimeInterval(5)
+        let cached = await client.expansions(for: "a")
+        try check(cached == .success([]) && calls == 1, "Explicit freshness applies to empty game results")
+        now.addTimeInterval(1)
+        headers = ["Cache-Control": "max-age=10, no-store"]
+        _ = await client.expansions(for: "a")
+        _ = await client.expansions(for: "a")
+        try check(calls == 3, "Expired and no-store game results are not reused across selections")
+
+        status = 429
+        headers = ["Retry-After": "20"]
+        _ = await client.expansions(for: "a")
+        let muted = await client.expansions(for: "b")
+        let limited = CatalogFailure(.rateLimited, status: 429, endpoint: .game)
+        try check(muted == .failure(.rateLimited) && calls == 4 && failures == [limited],
+                  "One diagnostic for the cooldown, shared across game IDs")
+        status = 200
+        headers = [:]
+        guard case let .games(available, false) = await client.suggestions(for: "Dune") else {
+            throw Failure(description: "Expected a fresh suggestion response during the game cooldown")
+        }
+        try check(!available.isEmpty && calls == 5, "An exhausted game quota does not block suggestions")
+        now.addTimeInterval(20)
+        headers = ["RateLimit-Remaining": "0", "RateLimit-Reset": "12"]
+        let recovered = await client.expansions(for: "b")
+        now.addTimeInterval(11)
+        let last = await client.expansions(for: "c")
+        try check(recovered == .success([]) && last == .failure(.rateLimited) && calls == 6,
+                  "Use the final response and respect the remaining game budget")
+        status = 429
+        headers = ["Retry-After": "60"]
+        _ = await client.suggestions(for: "Dune")
+        now.addTimeInterval(1)
+        status = 204
+        headers = [:]
+        let games = await client.expansions(for: "c")
+        try check(games == .success([]) && calls == 8 && failures == [limited, .init(.rateLimited, status: 429)],
+                  "Game reads resume independently during a suggestion cooldown")
+        var properties = limited.properties
+        properties["id"] = "private"
+        let safe = CatalogFailure.sanitizedProperties(properties)
+        try check(safe.count == 4 && safe["endpoint"] as? String == "game" && safe["id"] == nil,
+                  "The fixed game endpoint never includes the requested ID")
+        properties["endpoint"] = "game/private"
+        try check(CatalogFailure.sanitizedProperties(properties).isEmpty, "Reject arbitrary endpoint labels")
+        print("PASS: separate game quota, Retry-After, reset, cache expiry, no-store and bounded diagnostics")
+    }
+
+    private static func testExpansionEdits(_ games: [GameTitleSuggestion], in root: URL) async throws {
+        let url = root.appendingPathComponent("expansions.json")
+        let store = JournalStore(url: url)
+        let linked = SessionExpansion(bgdbID: "tower", name: "Tower")
+        let manual = SessionExpansion(bgdbID: nil, name: "North Pier")
+        var draft = ExpansionSelection([])
+        draft.add("\n", catalog: [])
+        draft.add("TOWER", catalog: [linked])
+        try check(draft.selected.isEmpty, "Blank and duplicate names do not add options")
+        var pending = ExpansionSelection([])
+        pending.add("tower", catalog: [])
+        try check(pending.choices(with: [linked]).count == 2 && pending.selected.first?.bgdbID == nil,
+                  "A late catalog match never silently links a manual entry")
+        pending.toggle(linked)
+        try check(pending.selected == [linked], "Explicit selection replaces the matching manual entry")
+        draft.toggle(linked)
+        draft.add("  North   Pier ", catalog: [])
+        draft.add("north pier", catalog: [])
+        var session = GameSession(entries: [Entry(playerID: store.me.id)])
+        session.selectGame(games[0])
+        session.expansions = draft.selected
+        try store.save(session, players: [])
+        let saved = JournalStore(url: url).data.sessions[0]
+        try check(saved.expansions == [linked, manual] && saved.expansionNames == "Tower, North Pier",
+                  "Names and available IDs survive a local round trip")
+        let replay = saved.playAgainDraft()
+        let groups = GameTitleGroup.all(in: [saved, replay], playerID: store.me.id)
+        try check(replay.expansions.isEmpty && groups.count == 1 && groups.first?.stats.played == 2,
+                  "Play Again starts fresh and both sessions count toward the same base game")
+
+        let cloud = SyntheticJournalCloud()
+        let other = JournalStore(url: root.appendingPathComponent("other-expansions.json"))
+        let firstSync = JournalSync(store: store, cloud: cloud)
+        let secondSync = JournalSync(store: other, cloud: cloud)
+        try await firstSync.turnOn(expectedAccount: nil)
+        await firstSync.refresh()
+        try await secondSync.turnOn(expectedAccount: nil)
+        await secondSync.refresh()
+        try check(other.data.sessions.first?.expansions == [linked, manual], "Expansion IDs and names reach another journal")
+
+        var attempt = 0
+        var failures: [CatalogFailure] = []
+        let client = BGDBClient(report: { failures.append($0) }) { request in
+            attempt += 1
+            switch attempt {
+            case 1: throw URLError(.notConnectedToInternet)
+            case 2: return response(request, detail("other"))
+            case 3: return response(request, "{}", status: 503)
+            default: return response(request, "{}", status: 429)
+            }
+        }
+        let lookup = ExpansionLookup()
+        lookup.select(saved.bgdb, catalog: client)
+        await lookup.pending?.value
+        try check(lookup.result == .failure(.offline), "An offline read is distinct from an empty catalog")
+        draft = ExpansionSelection(saved.expansions)
+        draft.toggle(linked)
+        try check(draft.choices(with: []) == [linked, manual] && draft.selected == [manual],
+                  "Offline edits can deselect and restore saved options")
+        draft.toggle(linked)
+        let renamed = SessionExpansion(bgdbID: "tower", name: "Tall Tower")
+        try check(draft.choices(with: [renamed]) == [renamed, manual] && draft.contains(renamed),
+                  "Matching is by ID even after a provider rename")
+        draft.toggle(renamed)
+        session.expansions = draft.selected
+        try store.save(session, players: [])
+        await firstSync.refresh()
+        await secondSync.refresh()
+        try check(other.data.sessions.first?.expansions == [manual] && secondSync.status == .upToDate,
+                  "An expansion-only edit syncs without duplicating the session")
+
+        for expected in [CatalogReadError.unavailable, .unavailable, .rateLimited] {
+            let result = await client.expansions(for: "a")
+            try check(result == .failure(expected), "Reject mismatched bases and handle provider errors")
+            try store.save(session, players: [])
+            try check(JournalStore(url: url).data.sessions == [session], "Lookup errors never prevent manual saves")
+        }
+        try check(failures == [.init(.transport, endpoint: .game), .init(.decoding, status: 200, endpoint: .game),
+                               .init(.http, status: 503, endpoint: .game), .init(.rateLimited, status: 429, endpoint: .game)],
+                  "Classify game read failures without sending content")
+        session.selectGame(games[0])
+        try check(session.expansions == [manual], "Choosing the same edition retains choices")
+        session.selectGame(GameTitleSuggestion(name: "Renamed", bgdb: games[0].bgdb))
+        try check(session.expansions == [manual], "A catalog rename retains choices for an identical ID")
+        session.selectGame(games[0])
+        session.selectGame(games[1])
+        try check(session.expansions.isEmpty, "Changing IDs clears choices even when the title is identical")
+        session.expansions = [linked]
+        session.game = "  Unlinked title "
+        try check(session.expansions.isEmpty && session.bgdb == nil, "Typing clears both the link and expansions")
+        session.expansions = [manual]
+        session.game = "Unlinked title"
+        try store.save(session, players: [])
+        try check(JournalStore(url: url).data.sessions == [session] && session.expansions == [manual] && session.bgdb == nil,
+                  "Trimming an unlinked title keeps manual expansions without linking it")
+        print("PASS: saved selections, offline edits, failures, new plays, base changes, grouping and synthetic sync")
     }
 
     private static func testTitleSearch() async throws -> [GameTitleSuggestion] {

@@ -140,6 +140,124 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertEqual(secondPhoto.identifier, third)
     }
 
+    func testExpansionsForLinkedRecentAndOfflineEdit() throws {
+        let link = BGDBReference(id: "maple", yearPublished: 2025)
+        let prior = GameSession(game: "Maple Hollow", bgdb: link,
+                                expansions: [SessionExpansion(bgdbID: "1", name: "Garden Market")],
+                                date: .distantPast, entries: [Entry(playerID: me.id)])
+        let app = try launch(JournalData(players: [me], sessions: [prior]), environment: [
+            "TABLETOP_LEDGER_TEST_EXPANSIONS": """
+            {"data":{"id":"maple","relations":{"expansions":[
+                {"id":"1","name":"Garden Market"}, {"id":"2","name":"Lantern Walk"},
+                {"id":"3","name":"Riverboats"}, {"id":"4","name":"Spring Festival"},
+                {"id":"5","name":"Winter Lights"}
+            ]}}}
+            """
+        ])
+        let log = app.buttons["Log game"]
+        XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        log.tap()
+        let title = app.textFields["Game name"]
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        title.tap()
+        app.buttons["Maple Hollow (2025)"].tap()
+        let row = app.buttons["Expansions played"]
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(row.value as? String, "Optional")
+        captureExpansions(app, "row")
+        row.tap()
+        let lantern = app.buttons["Lantern Walk"]
+        XCTAssertTrue(lantern.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(app.buttons["Garden Market"].isSelected)
+        XCTAssertTrue(app.links["Data from theboardgamedb.com"].exists)
+        lantern.tap()
+        app.buttons["Riverboats"].tap()
+        XCTAssertTrue(lantern.isSelected)
+        XCTAssertTrue(app.buttons["Riverboats"].isSelected)
+        captureExpansions(app, "picker")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(row.value as? String, "2 selected, Lantern Walk, Riverboats")
+        captureExpansions(app, "selected")
+        app.tapSaveSession()
+        let detail = app.scrollViews["session-detail-scroll"]
+        XCTAssertTrue(detail.staticTexts["Lantern Walk, Riverboats"].waitForExistence(timeout: 8))
+
+        app.terminate()
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_EXPANSIONS"] = "offline"
+        app.launch()
+        openSession(prior, in: app) // The first row with this title is the newly logged play.
+        editSession(in: app)
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        row.tap()
+        XCTAssertTrue(lantern.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.staticTexts["You’re offline. Your saved expansions are still here."].exists)
+        app.buttons["Riverboats"].tap()
+        enter("Solstice Pack\n", into: app.textFields["Expansion name"], in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["2 selected"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(row.value as? String, "2 selected, Lantern Walk, Solstice Pack")
+        row.tap()
+        XCTAssertTrue(lantern.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        captureExpansions(app, "offline")
+        lantern.tap()
+        app.navigationBars["Expansions played"].buttons["Cancel"].tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(row.value as? String, "2 selected, Lantern Walk, Solstice Pack")
+        app.tapSaveSession()
+        XCTAssertTrue(detail.staticTexts["Lantern Walk, Solstice Pack"].waitForExistence(timeout: 8))
+        captureExpansions(app, "detail")
+    }
+
+    func testEmptyExpansionsAndManualTitle() throws {
+        let app = try launch(JournalData(players: [me]), environment: [
+            "TABLETOP_LEDGER_TEST_CATALOG": #"{"data":[{"kind":"game","id":"bay","name":"Willow Bay"}]}"#,
+            "TABLETOP_LEDGER_TEST_EXPANSIONS": #"{"data":{"id":"bay","relations":{"expansions":[]}}}"#
+        ])
+        let log = app.buttons["Log game"]
+        XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        log.tap()
+        let title = app.textFields["Game name"]
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        enter("Wi", into: title, in: app)
+        let game = app.buttons["Willow Bay"]
+        XCTAssertTrue(game.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        game.tap()
+        let row = app.buttons["Expansions played"]
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        row.tap()
+        let empty = app.staticTexts["No expansions listed for this game."]
+        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Add"].isEnabled)
+        captureExpansions(app, "empty")
+        let name = app.textFields["Expansion name"]
+        enter("Lighthouse", into: name, in: app)
+        app.buttons["Add"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(row.value as? String, "1 selected, Lighthouse")
+        enter("Orchard\n", into: title, in: app, replacing: "Willow Bay")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(row.value as? String, "Optional")
+        row.tap()
+        XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(empty.exists)
+        enter("The Mill\n", into: name, in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        app.tapSaveSession()
+        XCTAssertTrue(app.scrollViews["session-detail-scroll"].staticTexts["The Mill"].waitForExistence(timeout: 8))
+    }
+
+    private func captureExpansions(_ app: XCUIApplication, _ state: String) {
+        let capture = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        capture.name = "expansions-\(state)"
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
     func testCatalogSelectionAndLinkedRecent() {
         continueAfterFailure = false
         let app = XCUIApplication()

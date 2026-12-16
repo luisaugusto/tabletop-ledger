@@ -21,10 +21,10 @@ Supported signals:
   errors for failed session saves and profile renames; explicit app launch,
   successful session save, and local journal write failure logs. No OSLog
   forwarding, network tracing, replay, surveys, or ad tracking.
-- Handled game suggestion errors use the same consent gate. The only custom
-  properties are `provider` (`bgdb`), `endpoint` (`suggest`), `failure_category`
+- Game suggestion and expansion lookup errors use the same consent gate. The only custom
+  properties are `provider` (`bgdb`), `endpoint` (`suggest` or `game`), `failure_category`
   (`transport`, `http`, `rate_limited` or `decoding`) and an optional numeric
-  `http_status`. A cooldown suppresses repeated rate-limit reports. Empty
+  `http_status`. Separate cooldowns for search and individual game reads suppress repeated rate-limit reports. Empty
   results and cancellations are silent. The SDK receives a fixed error without
   search text, URLs, response bodies, catalog IDs or journal data.
 

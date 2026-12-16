@@ -87,6 +87,7 @@ struct ProfileView: View {
 struct AnalyticsConsentSheet: View {
     @Environment(\.dismiss) private var dismiss
     let consent: AnalyticsConsent
+    @State private var promptHeight: CGFloat?
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 12) {
@@ -95,29 +96,33 @@ struct AnalyticsConsentSheet: View {
             } label: {
                 Text("Skip for now")
                     .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(Theme.forest)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 48)
                     .background(Theme.sage, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 16)
 
-            GeometryReader { geometry in
-                ScrollView {
-                    AnalyticsConsentPrompt { choose(true) }
-                        .frame(minHeight: geometry.size.height)
-                }
-                .scrollBounceBehavior(.basedOnSize)
+            ScrollView {
+                AnalyticsConsentPrompt { choose(true) }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { promptHeight = $0 }
             }
+            .frame(maxHeight: promptHeight)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .padding(.top, 16)
-        .presentationBackground(Theme.cream)
-        .presentationDragIndicator(.visible)
+        .background {
+            Theme.sheetShape.fill(Theme.cream).ignoresSafeArea(edges: .bottom)
+        }
+        .frame(maxHeight: .infinity, alignment: .bottom)
+        .presentationBackground(.black.opacity(0.2))
+        .presentationDragIndicator(.hidden)
+        .interactiveDismissDisabled()
         .onAppear {
-            // A swipe or interrupted presentation leaves the saved .shown choice off.
             _ = consent.recordPromptShown()
         }
     }
@@ -133,7 +138,7 @@ struct AnalyticsConsentPrompt: View {
     let share: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Share analytics?")
                     .font(.title.bold())
@@ -163,7 +168,7 @@ struct AnalyticsConsentPrompt: View {
         .foregroundStyle(Theme.ink)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 24)
-        .padding(.bottom, 32)
+        .padding(.bottom, 16)
     }
 
     private func disclosure(_ title: LocalizedStringKey, icon: String, _ detail: LocalizedStringKey) -> some View {

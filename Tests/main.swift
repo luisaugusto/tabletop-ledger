@@ -140,6 +140,39 @@ assert(breakdown.finalScore(for: breakdown.entries[0]) == "36", "Removal recompu
 assert(breakdown.entries[0].isWinner, "Score changes keep the selected winner")
 print("PASS: score parsing, blank and zero totals, signed sums, overflow, format switching, category rename and removal")
 
+func testSharedSessionRecap() throws {
+    let category = ScoreCategory(name: "Synthetic private category")
+    let blankPlayer = Player(name: "Synthetic third player")
+    let date = Date(timeIntervalSince1970: 1_704_078_000) // 2024-01-01 03:00 UTC
+    let session = GameSession(
+        game: "Synthetic shared game", date: date,
+        entries: [Entry(playerID: friend.id, score: "Synthetic old score", isWinner: true, subtotals: [category.id: "27"]),
+                  Entry(playerID: me.id, isWinner: true, subtotals: [category.id: "0"]),
+                  Entry(playerID: blankPlayer.id)],
+        rating: 4, notes: "Synthetic private note", photos: [SessionPhoto(data: Data([12, 13]))],
+        scoreFormat: .breakdown, scoreCategories: [category]
+    )
+    let names = [me.id: me.name, friend.id: friend.name, blankPlayer.id: blankPlayer.name]
+    let recap = SharedSessionRecap(session: session, playerName: { names[$0] ?? "Unknown player" },
+                                  timeZone: TimeZone(secondsFromGMT: -8 * 3600)!)
+    assert(recap.day == Date(timeIntervalSince1970: 1_703_980_800), "The owner selected December 31")
+    assert(recap.players.map(\.displayName) == [friend.name, me.name, blankPlayer.name])
+    assert(recap.players.map(\.score) == ["27", "0", nil] && recap.winnerCount == 2)
+
+    let payload = try JSONEncoder().encode(recap)
+    let decoded = try JSONDecoder().decode(SharedSessionRecap.self, from: payload)
+    assert(decoded == recap)
+    let object = try JSONSerialization.jsonObject(with: payload) as! [String: Any]
+    assert(Set(object.keys) == ["game", "day", "players"])
+    let rows = object["players"] as! [[String: Any]]
+    assert(Set(rows[0].keys) == ["displayName", "score", "isWinner"])
+    assert(Set(rows[2].keys) == ["displayName", "isWinner"])
+    assert(!String(decoding: payload, as: UTF8.self).contains("Synthetic private"))
+}
+
+try testSharedSessionRecap()
+print("PASS: shared recap date, saved order, displayed breakdown totals, blank scores, winner flags and payload allowlist")
+
 func testSubtotalValidationOrder() {
     var draft = GameSession(entries: [
         Entry(playerID: me.id, score: "17", subtotals: [penalties.id: "-"]),
@@ -352,7 +385,7 @@ let filterJournal = JournalData(players: [friend, friendWithSameName, me], sessi
     winBefore, sharedOnFrom, winOnThrough, winAfter, otherTitle, otherPlayer, noWinner, lost, absent
 ])
 
-assert(filterJournal.sessionGameTitles == ["Pine Circuit", "Pine Circuit Duel"])
+assert(filterJournal.sessionGameTitles() == ["Pine Circuit", "Pine Circuit Duel"])
 var filtered = SessionFilters(gameTitle: "PINE  circuit")
 assert(filtered.sessions(in: filterJournal, calendar: playCalendar) == [
     winAfter, winOnThrough, otherPlayer, noWinner, lost, absent, sharedOnFrom, winBefore
@@ -387,6 +420,47 @@ print("PASS: combined filters, normalized choices, player identity, shared wins,
 func date(in calendar: Calendar, _ year: Int, _ month: Int, _ day: Int, hour: Int = 0, minute: Int = 0) -> Date {
     calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
 }
+
+func testSharedSessionLists() {
+    let ownerGame = GameSession(game: "Lantern Grove", date: playDate(8, 22), entries: [myWin, friendWin])
+    let recap = SharedSessionRecap(session: ownerGame, playerName: { $0 == me.id ? me.name : friend.name },
+                                  timeZone: playCalendar.timeZone)
+    for zone in ["America/Los_Angeles", "Pacific/Auckland"] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: zone)!
+        let day = date(in: calendar, 2026, 3, 8)
+        let before = GameSession(game: "Older", date: date(in: calendar, 2026, 3, 7, hour: 23), entries: [friendWin])
+        let after = GameSession(game: "Newer", date: date(in: calendar, 2026, 3, 9), entries: [myWin])
+        let journal = JournalData(players: [me, friend], sessions: [before, after])
+        let shared = [(id: before.id.uuidString, recap: recap)]
+        func rows(_ filter: SessionFilters) -> [SessionListItem] {
+            filter.listItems(in: journal, shared: shared, calendar: calendar)
+        }
+        let mixed = rows(SessionFilters())
+        assert(mixed.map(\.game) == ["Newer", "Lantern Grove", "Older"])
+        assert(Set(mixed.map(\.id)).count == 3 && mixed[1].date == day)
+        assert(mixed[1].loggedSession == nil && mixed[1].playerCount == 2)
+        assert(journal.sessionGameTitles(including: [recap.game, " newer "]) == ["Lantern Grove", "Newer", "Older"])
+
+        var filter = SessionFilters(sharedOnly: true)
+        assert(filter.count == 1 && rows(filter).map(\.game) == [recap.game])
+        filter.gameTitle = " lantern  GROVE "
+        filter.playDate = .range(day...day)
+        assert(filter.count == 3 && rows(filter).count == 1)
+        filter.playDate = .range(after.date...after.date)
+        assert(rows(filter).isEmpty)
+        filter.playDate = nil
+        filter.gameTitle = after.game
+        assert(rows(filter).isEmpty)
+        assert(rows(SessionFilters(playerID: friend.id)).map(\.game) == [before.game])
+        assert(rows(SessionFilters(outcome: .wins)).map(\.game) == [after.game])
+        assert(rows(SessionFilters(outcome: .losses)).isEmpty)
+        assert(SessionFilters(sharedOnly: true).listItems(in: journal, shared: [], calendar: calendar).isEmpty)
+    }
+}
+
+testSharedSessionLists()
+print("PASS: mixed session order, stable calendar days, distinct IDs and shared, game, date, player and outcome filters")
 
 func testSessionDatePresets() {
     let now = date(in: playCalendar, 2024, 3, 11, hour: 12)

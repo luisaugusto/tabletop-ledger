@@ -129,6 +129,24 @@ final class SessionRecapUITests: XCTestCase {
         skip.tap()
         XCTAssertTrue(skip.waitForNonExistence(timeout: 8))
         openSavedSession(session, in: app)
+
+        let invite = app.descendants(matching: .any).matching(identifier: "invite-to-session").firstMatch
+        for _ in 0..<3 where !invite.isHittable { app.swipeUp() }
+        XCTAssertTrue(invite.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        invite.tap()
+        let invitationPreview = app.navigationBars["Invite to session"]
+        XCTAssertTrue(invitationPreview.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["What they’ll see"].exists)
+        XCTAssertEqual(app.staticTexts["shared-game"].label, session.game)
+        let firstScore = app.descendants(matching: .any).matching(identifier: "shared-score-row-0").firstMatch
+        XCTAssertTrue(firstScore.label.contains(players[0].name))
+        XCTAssertTrue(firstScore.label.contains("72"))
+        XCTAssertTrue(firstScore.label.contains("Co-winner"))
+        XCTAssertFalse(app.staticTexts[session.notes].exists)
+        XCTAssertTrue(app.buttons["choose-how-to-invite"].isHittable)
+        invitationPreview.buttons.firstMatch.tap()
+        assertSessionDetail(session.game, in: app)
+
         tapSessionAction("Share recap", in: app)
         let image = app.images["recap-preview-image"]
         let includePhoto = app.switches["include-session-photo"]
@@ -169,12 +187,110 @@ final class SessionRecapUITests: XCTestCase {
         assertSessionDetail(session.game, in: app)
         XCTAssertTrue(app.staticTexts[session.notes].exists)
 
+        assertBackReturnsToHistory(sessionCount: 1, in: app)
+        let sharedLink = app.descendants(matching: .any).matching(identifier: "open-shared-with-me").firstMatch
+        XCTAssertFalse(sharedLink.exists)
+        XCTAssertFalse(app.buttons["history-shared-session"].exists)
+
         // Launch replaces the running app and verifies the existing scratch file.
         app.launchEnvironment["TABLETOP_LEDGER_VERIFY_JOURNAL"] = "1"
         app.launch()
         XCTAssertTrue(historyRow(for: session, in: app).wait(for: \.isHittable, toEqual: true, timeout: 15),
                       "Expected the seed session after the app verified the saved journal bytes")
         XCTAssertFalse(app.staticTexts["Share analytics?"].exists)
+    }
+
+    func testInvitationConsentRecentAndProfileSessions() throws {
+        let newest = makeSession(game: "Mosslight Routes", scores: ["57", "42"], winners: [0])
+        let oldest = makeSession(game: "Copper Canopy", scores: ["41", "60"], winners: [1], daysEarlier: 2)
+        let app = try launch(journalWith: [oldest, newest], invitation: true)
+        defer { app.terminate() }
+        let prompt = app.alerts["Session invitation"]
+        let accept = prompt.buttons["Accept invitation"]
+        let recent = app.buttons["history-shared-session"]
+        XCTAssertTrue(accept.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertLessThan(prompt.frame.height, app.frame.height * 0.6)
+        XCTAssertFalse(prompt.staticTexts["Lantern Grove"].exists)
+        XCTAssertFalse(prompt.staticTexts["Briar Lake"].exists)
+        prompt.buttons["Not now"].tap()
+        XCTAssertTrue(app.buttons["See all 2 sessions"].waitForExistence(timeout: 8))
+        XCTAssertFalse(recent.exists)
+        XCTAssertEqual(app.buttons["Games played"].value as? String, "2")
+        XCTAssertEqual(app.buttons["Played with"].value as? String, "1")
+
+        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_JOURNAL"] = "1"
+        app.launch()
+        XCTAssertTrue(accept.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        accept.tap()
+        let detail = app.navigationBars["Shared session"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["shared-game"].label, "Lantern Grove")
+        XCTAssertTrue(app.staticTexts["Read-only session"].exists)
+        XCTAssertFalse(app.staticTexts["Synthetic owner notes"].exists)
+        XCTAssertFalse(app.buttons["session-actions"].exists)
+        XCTAssertFalse(app.buttons["invite-to-session"].exists)
+        capture("accepted-recap")
+        detail.buttons["Back"].tap()
+        XCTAssertTrue(recent.waitForExistence(timeout: 8))
+        XCTAssertTrue(recent.label.contains("Lantern Grove") && recent.label.contains("Shared"))
+        XCTAssertLessThan(historyRow(for: newest, in: app).frame.minY, recent.frame.minY)
+        XCTAssertLessThan(recent.frame.minY, historyRow(for: oldest, in: app).frame.minY)
+        XCTAssertTrue(app.buttons["See all 3 sessions"].exists)
+        XCTAssertEqual(app.buttons["Games played"].value as? String, "2")
+        XCTAssertEqual(app.buttons["Played with"].value as? String, "1")
+        capture("recent-sessions")
+        recent.tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        detail.buttons["Back"].tap()
+
+        app.tabBars.buttons["Me"].tap()
+        let link = app.buttons["profile-all-sessions"]
+        XCTAssertTrue(app.revealBySwipingUp(link, maxSwipes: 5))
+        XCTAssertEqual(link.value as? String, "2 logged sessions, 1 shared")
+        link.tap()
+        let shared = app.buttons["all-sessions-shared-session"]
+        let local = app.buttons["all-sessions-session-\(newest.id.uuidString)"]
+        let older = app.buttons["all-sessions-session-\(oldest.id.uuidString)"]
+        XCTAssertTrue(shared.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(shared.label.contains("Shared"))
+        XCTAssertLessThan(local.frame.minY, shared.frame.minY)
+        XCTAssertLessThan(shared.frame.minY, older.frame.minY)
+        capture("all-sessions")
+
+        app.buttons["session-filters"].tap()
+        let toggle = app.switches["filter-shared-sessions"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        if !toggle.isHittable { app.swipeUp() }
+        (toggle.switches.firstMatch.exists ? toggle.switches.firstMatch : toggle).tap()
+        let apply = app.buttons["apply-session-filters"]
+        XCTAssertTrue(apply.wait(for: \.label, toEqual: "Show 1 session", timeout: 8))
+        capture("shared-filter")
+        apply.tap()
+        XCTAssertTrue(app.staticTexts["1 of 3 sessions"].waitForExistence(timeout: 8))
+        XCTAssertFalse(local.exists)
+        XCTAssertFalse(older.exists)
+        shared.tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        detail.buttons["shared-session-actions"].tap()
+        app.buttons["Remove from my view"].tap()
+        app.alerts["Remove shared session?"].buttons["Remove"].tap()
+        XCTAssertTrue(app.staticTexts["No matching sessions"].waitForExistence(timeout: 8))
+        XCTAssertFalse(shared.exists)
+        app.buttons["remove-filter-shared"].tap()
+        XCTAssertTrue(local.waitForExistence(timeout: 8))
+        app.tabBars.buttons["History"].tap()
+        XCTAssertTrue(app.buttons["See all 2 sessions"].waitForExistence(timeout: 8))
+        XCTAssertFalse(recent.exists)
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITATION"] = nil
+        app.launch()
+        XCTAssertTrue(app.buttons["See all 2 sessions"].waitForExistence(timeout: 15))
+    }
+
+    private func capture(_ name: String) {
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
     }
 
     private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,
@@ -224,7 +340,8 @@ final class SessionRecapUITests: XCTestCase {
                            photos: photo.map { [SessionPhoto(data: $0)] } ?? [])
     }
 
-    private func launch(journalWith sessions: [GameSession], analytics: String? = nil) throws -> XCUIApplication {
+    private func launch(journalWith sessions: [GameSession], analytics: String? = nil,
+                        invitation: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         let fixture = JournalData(players: players, sessions: sessions)
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -233,6 +350,10 @@ final class SessionRecapUITests: XCTestCase {
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString
         ]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = analytics
+        if invitation {
+            app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITATION"] = "1"
+            app.launchEnvironment["TABLETOP_LEDGER_TEST_HISTORY_DATE"] = "1700000000"
+        }
         app.launch()
         return app
     }

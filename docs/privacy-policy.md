@@ -1,12 +1,14 @@
 # Tabletop Ledger Privacy Policy
 
-Tabletop Ledger stores game titles, selected expansions, session dates, player names, scores, ratings, notes and photos in your journal on your device. No account is required. Your iOS backup settings control whether the journal is included in device backups. The app does not send journal content to its analytics provider.
+Tabletop Ledger stores game titles, selected expansions, session dates, player names, scores, ratings, notes and photos in your journal on your device. You can log sessions without signing in to Tabletop Ledger. Your iOS backup settings control whether the journal is included in device backups. The app does not send journal content to its analytics provider.
 
 Recent game suggestions come from your journal on this device. When you pause while typing a game name, Ledger trims the search text. If at least two characters remain, Ledger sends that text to [The Board Game Database](https://theboardgamedb.com/) for suggestions. The service can see your IP address. Selecting a catalog game saves its ID and publication year, when available, with the title in your journal. You can always save a typed title offline.
 
 When you select a catalog game or a linked recent game, Ledger uses its catalog ID to request expansion choices from the same service. Opening **Expansions played** for a previously linked game can also trigger this request. Ledger saves the names and available IDs of the expansions you select with the session. You can add expansions by name for any game. Ledger never sends manually entered expansion names to the catalog. If you enable iCloud Sync, your choices sync with the rest of the session.
 
 You can attach a photo you select from the system photo picker or grant camera permission to take one. You can remove an attached photo by editing the session. If you share a recap, you choose where to send it and whether it includes the photo.
+
+Private session invitations use the Apple Account signed in to iCloud. After accepting, people you invite can see the game title, session date, displayed names, final scores, and winner flags shown in your preview. Your notes, photos, ratings, expansions, score breakdowns, and saved player records stay in your journal. You can revoke access in **Manage access**.
 
 Usage analytics and diagnostics are optional and off by default. If you agree to share them, we use PostHog to measure app launches, screen visits and feature use, and diagnose errors and crashes.
 

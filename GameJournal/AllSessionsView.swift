@@ -2,17 +2,32 @@ import PostHog
 import SwiftUI
 import UIKit
 
+extension SessionListItem {
+    var route: SessionRoute {
+        switch self {
+        case .logged(let session): .session(session.id)
+        case .shared(let id, _, _): .sharedSession(id)
+        }
+    }
+
+    func identifier(in list: String) -> String {
+        switch self {
+        case .logged(let session): "\(list)-session-\(session.id.uuidString)"
+        case .shared: "\(list)-shared-session"
+        }
+    }
+}
+
 struct AllSessionsView: View {
     @Environment(JournalStore.self) private var store
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @Environment(\.locale) private var locale
-    private let sessionRoute: ((UUID) -> SessionRoute)?
     @State private var filters: SessionFilters
     @State private var showingFilters = false
 
-    init(initialFilter: SessionFilter? = nil, sessionRoute: ((UUID) -> SessionRoute)? = nil) {
-        self.sessionRoute = sessionRoute
+    init(initialFilter: SessionFilter? = nil) {
         if case .gameTitle(let title)? = initialFilter {
             _filters = State(initialValue: SessionFilters(gameTitle: JournalData.gameTitleLabel(title)))
         } else {
@@ -27,17 +42,25 @@ struct AllSessionsView: View {
     }
 
     var body: some View {
-        let sessions = filters.sessions(in: store.data, calendar: playCalendar)
+        let shared = sharing?.visibleRecaps ?? []
+        let sessions = filters.listItems(in: store.data, shared: shared, calendar: playCalendar)
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 8) {
-                    resultsSummary(matchCount: sessions.count)
+                    resultsSummary(matchCount: sessions.count, sharedCount: shared.count)
                     if !filters.isEmpty {
                         SessionFilterChipLayout {
                             ForEach(SessionFilterField.allCases) { field in
                                 if let value = field.value(in: filters, journal: store.data, calendar: playCalendar, locale: locale) {
-                                    chip(field, value: value)
+                                    chip(value, id: field.rawValue, label: field.removalLabel(for: value)) {
+                                        field.remove(from: &filters)
+                                    }
+                                }
+                            }
+                            if filters.sharedOnly {
+                                chip(Text("Shared sessions"), id: "shared", label: Text("Remove shared sessions filter")) {
+                                    filters.sharedOnly = false
                                 }
                             }
                         }
@@ -48,20 +71,11 @@ struct AllSessionsView: View {
                     emptyResults
                 }
                 ForEach(sessions) { session in
-                    Group {
-                        let card = SessionCard(session: session)
-                        if let sessionRoute {
-                            NavigationLink(value: sessionRoute(session.id)) { card }
-                        } else {
-                            NavigationLink {
-                                SessionDetail(sessionID: session.id)
-                            } label: {
-                                card
-                            }
-                        }
+                    NavigationLink(value: session.route) {
+                        SessionCard(session: session)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("all-sessions-session-\(session.id.uuidString)")
+                    .accessibilityIdentifier(session.identifier(in: "all-sessions"))
                 }
             }
             .padding(.horizontal, 20)
@@ -86,9 +100,14 @@ struct AllSessionsView: View {
         }
     }
 
-    private func resultsSummary(matchCount: Int) -> some View {
-        let total = store.data.sessions.count
-        let unfilteredCount: LocalizedStringKey = total == 1 ? "1 logged session" : "\(total) logged sessions"
+    private func resultsSummary(matchCount: Int, sharedCount: Int) -> some View {
+        let total = store.data.sessions.count + sharedCount
+        let unfilteredCount: LocalizedStringKey
+        if sharedCount > 0 {
+            unfilteredCount = total == 1 ? "1 shared session" : "\(total) sessions · \(sharedCount) shared"
+        } else {
+            unfilteredCount = total == 1 ? "1 logged session" : "\(total) logged sessions"
+        }
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(filters.isEmpty ? unfilteredCount : "\(matchCount) of \(total) sessions")
                 .font(.subheadline.weight(.medium))
@@ -131,8 +150,8 @@ struct AllSessionsView: View {
         }
     }
 
-    private func chip(_ field: SessionFilterField, value: Text) -> some View {
-        Button { field.remove(from: &filters) } label: {
+    private func chip(_ value: Text, id: String, label: Text, remove: @escaping () -> Void) -> some View {
+        Button(action: remove) {
             HStack(spacing: 7) {
                 value.fixedSize(horizontal: false, vertical: true)
                 Image(systemName: "xmark")
@@ -149,8 +168,8 @@ struct AllSessionsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(field.removalLabel(for: value))
-        .accessibilityIdentifier("remove-filter-\(field.rawValue)")
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("remove-filter-\(id)")
     }
 }
 
@@ -180,6 +199,7 @@ private struct SessionFilterToolbarButton: UIViewRepresentable {
 }
 
 private struct SessionFilterSheet: View {
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.locale) private var locale
@@ -197,16 +217,28 @@ private struct SessionFilterSheet: View {
     }
 
     var body: some View {
-        let count = draft.sessions(in: journal, calendar: calendar).count
+        let count = draft.listItems(in: journal, shared: sharing?.visibleRecaps ?? [], calendar: calendar).count
         NavigationStack {
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(SessionFilterField.allCases) { field in
                         filterRow(field)
-                        if field != .date {
-                            Divider().padding(.leading, iconWidth + 24)
+                        Divider().padding(.leading, iconWidth + 24)
+                    }
+                    Toggle(isOn: $draft.sharedOnly) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "eye")
+                                .foregroundStyle(Theme.forest)
+                                .frame(width: iconWidth)
+                                .accessibilityHidden(true)
+                            Text("Shared sessions")
+                                .foregroundStyle(Theme.ink)
                         }
                     }
+                    .accessibilityIdentifier("filter-shared-sessions")
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: 52)
                 }
                 .background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 18))
                 .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.ink.opacity(0.10)) }
@@ -243,7 +275,7 @@ private struct SessionFilterSheet: View {
                 .accessibilityIdentifier("apply-session-filters")
             }
         }
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.51), .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.56), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Theme.cream)
         .environment(\.calendar, calendar)
@@ -291,7 +323,8 @@ private struct SessionFilterSheet: View {
     @ViewBuilder private func editor(for field: SessionFilterField) -> some View {
         switch field {
         case .game:
-            SessionFilterChoices(field: field, choices: journal.sessionGameTitles.map { ($0, $0) },
+            let titles = journal.sessionGameTitles(including: sharing?.received.map(\.recap.game) ?? [])
+            SessionFilterChoices(field: field, choices: titles.map { ($0, $0) },
                                  selected: $draft.gameTitle, searchPrompt: "Find a game") { lhs, rhs in
                 lhs.map(JournalData.gameTitleKey) == rhs.map(JournalData.gameTitleKey)
             }

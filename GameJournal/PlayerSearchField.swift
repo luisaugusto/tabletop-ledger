@@ -84,7 +84,7 @@ struct PlayerSearchField: View {
             Image(systemName: "magnifyingglass")
                 .font(.body.weight(.medium))
                 .foregroundStyle(Theme.forest)
-                .frame(width: 20)
+                .frame(minWidth: 20)
                 .accessibilityHidden(true)
             TextField("Search or add a player", text: $query)
                 .textInputAutocapitalization(.words)
@@ -101,7 +101,7 @@ struct PlayerSearchField: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -144,7 +144,7 @@ struct PlayerSearchField: View {
             Image(systemName: symbol)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Theme.forest)
-                .frame(width: 32, height: 32)
+                .frame(minWidth: 32, minHeight: 32)
                 .background(Theme.sage, in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {

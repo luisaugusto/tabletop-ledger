@@ -120,6 +120,131 @@ final class SessionRecapUITests: XCTestCase {
                       "Expected the app to verify the recorded PostHog events on launch")
     }
 
+    private func gallerySession() throws -> GameSession {
+        var session = makeSession(game: "Cedar Crossing", scores: ["84", "71"], winners: [0])
+        session.entries[1].playerID = players[2].id
+        session.notes = ""
+        for number in 0..<3 { try session.appendPhoto(boardPhoto(variant: number)) }
+        session.coverPhotoID = session.photos.last?.id
+        return session
+    }
+
+    private func flipPhotoToggle(in app: XCUIApplication) {
+        let row = app.switches["include-all-photos"].firstMatch
+        let control = row.switches.firstMatch
+        (control.exists ? control : row).tap()
+    }
+
+    func testSharedGalleryInvitationHandlesEmptyAndSinglePhotoSessions() throws {
+        let empty = makeSession(game: "River Market", scores: ["51"], winners: [0])
+        let single = makeSession(game: "Juniper Grove", scores: ["31"], winners: [0], photo: boardPhoto(), daysEarlier: 1)
+        let app = try launch(journalWith: [empty, single])
+        defer { app.terminate() }
+        let invite = app.descendants(matching: .any).matching(identifier: "invite-to-session").firstMatch
+        let preview = app.navigationBars["Invite to session"]
+        let toggle = app.switches["include-all-photos"].firstMatch
+
+        openSavedSession(empty, in: app)
+        invite.tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertFalse(toggle.exists)
+        XCTAssertTrue(app.buttons["choose-how-to-invite"].isHittable)
+        preview.buttons.firstMatch.tap()
+        app.returnToHistoryFromSession()
+
+        openSavedSession(single, in: app)
+        invite.tap()
+        XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(toggle.value as? String, "0")
+        flipPhotoToggle(in: app)
+        XCTAssertTrue(app.staticTexts["Anyone who accepts can see this photo and any you add later."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["choose-how-to-invite"].isHittable)
+    }
+
+    func testSharedGalleryInvitationIsInlineAndOptIn() throws {
+        let session = try gallerySession()
+        let app = try launch(journalWith: [session])
+        defer { app.terminate() }
+        openSavedSession(session, in: app)
+        app.descendants(matching: .any).matching(identifier: "invite-to-session").firstMatch.tap()
+        let toggle = app.switches["include-all-photos"].firstMatch
+        let preview = app.descendants(matching: .any).matching(identifier: "invitation-photo-preview").firstMatch
+        XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(toggle.value as? String, "0")
+        XCTAssertFalse(preview.exists)
+        capture("issue-32-invite-off")
+        flipPhotoToggle(in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["choose-how-to-invite"].isHittable)
+        XCTAssertTrue(app.staticTexts["Anyone who accepts can see all 3 photos and any you add later."].exists)
+        capture("issue-32-invite-on")
+        flipPhotoToggle(in: app)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "0")
+    }
+
+    func testSharedGalleryManageAndWarnBeforeSaving() throws {
+        let session = try gallerySession()
+        let app = try launch(journalWith: [session], gallery: "owner")
+        defer { app.terminate() }
+        openSavedSession(session, in: app)
+        let manage = app.buttons["manage-session-photos"]
+        XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        manage.tap()
+        let apply = app.buttons["apply-photo-sharing"]
+        XCTAssertTrue(app.switches["include-all-photos"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(apply.isEnabled)
+        flipPhotoToggle(in: app)
+        XCTAssertTrue(apply.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(apply.label, "Stop sharing photos")
+        capture("issue-32-manage")
+        apply.tap()
+        XCTAssertTrue(apply.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(manage.label.contains("Off"))
+        manage.tap()
+        flipPhotoToggle(in: app)
+        XCTAssertEqual(apply.label, "Share all 3 photos")
+        apply.tap()
+        XCTAssertTrue(apply.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(manage.label.contains("On"))
+        openEditor(in: app)
+        let notice = app.descendants(matching: .any).matching(identifier: "new-shared-photos-notice").firstMatch
+        XCTAssertFalse(notice.exists)
+        app.buttons["Take photo"].tap()
+        let save = app.buttons["Save and share 1 new photo"]
+        let editor = app.scrollViews["session-editor-scroll"]
+        XCTAssertTrue(editor.revealBySwipingUp(save, maxSwipes: 4))
+        XCTAssertTrue(notice.isHittable)
+        capture("issue-32-editor")
+        save.tap()
+        assertSessionDetail(session.game, in: app)
+    }
+
+    func testSharedGalleryOfflinePhotosBrowseReadOnly() throws {
+        let session = try gallerySession()
+        let app = try launch(journalWith: [session], gallery: "offline")
+        defer { app.terminate() }
+        let shared = app.buttons["history-shared-session"]
+        XCTAssertTrue(shared.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        shared.tap()
+        let first = app.buttons["shared-photo-1"]
+        XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(app.buttons["shared-photo-2"].exists)
+        XCTAssertTrue(app.buttons["shared-photo-3"].isHittable)
+        XCTAssertTrue(app.staticTexts["You’re offline"].exists)
+        XCTAssertTrue(app.staticTexts["Read-only session"].exists)
+        XCTAssertFalse(app.buttons["manage-session-photos"].exists)
+        capture("issue-32-offline")
+        first.tap()
+        let next = app.buttons["Next photo"]
+        XCTAssertTrue(next.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        next.tap()
+        XCTAssertTrue(app.navigationBars["2 of 2"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Delete Image"].exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
     func testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "72", "65", " \t "],
                                   winners: [0, 1], photo: boardPhoto())
@@ -419,11 +544,14 @@ final class SessionRecapUITests: XCTestCase {
         let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
         for fraction in [0.70, 0.40] {
             guard shareSheet.exists, dismissRegion.exists else { break }
-            let overlay = dismissRegion.frame
+            // The iPad dismissal region can extend a full screen off each edge.
+            let overlay = dismissRegion.frame.intersection(app.frame)
             let sheet = shareSheet.frame
             let gap = sheet.minY - overlay.minY
             guard overlay.height > 0, sheet.height > 0, gap > 44 else { break }
-            dismissRegion.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: gap * fraction / overlay.height)).tap()
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: overlay.midX - app.frame.minX,
+                                     dy: overlay.minY - app.frame.minY + gap * fraction)).tap()
             if shareSheet.waitForNonExistence(timeout: 4) { return }
         }
 
@@ -449,7 +577,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func launch(journalWith sessions: [GameSession], analytics: String? = nil,
-                        invitation: Bool = false, proposePlayer: Bool = false) throws -> XCUIApplication {
+                        invitation: Bool = false, proposePlayer: Bool = false, gallery: String? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         let fixture = JournalData(players: players, sessions: sessions)
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -458,6 +586,10 @@ final class SessionRecapUITests: XCTestCase {
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString
         ]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = analytics
+        if let gallery {
+            app.launchEnvironment["TABLETOP_LEDGER_TEST_GALLERY"] = gallery
+            app.launchEnvironment["TABLETOP_LEDGER_TEST_PHOTOS"] = "1"
+        }
         if invitation {
             app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITATION"] = "1"
             if proposePlayer { app.launchEnvironment["TABLETOP_LEDGER_TEST_PROPOSAL"] = "1" }
@@ -530,7 +662,7 @@ final class SessionRecapUITests: XCTestCase {
         action.tap()
     }
 
-    private func boardPhoto() -> Data {
+    private func boardPhoto(variant: Int = 0) -> Data {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -540,7 +672,7 @@ final class SessionRecapUITests: XCTestCase {
 
             let graphics = context.cgContext
             graphics.translateBy(x: 200, y: 100)
-            graphics.rotate(by: -.pi / 22)
+            graphics.rotate(by: [-CGFloat.pi / 22, CGFloat.pi / 9, -CGFloat.pi / 7][variant])
             UIColor(red: 0.96, green: 0.88, blue: 0.67, alpha: 1).setFill()
             context.fill(CGRect(x: -162, y: -84, width: 324, height: 168))
 
@@ -551,11 +683,12 @@ final class SessionRecapUITests: XCTestCase {
             ]
             for row in 0..<3 {
                 for column in 0..<6 {
-                    colors[(column + 2 * row) % colors.count].setFill()
+                    colors[(column + 2 * row + variant) % colors.count].setFill()
                     let tile = CGRect(x: -149 + column * 50, y: -74 + row * 50, width: 46, height: 46)
                     UIBezierPath(roundedRect: tile, cornerRadius: 9).fill()
                 }
             }
+            graphics.rotate(by: CGFloat(variant) * .pi / 2)
             for (rect, color) in [(CGRect(x: -88, y: -61, width: 25, height: 25), UIColor.systemOrange),
                                   (CGRect(x: 62, y: -11, width: 25, height: 25), UIColor.systemBlue),
                                   (CGRect(x: -38, y: 39, width: 25, height: 25), UIColor.systemRed)] {

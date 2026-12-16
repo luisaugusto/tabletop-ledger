@@ -6,6 +6,7 @@ struct ProfileView: View {
     @Environment(\.dynamicTypeSize) private var textSize
     let sync: JournalSync
     var navigationID: UUID? = nil
+    var showAllSessions: (() -> Void)? = nil
     let onShowPlayers: () -> Void
     @State private var today = Date()
 
@@ -17,27 +18,37 @@ struct ProfileView: View {
         let stats = MeProfileStats(journal: journal, playerID: me.id, calendar: calendar, today: today, shared: shared)
 
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        StatsCard(player: me, sessions: journal.sessions, shared: shared,
-                                  linksToGames: true, onShowPlayers: onShowPlayers)
-                        Text("Win rate uses sessions with a recorded winner. Shared wins count.")
-                            .font(.caption)
-                            .foregroundStyle(profileSecondary)
-                            .padding(.horizontal, 4)
+            GeometryReader { area in
+                let wide = area.size.width >= 760 && !textSize.isAccessibilitySize
+                let columns = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 24))
+                                   : AnyLayout(VStackLayout(spacing: 16))
+                ScrollView {
+                    VStack(spacing: 16) {
+                        columns {
+                            VStack(alignment: .leading, spacing: 8) {
+                                StatsCard(player: me, sessions: journal.sessions, shared: shared,
+                                          linksToGames: true, onShowPlayers: onShowPlayers)
+                                Text("Win rate uses sessions with a recorded winner. Shared wins count.")
+                                    .font(.caption)
+                                    .foregroundStyle(profileSecondary)
+                                    .padding(.horizontal, 4)
+                            }
+                            .frame(maxWidth: .infinity)
+                            WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
+                        }
+                        highlights(stats, hasSharedPlays: !shared.isEmpty)
+                        ProfileSessionsLink(count: journal.sessions.count, showAllSessions: showAllSessions)
                     }
-                    WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
-                    highlights(stats, hasSharedPlays: !shared.isEmpty)
-                    ProfileSessionsLink(count: journal.sessions.count)
+                    .frame(maxWidth: wide ? 1040 : 680)
+                    .padding(.horizontal, 20)
+                    .padding(.top, wide ? 24 : 8)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 20)
             }
             .background(Theme.cream)
             .navigationTitle(me.name)
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .large : .inline)
             .navigationDestination(for: SessionRoute.self) { $0.destination }
             .toolbarBackground(Theme.cream, for: .navigationBar)
             .toolbar {
@@ -80,6 +91,7 @@ struct ProfileView: View {
 struct AnalyticsConsentSheet: View {
     @Environment(\.dismiss) private var dismiss
     let consent: AnalyticsConsent
+    @State private var promptHeight: CGFloat?
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 12) {
@@ -88,29 +100,33 @@ struct AnalyticsConsentSheet: View {
             } label: {
                 Text("Skip for now")
                     .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(Theme.forest)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 48)
                     .background(Theme.sage, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 16)
 
-            GeometryReader { geometry in
-                ScrollView {
-                    AnalyticsConsentPrompt { choose(true) }
-                        .frame(minHeight: geometry.size.height)
-                }
-                .scrollBounceBehavior(.basedOnSize)
+            ScrollView {
+                AnalyticsConsentPrompt { choose(true) }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { promptHeight = $0 }
             }
+            .frame(maxHeight: promptHeight)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .padding(.top, 16)
-        .presentationBackground(Theme.cream)
-        .presentationDragIndicator(.visible)
+        .background {
+            Theme.sheetShape.fill(Theme.cream).ignoresSafeArea(edges: .bottom)
+        }
+        .frame(maxHeight: .infinity, alignment: .bottom)
+        .presentationBackground(.black.opacity(0.2))
+        .presentationDragIndicator(.hidden)
+        .interactiveDismissDisabled()
         .onAppear {
-            // A swipe or interrupted presentation leaves the saved .shown choice off.
             _ = consent.recordPromptShown()
         }
     }
@@ -126,7 +142,7 @@ struct AnalyticsConsentPrompt: View {
     let share: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Share analytics?")
                     .font(.title.bold())
@@ -156,7 +172,7 @@ struct AnalyticsConsentPrompt: View {
         .foregroundStyle(Theme.ink)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 24)
-        .padding(.bottom, 32)
+        .padding(.bottom, 16)
     }
 
     private func disclosure(_ title: LocalizedStringKey, icon: String, _ detail: LocalizedStringKey) -> some View {
@@ -183,45 +199,55 @@ struct AnalyticsConsentPrompt: View {
 struct ProfileSessionsLink: View {
     @Environment(SessionSharing.self) private var sharing: SessionSharing?
     let count: Int
+    var showAllSessions: (() -> Void)? = nil
+
+    private var shared: Int { sharing?.received.count ?? 0 }
 
     var body: some View {
-        let shared = sharing?.received.count ?? 0
         let loggedLabel = SessionHistoryCount.accessibilityLabel(for: count)
-        let countLabel = (shared == 0 ? Text("\(count) logged") : Text("\(count) logged · \(shared) shared"))
-            .font(.subheadline).foregroundStyle(profileSecondary)
-        let shape = RoundedRectangle(cornerRadius: 16)
-        NavigationLink(value: SessionRoute.allSessions) {
-            HStack(spacing: 12) {
-                Image(systemName: "list.bullet").accessibilityHidden(true)
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        Text("See all sessions")
-                        Spacer(minLength: 8)
-                        countLabel
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("See all sessions")
-                        countLabel
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .accessibilityHidden(true)
+        Group {
+            if let showAllSessions {
+                Button(action: showAllSessions) { label }
+            } else {
+                NavigationLink(value: SessionRoute.allSessions) { label }
             }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.forest)
-            .multilineTextAlignment(.leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(Theme.sage.opacity(0.72), in: shape)
-            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("See all sessions")
         .accessibilityValue(shared == 0 ? Text(verbatim: loggedLabel) : Text("\(loggedLabel), \(shared) shared"))
         .accessibilityIdentifier("profile-all-sessions")
+    }
+
+    private var label: some View {
+        let countLabel = (shared == 0 ? Text("\(count) logged") : Text("\(count) logged · \(shared) shared"))
+            .font(.subheadline).foregroundStyle(profileSecondary)
+        let shape = RoundedRectangle(cornerRadius: 16)
+        return HStack(spacing: 12) {
+            Image(systemName: "list.bullet").accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text("See all sessions")
+                    Spacer(minLength: 8)
+                    countLabel
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("See all sessions")
+                    countLabel
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .accessibilityHidden(true)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(Theme.forest)
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .background(Theme.sage.opacity(0.72), in: shape)
+        .contentShape(shape)
     }
 }
 

@@ -54,9 +54,48 @@ enum SessionInvitation: Identifiable {
     }
 }
 
+/// Scoped to one accepted share. The browser observes this same in-memory
+/// cache, so pruning also invalidates a photo that is currently full screen.
+@MainActor @Observable final class ReceivedGallery {
+    private(set) var tokens: [UUID] = []
+    private(set) var images: [UUID: Data] = [:]
+    private(set) var failed: Set<UUID> = []
+    private(set) var attempt = 0
+
+    func update(_ next: [UUID]) {
+        guard next != tokens else {
+            if !failed.isEmpty { retry() }
+            return
+        }
+        tokens = next
+        images = images.filter { next.contains($0.key) }
+        retry()
+    }
+
+    func retry() {
+        failed = []
+        attempt += 1
+    }
+
+    func finish(_ token: UUID, data: Data?, attempt: Int) {
+        guard attempt == self.attempt, tokens.contains(token) else { return }
+        if let data { images[token] = data }
+        else { failed.insert(token) }
+    }
+
+    var available: [SessionPhoto] {
+        tokens.enumerated().compactMap { index, token in
+            images[token].map { SessionPhoto(id: token, position: index + 1, data: $0) }
+        }
+    }
+}
+
 @MainActor @Observable final class SessionSharing: NSObject, UICloudSharingControllerDelegate {
     private(set) var received: [ReceivedSession] = []
-    private(set) var owned: [UUID: SharedSessionRecap] = [:]
+    private(set) var owned: [UUID: OwnedSessionShare] = [:]
+    private(set) var galleries: [String: ReceivedGallery] = [:]
+    private(set) var offline = false
+    private(set) var checkedOwned = false
     var ownerError: String?
 
     private let journal: JournalStore
@@ -66,6 +105,7 @@ enum SessionInvitation: Identifiable {
     private var removals: SharedSessionRemovals?
     @ObservationIgnored private var accountID: CKRecord.ID?
     @ObservationIgnored private var accountGeneration = 0
+    @ObservationIgnored private var ownerGeneration = 0
     @ObservationIgnored private var receivedGeneration = 0
     @ObservationIgnored private var worker: Task<Void, Never>?
 
@@ -92,6 +132,14 @@ enum SessionInvitation: Identifiable {
                   let participation = participation(for: session, calendar: calendar),
                   participation.isCounted, window?.contains(participation.play.date) != false else { return nil }
             return participation.play
+        }
+    }
+
+    func connectivityChanged(connected: Bool) async {
+        offline = !connected
+        if connected {
+            for gallery in galleries.values { gallery.retry() }
+            await refresh()
         }
     }
 
@@ -127,11 +175,22 @@ enum SessionInvitation: Identifiable {
                 }
             } catch where CloudKitSessionSharing.accessLost(error) {
                 if revision == receivedGeneration, matches(account, generation: generation) { setReceived([]) }
+            } catch {
+                // A temporary read error in the shared database need not delay owner removals.
+                if (error as? CKError)?.code == .notAuthenticated || (error as? JournalCloudError) == .accountChanged {
+                    throw error
+                }
+                try Task.checkCancellation()
             }
+            let ownerRevision = ownerGeneration
             let latestOwned = try await cloud.reconcileOwned(in: journal, account: account)
-            if matches(account, generation: generation), owned != latestOwned { owned = latestOwned }
+            if matches(account, generation: generation), ownerRevision == ownerGeneration {
+                if owned != latestOwned { owned = latestOwned }
+                checkedOwned = true
+            }
         } catch {
             guard generation == accountGeneration else { return }
+            checkedOwned = false
             if (error as? CKError)?.code == .notAuthenticated || (error as? JournalCloudError) == .accountChanged {
                 setAccount(nil)
             }
@@ -168,7 +227,46 @@ enum SessionInvitation: Identifiable {
         precondition(cloud == nil)
         setReceived(sessions)
     }
+
+    func simulateOwner(_ sessionID: UUID, photoCount: Int?) {
+        precondition(cloud == nil)
+        owned[sessionID] = OwnedSessionShare(id: CKRecord.ID(recordName: "synthetic"), photoCount: photoCount)
+        checkedOwned = true
+    }
     #endif
+
+    func setPhotoSharing(for id: UUID, expected: OwnedSessionShare, photos: [SessionPhoto]?) async throws {
+        guard owned[id] == expected else { throw JournalCloudError.conflict }
+        #if DEBUG && targetEnvironment(simulator)
+        if cloud == nil {
+            simulateOwner(id, photoCount: photos?.count)
+            return
+        }
+        #endif
+        guard let cloud else { throw JournalCloudError.signedOut }
+        let generation = accountGeneration
+        let account = try await verifiedAccount(cloud, generation: generation)
+        let updated = try await cloud.setPhotoSharing(for: id, expected: expected, photos: photos, in: journal, account: account)
+        guard matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
+        ownerGeneration += 1
+        owned[id] = updated
+    }
+
+    func loadPhotos(for id: String) async {
+        guard let cloud, let account = accountID, !offline,
+              let root = received.first(where: { $0.id == id })?.rootID, let gallery = galleries[id] else { return }
+        let generation = accountGeneration
+        let attempt = gallery.attempt
+        await withTaskGroup(of: Void.self) { group in
+            for token in gallery.tokens where gallery.images[token] == nil {
+                group.addTask { @MainActor in
+                    let data = try? await cloud.photo(token, root: root, account: account)
+                    guard self.matches(account, generation: generation), self.galleries[id] === gallery else { return }
+                    gallery.finish(token, data: data, attempt: attempt)
+                }
+            }
+        }
+    }
 
     private func refreshChoices() async {
         let ids = Set(received.compactMap { $0.recap.proposal == nil ? nil : $0.id })
@@ -229,6 +327,16 @@ enum SessionInvitation: Identifiable {
             if $0.recap.day != $1.recap.day { return $0.recap.day > $1.recap.day }
             return $0.id < $1.id
         }
+        var remaining = Set(galleries.keys)
+        for session in visible {
+            guard let tokens = session.recap.photoIDs, !tokens.isEmpty else { continue }
+            remaining.remove(session.id)
+            if galleries[session.id] == nil { galleries[session.id] = ReceivedGallery() }
+            galleries[session.id]?.update(tokens)
+        }
+        for id in remaining {
+            galleries.removeValue(forKey: id)?.update([])
+        }
         if received != visible {
             received = visible
             let active = Set(visible.compactMap { $0.recap.proposal == nil ? nil : $0.id })
@@ -237,11 +345,13 @@ enum SessionInvitation: Identifiable {
     }
 
     private func setAccount(_ account: CKRecord.ID?) {
-        guard accountID != account else { return }
+        guard accountID != account || account == nil else { return }
         accountID = account
         choices = [:]
+        ownerGeneration += 1
         owned = [:]
-        received = []
+        checkedOwned = false
+        setReceived([])
     }
 
     private func verifiedAccount(_ cloud: CloudKitSessionSharing, generation: Int) async throws -> CKRecord.ID {
@@ -262,7 +372,13 @@ enum SessionInvitation: Identifiable {
         let account = try await verifiedAccount(cloud, generation: generation)
         let existing = try await cloud.existingShare(for: sessionID, account: account)
         guard matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
-        if let existing, draft == nil || CloudKitSessionSharing.hasInvitees(existing) {
+        if let existing, CloudKitSessionSharing.hasInvitees(existing) {
+            // If a share appeared since the invitation preview opened, return
+            // to the owner controls instead of inviting with different options.
+            if draft != nil {
+                await refresh()
+                throw JournalCloudError.conflict
+            }
             let controller = UICloudSharingController(share: existing, container: cloud.container)
             controller.availablePermissions = [.allowPrivate, .allowReadOnly]
             controller.delegate = self
@@ -285,6 +401,7 @@ enum SessionInvitation: Identifiable {
         controller.completionWithItemsHandler = { [weak self] _, _, _, error in
             Task { @MainActor in
                 if let error { self?.reportOwnerError(error) }
+                self?.checkedOwned = false
                 await self?.refresh()
             }
         }
@@ -293,9 +410,10 @@ enum SessionInvitation: Identifiable {
 
     private func isCurrent(_ draft: SessionShareDraft) -> Bool {
         guard let session = journal.data.sessions.first(where: { $0.id == draft.sessionID }) else { return false }
-        let current = SessionShareDraft(session: session, journal: journal, nomination: draft.source.nomination)
+        let current = SessionShareDraft(session: session, journal: journal, nomination: draft.source.nomination,
+                                        includePhotos: draft.gallery != nil)
         return current.recap == draft.recap && current.source.date == draft.source.date &&
-            current.source.nomination == draft.source.nomination
+            current.source.nomination == draft.source.nomination && current.gallery == draft.gallery
     }
 
     static var invitationOptions: CKAllowedSharingOptions {
@@ -306,6 +424,8 @@ enum SessionInvitation: Identifiable {
     func reportOwnerError(_ error: Error) {
         if (error as? CKError)?.code == .notAuthenticated || (error as? JournalCloudError) == .signedOut {
             ownerError = "Sign in to iCloud in Settings and try again."
+        } else if (error as? JournalCloudError) == .conflict {
+            ownerError = "The session changed. Check the latest sharing settings and try again."
         } else {
             ownerError = "Check your connection and try again."
         }

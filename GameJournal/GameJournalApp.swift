@@ -91,7 +91,7 @@ extension EnvironmentValues {
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active, sharing.isAvailable else { return }
-                for await connected in sessionSharingConnectivity() where connected { await sharing.refresh() }
+                for await connected in sessionSharingConnectivity() { await sharing.connectivityChanged(connected: connected) }
             }
             .task(id: store.localRevision) {
                 guard store.localRevision > 0, scenePhase == .active else { return }
@@ -134,12 +134,69 @@ extension EnvironmentValues {
 }
 #endif
 
+// Keep the same selection when iPadOS collapses the split view or the window grows again.
+@Observable final class SessionSelection {
+    struct Editor: Identifiable {
+        let session: GameSession
+        var creationSource: SessionCreationSource? = nil
+        var id: UUID { session.id }
+    }
+
+    var editor: Editor?
+    private(set) var route: SessionRoute?
+    var column = NavigationSplitViewColumn.sidebar
+
+    func open(_ route: SessionRoute) {
+        self.route = route
+        column = .detail
+    }
+
+    func reconcile(with routes: [SessionRoute]) {
+        if let route, routes.contains(route) { return }
+        route = routes.first
+        if route == nil { column = .sidebar }
+    }
+}
+
+struct SessionLink<Label: View>: View {
+    @Environment(SessionSelection.self) private var selection: SessionSelection?
+    let route: SessionRoute
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        if let selection {
+            let selected = selection.route == route
+            Button { selection.open(route) } label: {
+                label()
+                    .background(selected ? Theme.sage : .clear, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 16)
+                                .strokeBorder(Theme.forest.opacity(0.6), lineWidth: 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
+            }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        } else {
+            NavigationLink(value: route, label: label)
+        }
+    }
+}
+
+extension SessionLink {
+    init(id: UUID, keepsNavigationAfterEdit: Bool, @ViewBuilder label: @escaping () -> Label) {
+        self.init(route: .session(id, keepsNavigationAfterEdit: keepsNavigationAfterEdit), label: label)
+    }
+}
+
 struct JournalTabs: View {
     private enum Tab: Hashable { case history, players, profile }
 
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [SessionRoute] = []
     @State private var profileNavigationID: UUID?
+    @State private var selection: SessionSelection? = UIDevice.current.userInterfaceIdiom == .pad ? SessionSelection() : nil
     @State private var accepting: SessionInvitation?
     @State private var invitationFailed = false
     let sync: JournalSync
@@ -153,6 +210,7 @@ struct JournalTabs: View {
                 profileNavigationID = UUID()
                 selectedTab = .profile
             }
+            .environment(selection)
             .postHogScreenView("History")
             .tabItem { Label("History", systemImage: "calendar") }
             .tag(Tab.history)
@@ -160,18 +218,13 @@ struct JournalTabs: View {
                 .postHogScreenView("Players")
                 .tabItem { Label("Players", systemImage: "person.2") }
                 .tag(Tab.players)
-            ProfileView(sync: sync, navigationID: profileNavigationID) { selectedTab = .players }
+            ProfileView(sync: sync, navigationID: profileNavigationID,
+                        showAllSessions: selection == nil ? nil : showAllSessions) { selectedTab = .players }
                 .postHogScreenView("Me")
                 .tabItem { Label("Me", systemImage: "person.crop.circle") }
                 .tag(Tab.profile)
         }
-        .environment(\.openSavedSession) { sessionID in
-            let savedPath: [SessionRoute] = [.session(sessionID)]
-            if historyPath != savedPath {
-                historyPath = savedPath
-            }
-            selectedTab = .history
-        }
+        .environment(\.openSavedSession) { showSession(.session($0)) }
         .alert("Session invitation", isPresented: Binding(
             get: { inbox.invitation != nil && accepting == nil },
             set: { if !$0 { inbox.invitation = nil } }
@@ -198,12 +251,27 @@ struct JournalTabs: View {
             defer { self.accepting = nil }
             do {
                 let id = try await sharing.accept(accepting)
-                historyPath = [.sharedSession(id)]
-                selectedTab = .history
+                showSession(.sharedSession(id))
             } catch where !Task.isCancelled {
                 invitationFailed = true
             } catch { }
         }
+    }
+
+    private func showSession(_ route: SessionRoute) {
+        if let selection {
+            historyPath = []
+            selection.open(route)
+        } else if historyPath != [route] {
+            historyPath = [route]
+        }
+        selectedTab = .history
+    }
+
+    private func showAllSessions() {
+        selection?.column = .sidebar
+        historyPath = [.allSessions]
+        selectedTab = .history
     }
 }
 enum SessionRoute: Hashable {
@@ -244,6 +312,10 @@ struct HistoryView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.launchHeaderVisible) private var launchFinished
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(SessionSelection.self) private var selection: SessionSelection?
+    @Environment(\.horizontalSizeClass) private var widthClass
+    // Reserve room for a wrapping subtitle, keeping the original 165-point artwork at standard sizes.
+    @ScaledMetric(relativeTo: .subheadline) private var subtitleHeight: CGFloat = 76
     @Binding var path: [SessionRoute]
     var isSelected = true
     let openMe: () -> Void
@@ -251,20 +323,78 @@ struct HistoryView: View {
     @State private var savedSessionID: UUID?
     @State private var analyticsPromptVisible = false
 
-    private var isHistoryRoot: Bool { isSelected && path.isEmpty && editing == nil }
+    private var isHistoryRoot: Bool { isSelected && path.isEmpty && editing == nil && selection?.editor == nil }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        let sessions = SessionFilters().listItems(in: store.data, shared: sharing?.visibleRecaps ?? [], calendar: calendar)
+        // All Sessions owns the selection while its filters are active.
+        let historyRoutes = path == [.allSessions] ? nil : sessions.map(\.route)
+        Group {
+            if let selection {
+                @Bindable var selection = selection
+                NavigationSplitView(preferredCompactColumn: $selection.column) {
+                    history(sessions)
+                        .navigationSplitViewColumnWidth(min: 350, ideal: 400, max: 480)
+                } detail: {
+                    NavigationStack {
+                        if let route = selection.route {
+                            route.destination
+                                .navigationDestination(for: SessionRoute.self) { $0.destination }
+                        } else {
+                            ContentUnavailableView("No session selected", systemImage: "dice",
+                                description: Text("Choose a session from History or log a new game."))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(Theme.cream)
+                        }
+                    }
+                    .id(selection.route)
+                }
+                .navigationSplitViewStyle(.balanced)
+                .onChange(of: historyRoutes, initial: true) { _, routes in
+                    if let routes { selection.reconcile(with: routes) }
+                }
+                // The sidebar and detail may be rebuilt when a window narrows. Keep
+                // the editor above both columns so that unsaved changes survive.
+                .fullScreenCover(item: $selection.editor, onDismiss: openNewSession) { draft in
+                    NavigationStack {
+                        SessionEditor(session: draft.session, players: store.data.players,
+                                      creationSource: draft.creationSource ?? .manual) { id in
+                            if draft.creationSource != nil { savedSessionID = id }
+                        }
+                    }
+                }
+            } else {
+                history(sessions)
+            }
+        }
+        .onChange(of: isHistoryRoot && launchFinished && scenePhase == .active && store.error == nil,
+                  initial: true) { _, ready in
+            if ready, store.analytics.consent?.choice == .unprompted {
+                analyticsPromptVisible = true
+            }
+        }
+        // A floating detent scales down the text and tap targets. Keep the consent sheet
+        // at its natural size over a dimmed, noninteractive History screen.
+        .fullScreenCover(isPresented: $analyticsPromptVisible) {
+            if let consent = store.analytics.consent {
+                AnalyticsConsentSheet(consent: consent)
+            }
+        }
+    }
+
+    private func history(_ sessions: [SessionListItem]) -> some View {
+        let height = selection == nil ? 165 : max(165, 89 + subtitleHeight)
+        return NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 0) {
                     GeometryReader { proxy in
                         let offset = proxy.frame(in: .named("journalScroll")).minY
                         let stretch = max(0, offset)
                         ForestHeader(stretch: stretch)
-                            .frame(height: 165 + stretch)
+                            .frame(height: height + stretch)
                             .offset(y: offset > 0 ? -offset : -offset * 0.28)
                     }
-                    .frame(height: 165)
+                    .frame(height: height)
 
                     VStack(alignment: .leading, spacing: 18) {
                         TimelineView(.everyMinute) { context in
@@ -278,7 +408,7 @@ struct HistoryView: View {
                                                          shared: sharing?.confirmedPlays(calendar: calendar) ?? [])
                             HistorySummaryCard(summary: summary, openMe: openMe)
                         }
-                        recentSessions
+                        recentSessions(sessions)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 20)
@@ -291,34 +421,31 @@ struct HistoryView: View {
             .coordinateSpace(name: "journalScroll")
             .scrollBounceBehavior(.always)
             .background(Theme.cream)
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
+            // Leave the window controls above the artwork when the iPad tab bar moves to the bottom.
+            .toolbar(selection != nil && widthClass == .compact ? .visible : .hidden, for: .navigationBar)
             .navigationDestination(for: SessionRoute.self) { $0.destination }
             .safeAreaInset(edge: .bottom) { logGame }
-            .sheet(item: $editing, onDismiss: {
-                guard let savedSessionID else { return }
-                self.savedSessionID = nil
-                path = [.session(savedSessionID)]
-            }) { draft in
+            .sheet(item: $editing, onDismiss: openNewSession) { draft in
                 NavigationStack {
                     SessionEditor(session: draft, players: store.data.players) { savedSessionID = $0 }
                 }
             }
         }
-        .onChange(of: isHistoryRoot && launchFinished && scenePhase == .active && store.error == nil,
-                  initial: true) { _, ready in
-            if ready, store.analytics.consent?.choice == .unprompted {
-                analyticsPromptVisible = true
-            }
-        }
-        .sheet(isPresented: $analyticsPromptVisible) {
-            if let consent = store.analytics.consent {
-                AnalyticsConsentSheet(consent: consent)
-            }
+    }
+
+    private func openNewSession() {
+        guard let savedSessionID else { return }
+        self.savedSessionID = nil
+        if let selection {
+            path = []
+            selection.open(.session(savedSessionID))
+        } else {
+            path = [.session(savedSessionID)]
         }
     }
 
-    private var recentSessions: some View {
-        let sessions = SessionFilters().listItems(in: store.data, shared: sharing?.visibleRecaps ?? [], calendar: calendar)
+    private func recentSessions(_ sessions: [SessionListItem]) -> some View {
         let count = sessions.count
         let footer: LocalizedStringKey = count == 1 ? "See all \(count) session" : "See all \(count) sessions"
 
@@ -337,7 +464,7 @@ struct HistoryView: View {
                     rowSeparator
                 }
                 ForEach(sessions.prefix(3)) { session in
-                    NavigationLink(value: session.route) { sessionRow(session) }
+                    SessionLink(route: session.route) { sessionRow(session) }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier(session.identifier(in: "history"))
                     rowSeparator
@@ -416,7 +543,12 @@ struct HistoryView: View {
 
     private var logGame: some View {
         Button {
-            editing = GameSession(entries: [Entry(playerID: store.me.id)])
+            let session = GameSession(entries: [Entry(playerID: store.me.id)])
+            if let selection {
+                selection.editor = .init(session: session, creationSource: .manual)
+            } else {
+                editing = session
+            }
         } label: {
             Label("Log game", systemImage: "plus")
                 .font(.headline)
@@ -658,20 +790,37 @@ extension View {
         }
     }
 }
+private struct PlayerCountLabel: View {
+    let count: Int
+
+    var body: some View {
+        Label(count == 1 ? "1 player" : "\(count) players", systemImage: "person.2")
+    }
+}
+
 struct SessionCard: View {
     @Environment(JournalStore.self) var store
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
+    @Environment(\.dynamicTypeSize) private var textSize
     let session: SessionListItem
 
     var body: some View {
-        HStack(spacing: 13) {
-            PhotoTile(data: session.loggedSession?.primaryPhoto).frame(width: 82, height: 100).clipShape(RoundedRectangle(cornerRadius: 14))
+        let stacked = textSize.isAccessibilitySize && UIDevice.current.userInterfaceIdiom == .pad
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                             : AnyLayout(HStackLayout(spacing: 13))
+        let photo = session.loggedSession?.primaryPhoto
+        layout {
+            if !stacked || photo != nil {
+                PhotoTile(data: photo)
+                    .frame(width: stacked ? nil : 82, height: 100)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
             VStack(alignment: .leading, spacing: 6) {
                 Text(session.game).font(.headline).foregroundStyle(Theme.forest)
                 Text(session.date, format: Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: timeZone))
                     .font(.caption).foregroundStyle(.secondary)
-                Label(session.playerCount == 1 ? "1 player" : "\(session.playerCount) players", systemImage: "person.2").font(.caption)
+                PlayerCountLabel(count: session.playerCount).font(.caption)
                 switch session {
                 case .logged(let logged):
                     if logged.rating > 0 { Stars(rating: logged.rating).font(.caption) }
@@ -681,9 +830,16 @@ struct SessionCard: View {
                     SharedSessionBadge()
                 }
             }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-        }.padding(12).background(.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 20)).overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.ink.opacity(0.07))).shadow(color: Theme.ink.opacity(0.06), radius: 3, y: 2)
+            if !stacked {
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.ink.opacity(0.07)))
+        .shadow(color: Theme.ink.opacity(0.06), radius: 3, y: 2)
     }
 }
 struct SessionDetail: View {
@@ -702,6 +858,8 @@ struct SessionDetail: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openSavedSession) private var openSavedSession
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(SessionSelection.self) private var selection: SessionSelection?
     @State private var confirmingDeletion = false
     @State private var deletionError: String?
     @State private var sheet: Sheet?
@@ -715,11 +873,16 @@ struct SessionDetail: View {
             if let session {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
-                        VStack(alignment: .leading, spacing: 9) {
-                            Label(session.date.formatted(date: .long, time: .omitted), systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
-                            Label("\(session.entries.count) players", systemImage: "person.2").font(.subheadline).foregroundStyle(.secondary)
+                        let metadata = selection != nil && !textSize.isAccessibilitySize
+                            ? AnyLayout(HStackLayout(spacing: 22))
+                            : AnyLayout(VStackLayout(alignment: .leading, spacing: 9))
+                        metadata {
+                            Label(session.date.formatted(date: .long, time: .omitted), systemImage: "calendar")
+                            PlayerCountLabel(count: session.entries.count)
                         }
-                        OwnerSessionSharingRow(sessionID: sessionID)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        OwnerSessionSharingRow(session: session)
                         if !session.expansions.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Label("Expansions played", systemImage: "square.3.layers.3d.top.filled")
@@ -732,7 +895,11 @@ struct SessionDetail: View {
                             Text("Players & scores").font(.headline)
                             ForEach(session.entries) { entry in
                                 let finalScore = session.finalScore(for: entry)
-                                HStack(spacing: 12) {
+                                let stacked = textSize.isAccessibilitySize && UIDevice.current.userInterfaceIdiom == .pad
+                                let row = stacked
+                                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                                    : AnyLayout(HStackLayout(spacing: 12))
+                                row {
                                     Image(systemName: entry.isWinner ? "trophy.fill" : "person.crop.circle")
                                         .foregroundStyle(entry.isWinner ? Theme.gold : Theme.forest.opacity(0.6))
                                         .frame(width: 26)
@@ -740,7 +907,7 @@ struct SessionDetail: View {
                                         Text(store.name(entry.playerID)).font(.body.weight(.medium))
                                         if entry.isWinner { Text("Winner").font(.caption).foregroundStyle(Theme.gold) }
                                     }
-                                    Spacer()
+                                    if !stacked { Spacer() }
                                     Text(finalScore ?? String(localized: "No score"))
                                         .font(finalScore == nil ? .caption : .title3.weight(.semibold))
                                         .foregroundStyle(finalScore == nil ? .secondary : Theme.ink)
@@ -762,14 +929,22 @@ struct SessionDetail: View {
                                 .foregroundStyle(session.notes.isEmpty ? .secondary : Theme.ink)
                                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                    }.padding(22)
+                    }
+                    .frame(maxWidth: 740, alignment: .leading)
+                    .padding(22)
+                    .frame(maxWidth: .infinity)
                 }
                 .accessibilityIdentifier("session-detail-scroll")
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button("Play Again", systemImage: "arrow.clockwise") {
-                                sheet = .replay(session.playAgainDraft())
+                                let draft = session.playAgainDraft()
+                                if let selection {
+                                    selection.editor = .init(session: draft, creationSource: .playAgain)
+                                } else {
+                                    sheet = .replay(draft)
+                                }
                                 store.analytics.capture(.playAgainUsed)
                             }
                             .accessibilityHint("Opens a new session with the same game and players")
@@ -780,7 +955,11 @@ struct SessionDetail: View {
                             }
 
                             Button("Edit", systemImage: "pencil") {
-                                sessionToEdit = session
+                                if let selection {
+                                    selection.editor = .init(session: session)
+                                } else {
+                                    sessionToEdit = session
+                                }
                             }
 
                             Divider()
@@ -800,12 +979,15 @@ struct SessionDetail: View {
         }
             .background(Theme.cream)
             .navigationTitle(session?.game ?? String(localized: "Session"))
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(selection == nil ? .inline : .large)
             .toolbar(.visible, for: .navigationBar)
             .alert("Delete this session?", isPresented: $confirmingDeletion) {
                 Button("Cancel", role: .cancel) {}
                 Button("Delete", role: .destructive) {
-                    do { try store.deleteSession(sessionID); dismiss() }
+                    do {
+                        try store.deleteSession(sessionID)
+                        if selection == nil { dismiss() }
+                    }
                     catch { deletionError = error.localizedDescription }
                 }
             } message: {
@@ -919,7 +1101,7 @@ struct PlayerDetail: View {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("session-history-heading")
                 ForEach(sessions.filter { $0.entries.contains { $0.playerID == player.id } }.sorted { $0.date > $1.date }) { session in
-                    NavigationLink(value: SessionRoute.session(session.id, keepsNavigationAfterEdit: window != nil)) {
+                    SessionLink(id: session.id, keepsNavigationAfterEdit: window != nil) {
                         SessionCard(session: .logged(session))
                     }
                     .buttonStyle(.plain)

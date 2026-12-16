@@ -21,6 +21,8 @@ struct SharedSessionRecap: Codable, Equatable {
     let game: String
     let day: Date
     let players: [PlayerScore]
+    // Random, share-specific child keys in gallery order. Absent on legacy and private galleries.
+    var photoIDs: [UUID]?
 
     func date(in calendar: Calendar) -> Date? {
         var utc = Calendar(identifier: .gregorian)

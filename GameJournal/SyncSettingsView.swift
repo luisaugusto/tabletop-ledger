@@ -1,6 +1,12 @@
 import Foundation
 import SwiftUI
 
+private extension JournalSyncStatus {
+    @MainActor var title: String {
+        title(device: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")
+    }
+}
+
 struct SyncSettingsLink: View {
     let sync: JournalSync
 
@@ -44,7 +50,7 @@ struct SyncSettingsView: View {
             case .turnOn:
                 "Your existing sessions, attached photos, and saved players will sync to the private iCloud storage for this Apple Account."
             case .turnOff:
-                "Your journal stays on this iPhone. The iCloud copy remains available on your other devices."
+                "Your journal stays on this device. The iCloud copy remains available on your other devices."
             }
         }
     }

@@ -309,6 +309,236 @@ final class ApplicationTests: XCTestCase {
         }
     }
 
+    func testSharedGalleryOptInFollowsPhotoVersionsIndependentlyOfCoverAndRecap() throws {
+        let (store, _, original) = try fixture()
+        var session = original
+        let initial = SessionShareDraft(session: session, journal: store)
+        XCTAssertNil(initial.gallery)
+        XCTAssertNil(initial.recap.photoIDs)
+        XCTAssertNil(initial.source.gallery)
+        let data = try XCTUnwrap(session.photos.first?.data)
+        var empty = session
+        empty.photos = []
+        XCTAssertNil(SessionShareDraft(session: empty, journal: store, includePhotos: true).gallery)
+
+        let draft = SessionShareDraft(session: session, journal: store, includePhotos: true)
+        let snapshot = try XCTUnwrap(draft.gallery)
+        var grant = SharedGalleryGrant(shareName: "first", snapshot: snapshot)
+        let first = try XCTUnwrap(grant.tokens.first)
+        XCTAssertNotEqual(first, session.photos[0].id)
+        XCTAssertNotEqual(first, SharedGalleryGrant(shareName: "second", snapshot: snapshot).tokens.first)
+
+        try session.appendPhoto(data)
+        try session.appendPhoto(data)
+        try store.save(session, players: [])
+        let added = SessionShareDraft(session: session, journal: store, includePhotos: true)
+        XCTAssertFalse(added.source.isNewer(than: initial.source))
+        let three = try XCTUnwrap(added.gallery)
+        grant.reconcile(three)
+        let order = grant.tokens
+        XCTAssertEqual(order.count, 3)
+        XCTAssertEqual(order.first, first)
+        XCTAssertEqual(grant.items.map(\.localID), session.photos.map(\.id))
+        session.coverPhotoID = session.photos.last?.id
+        try store.save(session, players: [])
+        grant.reconcile(SessionGallerySnapshot(session: session, journal: store))
+        XCTAssertEqual(grant.tokens, order)
+        grant.reconcile(snapshot)
+        XCTAssertEqual(grant.tokens, order, "Missing private downloads are not deletions")
+
+        var source = added.source
+        source.gallery = grant
+        let decoded = try JSONDecoder().decode(SessionShareDraft.Source.self, from: JSONEncoder().encode(source))
+        XCTAssertEqual(decoded.gallery, grant)
+        session.photos.remove(at: 1)
+        try store.save(session, players: [])
+        grant.reconcile(SessionGallerySnapshot(session: session, journal: store))
+        XCTAssertEqual(grant.tokens, [order[0], order[2]])
+        grant.reconcile(three)
+        XCTAssertEqual(grant.tokens, [order[0], order[2]], "A stale owner device cannot restore a removed photo")
+        session.photos = []
+        try store.save(session, players: [])
+        grant.reconcile(SessionGallerySnapshot(session: session, journal: store))
+        XCTAssertEqual(grant.tokens, [])
+        try session.appendPhoto(data)
+        try store.save(session, players: [])
+        grant.reconcile(SessionGallerySnapshot(session: session, journal: store))
+        XCTAssertEqual(grant.items.map(\.localID), session.photos.map(\.id))
+        XCTAssertFalse(order.contains(grant.tokens[0]))
+    }
+
+    func testSharedGalleryHierarchyAddsAndDeletesOnlyMatchingChildren() async throws {
+        let (store, _, original) = try fixture()
+        let cloud = CloudKitSessionSharing(containerID: "synthetic")
+        let zone = CKRecordZone.ID(zoneName: CloudKitSessionSharing.zonePrefix + "synthetic", ownerName: CKCurrentUserDefaultName)
+        let root = CKRecord(recordType: CloudKitSessionSharing.recapType,
+                            recordID: CKRecord.ID(recordName: "recap-synthetic", zoneID: zone))
+        let source = CKRecord(recordType: "LedgerSharedRecapSource",
+                              recordID: CKRecord.ID(recordName: "source-recap-synthetic", zoneID: zone))
+        let share = CloudKitSessionSharing.makeShare(root: root)
+        let draft = SessionShareDraft(session: original, journal: store)
+        var stamp = draft.source
+        var session = original
+        var children: [CKRecord.ID] = []
+        func changes() async throws -> (saving: [CKRecord], deleting: [CKRecord.ID]) {
+            try await cloud.hierarchyChanges(root: root, source: source, recap: draft.recap, stamp: stamp,
+                                             photos: session.photos, children: children, staging: scratch())
+        }
+
+        let off = try await changes()
+        XCTAssertEqual(off.saving.map(\.recordID), [root.recordID, source.recordID])
+        XCTAssertNil(try CloudKitSessionSharing.recap(from: root).photoIDs)
+        let bytes = try XCTUnwrap(session.photos.first?.data)
+        try session.appendPhoto(bytes)
+        try session.appendPhoto(bytes)
+        try store.save(session, players: [])
+        stamp.gallery = SharedGalleryGrant(shareName: share.recordID.recordName,
+                                           snapshot: SessionGallerySnapshot(session: session, journal: store))
+        let enabled = try await changes()
+        let tokens = try XCTUnwrap(CloudKitSessionSharing.recap(from: root).photoIDs)
+        XCTAssertEqual(tokens.count, 3)
+        children = tokens.map { SharedPhotoAsset.id($0, root: root.recordID) }
+        XCTAssertEqual(enabled.saving.dropFirst(2).map(\.recordID), children)
+        XCTAssertTrue(enabled.deleting.isEmpty)
+        XCTAssertNil(source.share)
+        XCTAssertNil(source.parent)
+        XCTAssertEqual(source.allKeys(), ["source"])
+        XCTAssertFalse(enabled.saving.contains { $0 is CKShare }, "An existing invitation is not replaced")
+
+        session.photos.remove(at: 1)
+        try session.appendPhoto(bytes)
+        try store.save(session, players: [])
+        stamp.gallery?.reconcile(SessionGallerySnapshot(session: session, journal: store))
+        let edited = try await changes()
+        let next = try XCTUnwrap(CloudKitSessionSharing.recap(from: root).photoIDs)
+        XCTAssertEqual(next.count, 3)
+        XCTAssertEqual(Array(next.prefix(2)), [tokens[0], tokens[2]])
+        XCTAssertEqual(edited.deleting, [children[1]])
+        XCTAssertEqual(edited.saving.dropFirst(2).map(\.recordID), [SharedPhotoAsset.id(next[2], root: root.recordID)])
+
+        children = next.map { SharedPhotoAsset.id($0, root: root.recordID) }
+        stamp.gallery = nil
+        let disabled = try await changes()
+        XCTAssertEqual(Set(disabled.deleting), Set(children))
+        XCTAssertEqual(disabled.saving.map(\.recordID), [root.recordID, source.recordID])
+        XCTAssertEqual(try CloudKitSessionSharing.recap(from: root), draft.recap)
+    }
+
+    func testSharedGalleryRendersLoadingSingleAndRetryWithoutRemovingRecap() throws {
+        let (store, _, session) = try fixture()
+        let cache = ReceivedGallery()
+        let token = UUID()
+        cache.update([token])
+        let view = VStack {
+            SharedRecapCard(recap: SharedSessionRecap(session: session, playerName: store.name))
+            ReceivedGalleryView(gallery: cache, offline: false)
+        }
+        let loading = try render(view)
+        cache.finish(token, data: nil, attempt: cache.attempt)
+        let unavailable = try render(view)
+        XCTAssertNotEqual(loading, unavailable)
+        cache.retry()
+        cache.finish(token, data: try XCTUnwrap(session.photos.first?.data), attempt: cache.attempt)
+        XCTAssertNotEqual(try render(view), unavailable)
+        XCTAssertEqual(cache.available.map(\.id), [token])
+        XCTAssertFalse(SessionPhotoPage(photos: cache.available, selected: token).showsControls)
+    }
+
+    func testSharedGalleryUsesOnlyOpaqueTokensAndParentedSanitizedAssets() async throws {
+        let (store, _, session) = try fixture()
+        let draft = SessionShareDraft(session: session, journal: store, includePhotos: true)
+        let photo = try XCTUnwrap(session.photos.first)
+        let grant = SharedGalleryGrant(shareName: "synthetic", snapshot: try XCTUnwrap(draft.gallery))
+        let token = try XCTUnwrap(grant.tokens.first)
+        let zone = CKRecordZone.ID(zoneName: CloudKitSessionSharing.zonePrefix + "synthetic", ownerName: CKCurrentUserDefaultName)
+        let root = CKRecord(recordType: CloudKitSessionSharing.recapType,
+                            recordID: CKRecord.ID(recordName: "recap-synthetic", zoneID: zone))
+        var recap = draft.recap
+        recap.photoIDs = grant.tokens
+        try CloudKitSessionSharing.encode(recap, into: root)
+        let bytes = try XCTUnwrap(root["recap"] as? Data)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["game", "day", "players", "photoIDs"])
+        XCTAssertEqual(json["photoIDs"] as? [String], [token.uuidString])
+        XCTAssertEqual(try CloudKitSessionSharing.recap(from: root), recap)
+        for value in [photo.id.uuidString, session.id.uuidString, session.notes, store.me.id.uuidString] {
+            XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(value))
+        }
+        let child = try await SharedPhotoAsset.makeRecord(photo: photo, token: token, root: root.recordID, directory: scratch())
+        XCTAssertEqual(child.parent?.recordID, root.recordID)
+        XCTAssertEqual(child.parent?.action, CKRecord.ReferenceAction.none)
+        XCTAssertEqual(child.recordID.zoneID, root.recordID.zoneID)
+        XCTAssertFalse(child.recordID.recordName.contains(photo.id.uuidString))
+        XCTAssertEqual(child.allKeys(), ["image"])
+        XCTAssertNotNil(child["image"] as? CKAsset)
+        let image = try await SharedPhotoAsset.read(child, token: token, root: root.recordID)
+        XCTAssertNotNil(UIImage(data: image))
+        XCTAssertEqual(image.prefix(2), Data([0xff, 0xd8]))
+        XCTAssertLessThanOrEqual(image.count, SessionPhoto.maxBytes)
+        child.parent = nil
+        do {
+            _ = try await SharedPhotoAsset.read(child, token: token, root: root.recordID)
+            XCTFail("An unrelated asset must not appear under this recap")
+        } catch JournalCloudError.invalidRecord {}
+        for invalid in [[token, token], (0...SessionPhoto.limit).map({ _ in UUID() })] {
+            recap.photoIDs = invalid
+            root["recap"] = try JSONEncoder().encode(recap)
+            XCTAssertThrowsError(try CloudKitSessionSharing.recap(from: root))
+        }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    func testSharedGalleryCachesOnlyVisiblePhotosAndIgnoresLateDownloads() async throws {
+        let (store, _, session) = try fixture()
+        let sharing = SessionSharing(journal: store, containerID: nil, removalsURL: try scratch().appending(path: "hidden.json"))
+        let zone = CKRecordZone.ID(zoneName: "synthetic", ownerName: "owner")
+        let tokens = [UUID(), UUID(), UUID()]
+        func received(_ ids: [UUID]?) -> ReceivedSession {
+            var recap = SharedSessionRecap(session: session, playerName: store.name)
+            recap.photoIDs = ids
+            return ReceivedSession(id: "fixture", zone: zone, recap: recap)
+        }
+        let id = try await sharing.accept(.fixture(received(nil)))
+        XCTAssertNil(sharing.galleries[id])
+        sharing.simulateRefresh([received(tokens)])
+        let cache = try XCTUnwrap(sharing.galleries[id])
+        let firstAttempt = cache.attempt
+        cache.finish(tokens[2], data: Data([3]), attempt: firstAttempt)
+        cache.finish(tokens[1], data: nil, attempt: firstAttempt)
+        cache.finish(tokens[0], data: Data([1]), attempt: firstAttempt)
+        await sharing.connectivityChanged(connected: false)
+        XCTAssertTrue(sharing.offline)
+        XCTAssertEqual(cache.failed, [tokens[1]])
+        XCTAssertEqual(cache.available.map(\.data), [Data([1]), Data([3])])
+        await sharing.connectivityChanged(connected: true)
+        XCTAssertTrue(cache.failed.isEmpty)
+        cache.finish(tokens[1], data: Data([2]), attempt: cache.attempt)
+        XCTAssertEqual(cache.available.map(\.id), tokens)
+        sharing.simulateRefresh([received([tokens[2], tokens[0]])])
+        XCTAssertEqual(cache.available.map(\.data), [Data([3]), Data([1])])
+        cache.finish(tokens[1], data: Data([2]), attempt: firstAttempt)
+        XCTAssertNil(cache.images[tokens[1]])
+        sharing.simulateRefresh([received(nil)])
+        XCTAssertTrue(cache.images.isEmpty)
+        XCTAssertNil(sharing.galleries[id])
+        XCTAssertTrue(sharing.receivedIDs.contains(id))
+
+        for action in ["remove", "revoke", "account"] {
+            _ = try await sharing.accept(.fixture(received(tokens)))
+            let active = try XCTUnwrap(sharing.galleries[id])
+            let attempt = active.attempt
+            active.finish(tokens[0], data: Data([1]), attempt: attempt)
+            if action == "remove" { try await sharing.removeFromView(id) }
+            else if action == "revoke" { sharing.simulateRefresh([]) }
+            else { sharing.accountChanged() }
+            active.finish(tokens[1], data: Data([2]), attempt: attempt)
+            XCTAssertTrue(active.images.isEmpty)
+            XCTAssertTrue(sharing.galleries.isEmpty)
+            XCTAssertTrue(sharing.received.isEmpty)
+        }
+    }
+    #endif
+
     func testCloudKitSessionShareUsesAnIsolatedRecapAndPrivateReadOnlyOptions() throws {
         let (store, _, session) = try fixture()
         let draft = SessionShareDraft(session: session, journal: store)

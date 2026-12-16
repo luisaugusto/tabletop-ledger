@@ -62,6 +62,36 @@ artifact. A local repeat run still refuses to reuse the default
 Any compiler or test failure exits nonzero. The workflow's coverage step also runs after test
 failure to report missing coverage; it cannot turn a failed test job green.
 
+### iPad Simulator
+
+The existing iPhone suite and coverage gate still run on iPhone. The iPad UI cases skip there. On a disposable Mac with the iOS 27.2 runtime, run the following from the repository root to exercise a fresh, full-screen 13-inch iPad Pro. Use another installed 13-inch model and matching runtime if needed.
+
+```sh
+(
+  set -eu
+  ipad=$(xcrun simctl create "Ledger iPad $(uuidgen)" \
+    com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB \
+    com.apple.CoreSimulator.SimRuntime.iOS-27-2)
+  trap 'xcrun simctl shutdown "$ipad" >/dev/null 2>&1 || true; xcrun simctl delete "$ipad"' EXIT
+  xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
+    -configuration Debug -destination "platform=iOS Simulator,id=$ipad" \
+    -derivedDataPath build/ipad/DerivedData -disableAutomaticPackageResolution \
+    -parallel-testing-enabled NO -enableCodeCoverage YES \
+    -only-testing:GameJournalUITests/IPadSessionUITests \
+    -only-testing:GameJournalUITests/SessionRecapUITests/testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO test
+)
+```
+
+The smoke cases select a recent session, rotate to landscape, filter All Sessions, verify the detail follows the results, and clear the filters. They also log a game with sync off, edit the winner, relaunch from disk, and open All Sessions from Me. Screenshots in the result bundle use temporary synthetic journals. The share case checks the native popover and verifies the journal bytes after cancellation.
+
+For additional interactive checks, use a disposable iPad Simulator with synthetic records.
+
+- Drag the bottom corner to narrow the window while viewing a session. Verify the same session stays open, Back reveals History, and selecting a filtered result still works. Widen the window and check that the list and detail return together.
+- Resize the editor with an unsaved title. Check that the title survives and that Save remains reachable. Repeat with accessibility text sizes, including Me and the History summary.
+- Import only synthetic artwork into the test Simulator with `xcrun simctl addmedia <UDID> GameJournal/Assets.xcassets/AppIcon.appiconset/AppIcon.png`. Choose it through **Choose photos**, confirm the attachment, save, and open the photo. Open **Share recap**, verify photo inclusion is off by default and cancel system sharing.
+- Simulator sync tests use a synthetic transport. Follow the [two-device checklist](../docs/icloud-sync.md#two-device-checks) separately for live iCloud.
+
 ### Adding a fast Swift source
 
 Add extra Foundation-compatible Swift files to the appropriate list in
@@ -393,13 +423,14 @@ selection and fallback during sync. The app-hosted
 `ApplicationTests.testSessionListsRenderCoverAfterSyncAndReopen` checks
 thumbnails in History, All Sessions and player history.
 
-## Analytics consent (GH-162, GH-173)
+## Analytics consent (GH-162, GH-173, GH-187)
 
 `ProfileUITests.testExpandedAnalyticsConsentFromHistoryAndSettings` checks the
-sheet disclosures, link, top-right skip button and touch targets. It then grants
-consent, relaunches and turns sharing off and back on in Settings.
-`testDismissingAnalyticsSheetKeepsSharingOff` swipes down, opens the session
-editor and verifies that sharing stays off after relaunch.
+sheet spacing, disclosures, link, top-right skip button and touch targets. It
+then grants consent, relaunches and turns sharing off and back on in Settings.
+`testAnalyticsSheetResistsSwipeAndSkipKeepsSharingOff` checks that the sheet
+has no grabber and stays open after a downward drag. It then skips, opens the
+session editor and verifies that sharing stays off after relaunch.
 `testDeclineAndPolicyLinkAtAccessibilityTextSize` checks that **Skip for now**
 stays available while scrolling to the policy link and primary action at the
 largest text size, then skips and checks Settings.

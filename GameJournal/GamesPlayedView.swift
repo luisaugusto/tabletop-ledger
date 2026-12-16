@@ -174,7 +174,7 @@ struct GameHistoryView: View {
         let detail: String
         if case .sharedSession = session.route { detail = "\(playerCount) · Shared" } else { detail = playerCount }
 
-        return NavigationLink(value: session.route) {
+        return SessionLink(route: session.route) {
             HStack(spacing: 11) {
                 layout {
                     VStack(alignment: .leading, spacing: 4) {

@@ -25,5 +25,12 @@
 	<string>$(ICLOUD_CONTAINER_IDENTIFIER)</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Search contact names when adding players. Your journal keeps only the names of contacts you select and save as players.</string>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
 </dict>
 </plist>

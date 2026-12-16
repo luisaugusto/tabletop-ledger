@@ -169,12 +169,27 @@ class ProductionCatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "LedgerCatalogFirebase"):
                 catalog.require_client(self.root)
 
+    def copy_project(self):
+        project = self.root / PROJECT / "project.pbxproj"
+        project.parent.mkdir()
+        shutil.copyfile(ROOT / PROJECT / project.name, project)
+        return project
+
     def test_keyless_archive_needs_no_firebase_inputs_or_client(self):
         settings = {"CURRENT_PROJECT_VERSION": "5"}
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(catalog.plan_catalog(), (None, None))
             self.assertIsNone(catalog.prepare_archive(dict(self.intent, catalog=None), settings, self.scratch))
             self.assertEqual(settings, {"CURRENT_PROJECT_VERSION": "5"})
+        project = self.copy_project()
+        with app_signing.temporary_app_settings(self.root, "Release", settings):
+            objects = plistlib.loads(project.read_bytes())["objects"]
+            release, = [obj["buildSettings"] for obj in objects.values()
+                        if obj.get("buildSettings", {}).get("PRODUCT_BUNDLE_IDENTIFIER") == APP
+                        and obj["name"] == "Release"]
+            self.assertIn(catalog.PLIST, release["EXCLUDED_SOURCE_FILE_NAMES"].split())
+            self.assertNotIn(catalog.PLIST, release.get("INCLUDED_SOURCE_FILE_NAMES", "").split())
+            self.assertNotIn(catalog.FLAG, release.get("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "").split())
 
     def test_changed_preview_id_in_private_handoff_stops_before_build(self):
         inputs = plistlib.loads(self.inputs)
@@ -203,22 +218,27 @@ class ProductionCatalogTests(unittest.TestCase):
         source = plistlib.loads((ROOT / "GameJournal/GameJournal.entitlements").read_bytes())
         self.assertEqual(plistlib.loads(Path(settings["CODE_SIGN_ENTITLEMENTS"]).read_bytes()),
                          {**source, catalog.ATTEST: "production"})
-        project = self.root / PROJECT / "project.pbxproj"
-        project.parent.mkdir()
-        shutil.copyfile(ROOT / PROJECT / project.name, project)
+        project = self.copy_project()
         original = project.read_bytes()
         with app_signing.temporary_app_settings(self.root, "Release", settings, resource=resource):
             objects = plistlib.loads(project.read_bytes())["objects"]
             flagged = [obj for obj in objects.values() if catalog.FLAG in str(obj.get("buildSettings", {}))]
             self.assertEqual([obj["name"] for obj in flagged], ["Release"])
-            self.assertEqual(flagged[0]["buildSettings"]["CURRENT_PROJECT_VERSION"], "5")
+            release = flagged[0]["buildSettings"]
+            self.assertEqual(release["CURRENT_PROJECT_VERSION"], "5")
+            self.assertEqual(release["PRODUCT_BUNDLE_IDENTIFIER"], APP)
+            self.assertIn(catalog.PLIST, release["EXCLUDED_SOURCE_FILE_NAMES"].split())
+            self.assertEqual(release["INCLUDED_SOURCE_FILE_NAMES"], f"$(inherited) {catalog.PLIST}")
             for name, value in SETTINGS.items():
                 self.assertEqual([obj for obj in objects.values() if obj.get("buildSettings", {}).get(name) == value], flagged)
             app, = [obj for obj in objects.values() if obj.get("productType") == app_signing.APP_TYPE]
             phases = [objects[phase] for phase in app["buildPhases"]]
             phase, = [obj for obj in phases if obj["isa"] == "PBXResourcesBuildPhase"]
-            refs = [objects[objects[file]["fileRef"]]["path"] for file in phase["files"]]
-            self.assertIn(str(resource.resolve()), refs)
+            refs = [objects[objects[file]["fileRef"]] for file in phase["files"]]
+            config, = [ref for ref in refs if Path(ref["path"]).name == catalog.PLIST]
+            self.assertEqual(config["path"], catalog.PLIST)
+            self.assertEqual(config["sourceTree"], "LEDGER_FIREBASE_APP_DIR")
+            self.assertEqual(Path(release[config["sourceTree"]]) / config["path"], resource.resolve())
         self.assertEqual(project.read_bytes(), original)
 
     def test_internal_only_export_requires_signed_production_attestation_before_upload(self):
@@ -251,6 +271,18 @@ class ProductionCatalogTests(unittest.TestCase):
             (self.app / catalog.PLIST).unlink()
             with self.assertRaisesRegex(ValueError, "Missing production"):
                 catalog.verify_catalog(self.app, self.info, self.intent)
+            signature.assert_not_called()
+
+    def test_duplicate_or_unexpected_firebase_plist_stops_archive_verification(self):
+        nested = self.app / "Resources"
+        nested.mkdir()
+        (nested / catalog.PLIST).write_bytes(self.data)
+        with patch.object(catalog.subprocess, "check_output", return_value=plistlib.dumps(SIGNED)) as signature:
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                catalog.verify_catalog(self.app, self.info, self.intent)
+            (self.app / catalog.PLIST).unlink()
+            with self.assertRaisesRegex(ValueError, "keyless"):
+                catalog.verify_catalog(self.app, self.info, dict(self.intent, catalog=None))
             signature.assert_not_called()
 
     def ipa(self, info, config=CONFIG):

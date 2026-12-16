@@ -6,7 +6,7 @@ simulator `.app` and a manifest with the PR number and full head SHA. This is a
 compile check. The artifact cannot be installed on an iPhone.
 
 **iPhone preview** signs and uploads reviewed, same-repository PR heads to
-internal TestFlight using the Xcode toolchain on the `macos-26` runner. It uses
+internal TestFlight using the `xcode-27` runner. It uses
 the `app.luis.GameJournal.preview` bundle ID and the **Ledger Preview** Home
 Screen name. The production app and its journal use a separate app container.
 The workflow marks the build for internal TestFlight only, which excludes
@@ -49,12 +49,61 @@ Set up the dedicated preview CloudKit container and distribution profile before 
 | `PREVIEW_ASC_KEY_ID` | App Store Connect API key ID |
 | `PREVIEW_ASC_ISSUER_ID` | App Store Connect API issuer ID |
 
+## Optional authenticated Board Game DB search
+
+The **iPhone preview** dispatch checkbox `attested_catalog` defaults to **off**.
+Leave it off for a normal preview. Only check it for a reviewed PR head that
+includes the authenticated catalog client from [#175](https://github.com/tabletop-ledger/tabletop-ledger/pull/175)
+and supports the Preview registration. The workflow runs trusted scripts from
+the protected default branch and builds that PR's source. A keyless-only head
+cannot be used for this check.
+
+### Set up the protected `iphone-preview` environment
+
+1. Register `app.luis.GameJournal.preview` as a separate Apple app in the same
+   Firebase project as `app.luis.GameJournal`. Configure **App Check → App
+   Attest** for Preview. Enable the App Attest capability for the dedicated
+   Apple Preview ID, retain its own CloudKit container, and refresh its App Store
+   Connect profile in `PREVIEW_PROFILE_BASE64`.
+2. Set the environment variable `PREVIEW_FIREBASE_PROJECT_ID` to the shared
+   Firebase project ID and `PREVIEW_FIREBASE_APP_ID` to the exact Preview
+   Firebase iOS app ID (`1:<project number>:ios:<identifier>`). Read these
+   independently from the registration. `PREVIEW_APP_ID` remains the numeric
+   App Store Connect ID.
+3. Put single-line base64 of the **Preview** registration's
+   `GoogleService-Info.plist` in the environment secret
+   `PREVIEW_GOOGLE_SERVICE_INFO_BASE64`. Keep it out of the repository,
+   dispatch inputs, logs and comments. The Firebase client key belongs to
+   that plist. Never supply a Board Game DB provider key or an App Check
+   debug token to this workflow.
+4. Confirm the shared backend accepts the project number and **exact**
+   Preview App Check app ID alongside the separate production registration.
+   Search uses `POST https://api.luis.app/api/board-games`. No staging
+   deployment or endpoint override is needed. Keep the provider key on
+   the backend.
+
+With the checkbox selected, a protected step validates the bundle, project,
+sender number, Firebase app ID and client key format. It writes only the
+required Firebase client options to a temporary plist. The app Release target
+gets the `LEDGER_ATTESTED_CATALOG` Swift condition, the plist as a resource,
+and production App Attest alongside the existing CloudKit entitlements.
+The job checks the distribution profile, signed entitlements, Preview app
+and container IDs, and bundled configuration before upload. Correct any
+mismatch in the protected environment or reviewed source and dispatch again.
+
+Compare the flag and SHA-256 in the Actions summary and PR comment with the
+build under test. The digest covers the canonical bundled Firebase options,
+so plist format conversion does not change it. Each Preview attempt archives
+a new build. There is no Preview reuse key. Production TestFlight, Monday
+releases and unsigned Simulator downloads keep their existing defaults.
+
 ## Request and install a preview
 
 1. Review the full PR diff at its current head. From the protected default
    branch, run **iPhone preview** in GitHub Actions with the open PR number and
-   its full head SHA. Allow any current preview run to finish first. The
-   environment reviewer verifies the PR and SHA in the request before approving
+   its full head SHA. Select `attested_catalog` only after the setup above.
+   Allow any current preview run to finish first. The environment reviewer
+   verifies the PR, SHA and catalog selection in the request before approving
    signing. The workflow rejects forks, closed PRs, other base branches, and
    a head that has changed. Review and dispatch again after a new commit.
 2. After upload, open the **Internal iPhone preview** comment on the PR. It
@@ -90,6 +139,21 @@ physical iPhone model and iOS version, and whether installation and launch
 succeeded. Confirm that **Ledger Preview** and **Tabletop Ledger** can both
 open if production is installed on that device. The first physical-iPhone
 install is pending.
+
+### Authenticated search acceptance on a physical iPhone
+
+- Install the exact flagged **Ledger Preview** build from TestFlight. Create
+  a synthetic session, search for a game with multiple editions and select
+  one by year. Confirm the selected title persists. Correlate the test time
+  with a successful verified Preview search and provider request in Vercel.
+  A local suggestion or cached hit alone does not verify App Check.
+- With the catalog unavailable, try an uncached title. Check that no request
+  goes to `api.theboardgamedb.com/v1/suggest`. Confirm recent suggestions and
+  manual entry still work. In airplane mode, save a new manual session and
+  reopen it after relaunch.
+- Record build, commit, flag, config digest, time and sanitized outcomes.
+  Leave queries, headers, tokens, keys and raw logs out of the report.
+  An unsigned Simulator build or fixture test cannot verify device attestation.
 
 ### Supervised ad hoc distribution
 

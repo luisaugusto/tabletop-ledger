@@ -59,11 +59,63 @@ class ScopedSigningTests(unittest.TestCase):
             current = plistlib.loads(self.path.read_bytes())["objects"]["app-release"]["buildSettings"]
             self.assertEqual(current["PRODUCT_BUNDLE_IDENTIFIER"], "app.example.preview")
             self.assertEqual(current["PROVISIONING_PROFILE_SPECIFIER"], "PROFILE")
+            self.assertNotIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS", current)
+            self.assertNotIn("INFOPLIST_FILE", current)
+            self.assertEqual(current["CODE_SIGN_ENTITLEMENTS"], "Existing.entitlements")
             raise RuntimeError("fixture failure")
 
         with patch.object(app_signing.subprocess, "run", side_effect=fail),              self.assertRaisesRegex(RuntimeError, "fixture failure"):
             app_signing.archive_preview(self.root, "TEAM", "PROFILE", "42", "app.example.preview",
                                         "/tmp/unused.xcarchive", "/tmp/unused-derived")
+        self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_attested_preview_scopes_the_flag_and_resource_and_restores_the_project(self):
+        fixture = copy.deepcopy(PROJECT)
+        objects = fixture["objects"]
+        objects["app"].update(packageProductDependencies=["firebase"], buildPhases=["resources"])
+        objects["firebase"] = {"productName": "FirebaseAppCheck"}
+        objects["resources"] = {"isa": "PBXResourcesBuildPhase", "files": ["asset"]}
+        release = objects["app-release"]["buildSettings"]
+        release["SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]"] = "STALE"
+        release["CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]"] = "Old.entitlements"
+        directory = self.root / "private"
+        directory.mkdir()
+        resource = directory / "GoogleService-Info.plist"
+        resource.write_bytes(plistlib.dumps({}))
+
+        def inspect(arguments, **kwargs):
+            current = plistlib.loads(self.path.read_bytes())["objects"]
+            settings = current["app-release"]["buildSettings"]
+            self.assertEqual(settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"],
+                             "$(inherited) LEDGER_ATTESTED_CATALOG")
+            self.assertNotIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]", settings)
+            self.assertNotIn("CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]", settings)
+            self.assertEqual(settings["ICLOUD_CONTAINER_IDENTIFIER"], "iCloud.app.luis.GameJournal.preview")
+            self.assertEqual(settings["CODE_SIGN_ENTITLEMENTS"], str(directory / "Preview.entitlements"))
+            self.assertEqual(settings["INFOPLIST_FILE"], str(directory / "PreviewInfo.plist"))
+            self.assertEqual(settings["PROVISIONING_PROFILE_SPECIFIER"], "PROFILE")
+            for name in ("app-debug", "package-release", "project-release"):
+                self.assertEqual(current[name], objects[name])
+            asset, addition = current["resources"]["files"]
+            self.assertEqual(asset, "asset")
+            reference = current[current[addition]["fileRef"]]
+            self.assertEqual(reference["path"], str(resource.resolve()))
+            self.assertFalse(any("LEDGER_ATTESTED_CATALOG" in arg for arg in arguments))
+
+        with patch.object(app_signing.subprocess, "check_output", return_value=plistlib.dumps(fixture)), \
+             patch.object(app_signing.subprocess, "run", side_effect=inspect) as build:
+            app_signing.archive_preview(self.root, "TEAM", "PROFILE", "42", "app.luis.GameJournal.preview",
+                                        "unused", "unused", directory)
+            build.assert_called_once()
+        self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_rejects_non_preview_bundle_or_source_without_app_check(self):
+        with patch.object(app_signing.subprocess, "run") as build:
+            for bundle in ("app.luis.GameJournal", "app.luis.GameJournal.preview"):
+                with self.subTest(bundle=bundle), self.assertRaises(ValueError):
+                    app_signing.archive_preview(self.root, "TEAM", "PROFILE", "42", bundle,
+                                                "unused", "unused", self.root)
+            build.assert_not_called()
         self.assertEqual(self.path.read_bytes(), self.original)
 
     def test_refuses_a_symlinked_project_file(self):

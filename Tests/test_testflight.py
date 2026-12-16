@@ -48,6 +48,28 @@ def load_workflow(filename):
 
 
 class TestFlightWorkflowTests(unittest.TestCase):
+    def test_attested_catalog_is_a_preview_only_protected_opt_in(self):
+        workflow = load_workflow("iphone-preview.yml")
+        self.assertEqual(set(workflow["on"]), {"workflow_dispatch"})
+        toggle = workflow["on"]["workflow_dispatch"]["inputs"]["attested_catalog"]
+        self.assertEqual(toggle["type"], "boolean")
+        self.assertIs(toggle["default"], False)
+        self.assertEqual(workflow["env"]["PREVIEW_ATTESTED_CATALOG"], "${{ toJSON(inputs.attested_catalog) }}")
+        upload = workflow["jobs"]["upload"]
+        self.assertEqual(upload["environment"]["name"], "iphone-preview")
+        steps = upload["steps"]
+        prepare = next(step for step in steps if step.get("id") == "catalog")
+        archive = next(step for step in steps if "iphone-preview-sign.sh archive" in step.get("run", ""))
+        self.assertLess(steps.index(prepare), steps.index(archive))
+        self.assertEqual(prepare["if"], "inputs.attested_catalog")
+        secret = "${{ secrets.PREVIEW_GOOGLE_SERVICE_INFO_BASE64 }}"
+        self.assertEqual(prepare["env"]["PREVIEW_GOOGLE_SERVICE_INFO_BASE64"], secret)
+        self.assertEqual(json.dumps(workflow).count(secret), 1)
+        self.assertEqual(archive["env"]["PREVIEW_CATALOG_SHA256"], "${{ steps.catalog.outputs.sha256 }}")
+        self.assertEqual(upload["outputs"]["catalog_sha256"], "${{ steps.catalog.outputs.sha256 }}")
+        for filename in ("testflight.yml", "monday-release.yml", "pr-tests.yml"):
+            self.assertNotIn("PREVIEW_GOOGLE_SERVICE_INFO_BASE64", json.dumps(load_workflow(filename)))
+
     def test_monday_lock_covers_nomac_and_hosted_confirmation_only_on_main(self):
         workflow = load_workflow("monday-release.yml")
         self.assertEqual(set(workflow["on"]), {"schedule", "workflow_dispatch"})

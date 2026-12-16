@@ -44,12 +44,21 @@ def preview_comment(pr_number, sha):
     run_url = os.environ["PREVIEW_RUN_URL"]
     app_id = os.environ["PREVIEW_APP_ID"]
     build_id = os.environ["PREVIEW_TESTFLIGHT_BUILD_ID"]
+    enabled = os.environ.get("PREVIEW_ATTESTED_CATALOG", "false")
+    digest = os.environ.get("PREVIEW_CATALOG_SHA256", "")
+    if enabled == "true" and re.fullmatch(r"[a-f0-9]{64}", digest):
+        catalog = f"`LEDGER_ATTESTED_CATALOG=true` · Firebase config SHA-256 `{digest}`."
+    elif enabled == "false" and not digest:
+        catalog = "`LEDGER_ATTESTED_CATALOG=false` · No Firebase config."
+    else:
+        raise ValueError("Invalid Preview catalog provenance.")
     builds_url = f"https://appstoreconnect.apple.com/apps/{app_id}/testflight/ios"
     build_link = f"[TestFlight build]({builds_url}/{build_id}) · " if build_id else ""
     return (
         f"{COMMENT_MARKER}\n"
         "### Internal iPhone preview\n\n"
         f"Uploaded **Ledger Preview {version} ({build})** for PR #{pr_number} at `{sha}`.\n\n"
+        f"{catalog}\n\n"
         f"{build_link}[TestFlight build list]({builds_url}) · [Signed build run]({run_url})\n\n"
         "On your iPhone, accept the internal testing invitation with the Apple Account "
         "added to the preview group. Open **TestFlight** and select **Ledger Preview**. "

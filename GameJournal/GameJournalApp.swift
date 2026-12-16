@@ -91,7 +91,7 @@ extension EnvironmentValues {
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active, sharing.isAvailable else { return }
-                for await connected in sessionSharingConnectivity() where connected { await sharing.refresh() }
+                for await connected in sessionSharingConnectivity() { await sharing.connectivityChanged(connected: connected) }
             }
             .task(id: store.localRevision) {
                 guard store.localRevision > 0, scenePhase == .active else { return }
@@ -717,7 +717,7 @@ struct SessionDetail: View {
                             Label(session.date.formatted(date: .long, time: .omitted), systemImage: "calendar").font(.subheadline).foregroundStyle(.secondary)
                             Label("\(session.entries.count) players", systemImage: "person.2").font(.subheadline).foregroundStyle(.secondary)
                         }
-                        OwnerSessionSharingRow(sessionID: sessionID)
+                        OwnerSessionSharingRow(session: session)
                         if !session.expansions.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Label("Expansions played", systemImage: "square.3.layers.3d.top.filled")

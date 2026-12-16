@@ -173,17 +173,27 @@ struct SessionGallery: View {
     }
 }
 
-private struct SessionPhotoBrowser: View {
+struct SessionPhotoBrowser: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected: UUID
-    let photos: [SessionPhoto]
+    private let localPhotos: [SessionPhoto]
+    private let gallery: ReceivedGallery?
 
     init(photos: [SessionPhoto], firstID: UUID) {
-        self.photos = photos
+        localPhotos = photos
+        gallery = nil
+        _selected = State(initialValue: firstID)
+    }
+
+    init(gallery: ReceivedGallery, firstID: UUID) {
+        localPhotos = []
+        self.gallery = gallery
         _selected = State(initialValue: firstID)
     }
 
     var body: some View {
+        // Never retain a snapshot of a received gallery past an access change.
+        let photos = gallery?.available ?? localPhotos
         let page = SessionPhotoPage(photos: photos, selected: selected)
         NavigationStack {
             VStack(spacing: 0) {
@@ -224,6 +234,7 @@ private struct SessionPhotoBrowser: View {
             .tint(.white)
         }
         .environment(\.colorScheme, .dark)
+        .onChange(of: gallery?.tokens) { _, _ in dismiss() }
     }
 
     private func pageButton(_ title: LocalizedStringKey, symbol: String, target: UUID?) -> some View {

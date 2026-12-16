@@ -2,14 +2,28 @@ import SwiftUI
 
 struct OwnerSessionSharingRow: View {
     @Environment(SessionSharing.self) private var sharing: SessionSharing?
-    let sessionID: UUID
+    @State private var managingPhotos = false
+    let session: GameSession
 
     var body: some View {
-        if sharing?.owned[sessionID] != nil {
-            SessionSharingControlsButton(sessionID: sessionID) {
-                SessionSharingRow(title: Text("Manage access"), detail: Text("Private, read-only access"), icon: "person.badge.plus")
+        let sessionID = session.id
+        if let share = sharing?.owned[sessionID] {
+            VStack(spacing: 10) {
+                SessionSharingControlsButton(sessionID: sessionID) {
+                    SessionSharingRow(title: Text("Manage access"), detail: Text("Private, read-only access"), icon: "person.badge.plus")
+                }
+                .accessibilityIdentifier("manage-session-access")
+                if !session.photos.isEmpty || share.includesPhotos {
+                    Button { managingPhotos = true } label: {
+                        SessionSharingRow(title: Text("Photo sharing"), detail: photoStatus(share), icon: "photo.stack")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("manage-session-photos")
+                    .sheet(isPresented: $managingPhotos) {
+                        ManageSessionPhotos(session: session, share: share)
+                    }
+                }
             }
-            .accessibilityIdentifier("manage-session-access")
         } else {
             NavigationLink(value: SessionRoute.inviteToSession(sessionID)) {
                 SessionSharingRow(title: Text("Invite to session"), detail: Text("Private, read-only access"), icon: "person.badge.plus")
@@ -18,38 +32,58 @@ struct OwnerSessionSharingRow: View {
             .accessibilityIdentifier("invite-to-session")
         }
     }
+
+    private func photoStatus(_ share: OwnedSessionShare) -> Text {
+        guard let count = share.photoCount else { return Text("Off · Photos stay private") }
+        if count == 0 { return Text("On · Future photos included") }
+        return count == 1 ? Text("On · 1 photo") : Text("On · All \(count) photos")
+    }
 }
 
 struct InviteToSessionView: View {
     @Environment(JournalStore.self) private var journal
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
+    @Environment(\.dismiss) private var dismiss
+    @State private var includePhotos = false
     let sessionID: UUID
 
     var body: some View {
         Group {
             if let session = journal.data.sessions.first(where: { $0.id == sessionID }) {
-                preview(SessionShareDraft(session: session, journal: journal))
+                preview(SessionShareDraft(session: session, journal: journal, includePhotos: includePhotos),
+                        photos: session.photos)
+                    .onChange(of: session.photos.isEmpty) { _, empty in
+                        if empty { includePhotos = false }
+                    }
             } else {
                 ContentUnavailableView("Session unavailable", systemImage: "calendar.badge.exclamationmark")
             }
         }
         .background(Theme.cream)
         .navigationTitle("Invite to session")
+        .toolbar(.hidden, for: .tabBar)
+        .onChange(of: sharing?.owned[sessionID], initial: true) { _, share in
+            if share != nil { dismiss() }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(Theme.cream, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
     }
 
-    private func preview(_ draft: SessionShareDraft) -> some View {
+    private func preview(_ draft: SessionShareDraft, photos: [SessionPhoto]) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("What they’ll see")
                         .font(.title2.bold())
                         .foregroundStyle(Theme.forest)
                         .accessibilityAddTraits(.isHeader)
                     SharedRecapCard(recap: draft.recap)
+                }
+                if !photos.isEmpty {
+                    GalleryShareOption(photos: photos, includePhotos: $includePhotos)
                 }
                 if typeSize.isAccessibilitySize { accessNotice }
             }
@@ -68,6 +102,8 @@ struct InviteToSessionView: View {
                     }
                     .modifier(PrimaryButton())
                 }
+                // Cancel a slow presentation if the owner changes the opt-in while iCloud opens.
+                .id(draft.gallery != nil)
                 .accessibilityIdentifier("choose-how-to-invite")
             }
             .padding(.horizontal, 20)
@@ -85,7 +121,9 @@ struct InviteToSessionView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text("Private, read-only access").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.forest)
-                Text("Only invited people can view this session after accepting. Your notes and photos stay private.")
+                Text(includePhotos
+                     ? "Notes stay private. Invitees can keep screenshots and copies outside the app."
+                     : "Only people who accept can view this session. Your notes and photos stay private.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.ink)
             }
@@ -275,6 +313,11 @@ struct ReceivedSessionView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.forest)
                         SharedRecapCard(recap: recap)
+                        if let sharing, let gallery = sharing.galleries[id] {
+                            ReceivedGalleryView(gallery: gallery, offline: sharing.offline)
+                                .padding(.top, 6)
+                                .task(id: gallery.attempt) { await sharing.loadPhotos(for: id) }
+                        }
                     }
                     .padding(20)
                 }
@@ -292,6 +335,7 @@ struct ReceivedSessionView: View {
         }
         .background(Theme.cream)
         .navigationTitle("Shared session")
+        .toolbar(.hidden, for: .tabBar)
         .onChange(of: sharing?.receivedIDs.contains(id), initial: true) { _, available in
             if available == false { dismiss() }
         }

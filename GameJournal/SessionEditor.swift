@@ -7,6 +7,7 @@ struct SessionEditor: View {
     private enum PhotoSource: String { case library, camera }
 
     @Environment(JournalStore.self) var store
+    @Environment(SessionSharing.self) private var sharing: SessionSharing?
     @Environment(\.dismiss) var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State var session: GameSession
@@ -89,7 +90,7 @@ struct SessionEditor: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        Button { save() } label: { Text("Save session").modifier(PrimaryButton()) }
+                        saveSection
                             .disabled(session.game.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                                       session.entries.isEmpty || preparingPhotos)
                             .frame(maxWidth: wide ? 420 : .infinity)
@@ -135,6 +136,27 @@ struct SessionEditor: View {
                     throw SessionPhotoError.invalid
                 }
                 return photo
+            }
+        }
+    }
+
+    private var saveSection: some View {
+        let additions = session.photos.filter { !photoBaseline.ids.contains($0.id) }
+        let enabled = sharing?.owned[session.id]?.includesPhotos == true
+        let unknown = sharing?.isAvailable == true && sharing?.checkedOwned == false
+        let warn = !isNewSession && !additions.isEmpty && (enabled || unknown)
+        return VStack(spacing: 12) {
+            if warn { NewSharedPhotosNotice(photos: additions, confirmed: enabled) }
+            Button { save() } label: {
+                Group {
+                    if warn && enabled {
+                        if additions.count == 1 { Text("Save and share 1 new photo") }
+                        else { Text("Save and share \(additions.count) new photos") }
+                    } else {
+                        Text("Save session")
+                    }
+                }
+                .modifier(PrimaryButton())
             }
         }
     }

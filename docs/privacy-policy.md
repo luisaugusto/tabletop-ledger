@@ -8,7 +8,9 @@ When you select a catalog game or a linked recent game, Ledger uses its catalog 
 
 You can attach a photo you select from the system photo picker or grant camera permission to take one. You can remove an attached photo by editing the session. If you share a recap, you choose where to send it and whether it includes the photo.
 
-Private session invitations use the Apple Account signed in to iCloud. After accepting, people you invite can see the game title, session date, displayed names, final scores, and winner flags shown in your preview. Your notes, photos, ratings, expansions, score breakdowns, and saved player records stay in your journal. You can revoke access in **Manage access**.
+Private session invitations use the Apple Account signed in to iCloud. After accepting, people you invite can see the game title, session date, displayed names, final scores, and winner flags shown in your preview. Notes, ratings, expansions, score breakdowns and saved player records stay private. Photos are excluded by default. If you enable **Include all photos**, everyone who accepts can view the full gallery for that session, including photos you save later. Choosing a main image does not limit what you share.
+
+You can remove individual photos from the session, stop sharing the gallery under **Photo sharing**, or revoke access under **Manage access**. When the change syncs, Ledger clears affected photos from the viewer’s in-memory cache. A disconnected device may still display previously downloaded photos until it reconnects. Screenshots and copies kept outside Ledger cannot be recalled.
 
 Usage analytics and diagnostics are optional and off by default. If you agree to share them, we use PostHog to measure app launches, screen visits and feature use, and diagnose errors and crashes.
 

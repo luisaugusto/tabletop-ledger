@@ -124,15 +124,10 @@ final class SessionRecapUITests: XCTestCase {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "72", "65", " \t "],
                                   winners: [0, 1], photo: boardPhoto())
         let app = try launch(journalWith: [session], analytics: "consent")
-        let decline = app.buttons["Not now"]
-        XCTAssertTrue(decline.waitForExistence(timeout: 10))
-        for _ in 0..<6 {
-            if decline.isHittable { break }
-            app.swipeUp()
-        }
-        XCTAssertTrue(decline.isHittable)
-        decline.tap()
-        XCTAssertTrue(decline.waitForNonExistence(timeout: 8))
+        let skip = app.buttons["Skip for now"]
+        XCTAssertTrue(skip.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        skip.tap()
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 8))
         openSavedSession(session, in: app)
         tapSessionAction("Share recap", in: app)
         let image = app.images["recap-preview-image"]

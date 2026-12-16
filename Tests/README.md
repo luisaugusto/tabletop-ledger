@@ -396,15 +396,16 @@ thumbnails in History, All Sessions and player history.
 ## Analytics consent (GH-162, GH-173)
 
 `ProfileUITests.testExpandedAnalyticsConsentFromHistoryAndSettings` checks the
-sheet disclosures, link, button order and touch targets, then grants consent,
-relaunches and turns sharing off and back on in Settings.
+sheet disclosures, link, top-right skip button and touch targets. It then grants
+consent, relaunches and turns sharing off and back on in Settings.
 `testDismissingAnalyticsSheetKeepsSharingOff` swipes down, opens the session
 editor and verifies that sharing stays off after relaunch.
-`testDeclineAndPolicyLinkAtAccessibilityTextSize` scrolls to the policy link
-and both choices at the largest text size, declines and checks Settings.
+`testDeclineAndPolicyLinkAtAccessibilityTextSize` checks that **Skip for now**
+stays available while scrolling to the policy link and primary action at the
+largest text size, then skips and checks Settings.
 The display-name test also checks the policy link when analytics is unavailable.
 `SessionRecapUITests.testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal`
-chooses **Not now** and verifies dismissal after relaunch.
+chooses **Skip for now** and verifies dismissal after relaunch.
 
 `StoreTests.testAnalyticsConsent` opens fresh consent stores with isolated
 preference suites. It covers new, legacy, unknown, shown, declined, granted,

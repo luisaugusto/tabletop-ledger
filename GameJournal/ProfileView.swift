@@ -78,17 +78,31 @@ struct AnalyticsConsentSheet: View {
     let consent: AnalyticsConsent
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView {
-                AnalyticsConsentPrompt { sharing in
-                    consent.setSharing(sharing)
-                    dismiss()
-                }
-                .frame(minHeight: geometry.size.height)
+        VStack(alignment: .trailing, spacing: 12) {
+            Button {
+                choose(false)
+            } label: {
+                Text("Skip for now")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.forest)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
+                    .background(Theme.sage, in: Capsule())
+                    .contentShape(Capsule())
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+
+            GeometryReader { geometry in
+                ScrollView {
+                    AnalyticsConsentPrompt { choose(true) }
+                        .frame(minHeight: geometry.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
         }
-        .padding(.top, 32) // Keep scrolling text below the sheet’s drag indicator.
+        .padding(.top, 16)
         .presentationBackground(Theme.cream)
         .presentationDragIndicator(.visible)
         .onAppear {
@@ -96,11 +110,16 @@ struct AnalyticsConsentSheet: View {
             _ = consent.recordPromptShown()
         }
     }
+
+    private func choose(_ sharing: Bool) {
+        consent.setSharing(sharing)
+        dismiss()
+    }
 }
 
 struct AnalyticsConsentPrompt: View {
     @Environment(\.dynamicTypeSize) private var textSize
-    let choose: (Bool) -> Void
+    let share: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -123,24 +142,9 @@ struct AnalyticsConsentPrompt: View {
             PrivacyPolicyLink()
                 .font(.body.weight(.semibold))
 
-            VStack(spacing: 10) {
-                Button {
-                    choose(true)
-                } label: {
-                    Text("Share analytics")
-                        .modifier(PrimaryButton())
-                }
-                Button {
-                    choose(false)
-                } label: {
-                    Text("Not now")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.forest)
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 8)
-                        .frame(minWidth: 132, minHeight: 44)
-                        .background(Theme.sage, in: RoundedRectangle(cornerRadius: 14))
-                }
+            Button(action: share) {
+                Text("Share analytics")
+                    .modifier(PrimaryButton())
             }
             .buttonStyle(.plain)
             .multilineTextAlignment(.center)

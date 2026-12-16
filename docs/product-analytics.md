@@ -2,7 +2,7 @@
 
 The production app starts the pinned PostHog iOS package only after explicit
 opt-in. The one-time sheet uses the existing expanded consent preference.
-Choosing **Not now**, dismissing the sheet or quitting while it is visible
+Choosing **Skip for now**, dismissing the sheet or quitting while it is visible
 leaves analytics off and prevents another prompt on relaunch. An earlier
 choice for the expanded scope still applies. The older two-event preference
 cannot enable expanded analytics.

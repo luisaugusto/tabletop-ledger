@@ -318,7 +318,7 @@ final class ApplicationTests: XCTestCase {
     }
 
     func testAnalyticsPromptWrapsAtNarrowAccessibilityWidth() {
-        let prompt = AnalyticsConsentPrompt { _ in }.dynamicTypeSize(.accessibility5)
+        let prompt = AnalyticsConsentPrompt {}.dynamicTypeSize(.accessibility5)
         let host = UIHostingController(rootView: prompt)
 
         let wide = host.sizeThatFits(in: CGSize(width: 430, height: 2000))

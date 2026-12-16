@@ -126,14 +126,15 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Excluded from analytics"].exists)
         XCTAssertFalse(app.buttons["Log game"].isHittable)
         let share = app.buttons["Share analytics"]
-        let decline = app.buttons["Not now"]
-        for control in [app.links["Privacy Policy"], share, decline] {
+        let skip = app.buttons["Skip for now"]
+        for control in [app.links["Privacy Policy"], share, skip] {
             XCTAssertTrue(control.isHittable)
             XCTAssertGreaterThanOrEqual(control.frame.height, 44)
         }
-        XCTAssertLessThan(share.frame.maxY, decline.frame.minY)
-        XCTAssertGreaterThan(share.frame.width, decline.frame.width)
-        XCTAssertGreaterThan(share.frame.height, decline.frame.height)
+        XCTAssertLessThan(skip.frame.maxY, title.frame.minY)
+        XCTAssertGreaterThan(skip.frame.minX, app.frame.midX)
+        XCTAssertGreaterThan(share.frame.width, skip.frame.width)
+        XCTAssertGreaterThan(share.frame.height, skip.frame.height)
         try app.performAccessibilityAudit()
         share.tap()
         XCTAssertTrue(title.waitForNonExistence(timeout: 8))
@@ -193,11 +194,14 @@ final class ProfileUITests: XCTestCase {
 
         let title = app.staticTexts["Share analytics?"]
         XCTAssertTrue(title.waitForExistence(timeout: 10))
+        let skip = app.buttons["Skip for now"]
+        XCTAssertTrue(skip.isHittable)
+        let skipY = skip.frame.midY
         reveal(app.links["Privacy Policy"], in: app)
         reveal(app.buttons["Share analytics"], in: app)
-        let decline = app.buttons["Not now"]
-        reveal(decline, in: app)
-        decline.tap()
+        XCTAssertTrue(skip.isHittable)
+        XCTAssertEqual(skip.frame.midY, skipY, accuracy: 1)
+        skip.tap()
         XCTAssertTrue(title.waitForNonExistence(timeout: 8))
         openMe(in: app)
         openSettings(in: app)

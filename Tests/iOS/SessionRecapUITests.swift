@@ -411,6 +411,127 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["See all 2 sessions"].waitForExistence(timeout: 15))
     }
 
+    private func groupJournal() -> JournalData {
+        let roster = [Player(name: "Quinn", isMe: true), Player(name: "Robin"),
+                      Player(name: "Robin"), Player(name: "Ash")]
+        let game = GameSession(game: "Willow Crossing", date: Date(timeIntervalSince1970: 1_795_953_600),
+                               entries: [Entry(playerID: roster[0].id, score: "61"),
+                                         Entry(playerID: roster[1].id, score: "87", isWinner: true),
+                                         Entry(playerID: roster[2].id, score: "72"),
+                                         Entry(playerID: roster[3].id)])
+        return JournalData(players: roster, sessions: [game])
+    }
+
+    func testGroupRecipientReviewsOnlyTheirOwnSuggestion() throws {
+        let app = try launch(journalWith: [], invitation: true, groupInvitation: groupJournal())
+        defer { app.terminate() }
+        let accept = app.alerts["Session invitation"].buttons["Accept invitation"]
+        XCTAssertTrue(accept.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        accept.tap()
+        let count = app.buttons["count-shared-session"]
+        XCTAssertTrue(count.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.staticTexts["Player 3 · Score 72 · Loss"].exists)
+        for index in 0..<4 {
+            let row = app.descendants(matching: .any).matching(identifier: "shared-score-row-\(index)").firstMatch
+            XCTAssertTrue(row.exists)
+            XCTAssertEqual(row.label.contains("Suggested for you"), index == 2)
+        }
+        XCTAssertFalse(app.buttons["stop-counting"].exists)
+        capture("issue-193-recipient")
+        let decline = app.buttons["decline-participation"]
+        XCTAssertTrue(app.revealBySwipingUp(decline, maxSwipes: 2))
+        decline.tap()
+        XCTAssertTrue(app.buttons["review-player"].waitForExistence(timeout: 5))
+    }
+
+    func testRecipientFirstGroupInvitationsAndCorrection() throws {
+        let journal = groupJournal()
+        let game = try XCTUnwrap(journal.sessions.first)
+        let app = try launch(journalWith: [game], groupRoster: journal.players)
+        defer { app.terminate() }
+
+        func tap(_ button: XCUIElement, line: UInt = #line) {
+            XCTAssertTrue(button.isHittable || button.wait(for: \.isHittable, toEqual: true, timeout: 8), line: line)
+            button.tap()
+        }
+        openSavedSession(game, in: app)
+        let invite = app.buttons["invite-to-session"]
+        XCTAssertTrue(app.revealBySwipingUp(invite, maxSwipes: 3))
+        tap(invite)
+        let group = app.buttons["invite-group"]
+        XCTAssertTrue(group.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.revealBySwipingUp(group, maxSwipes: 2))
+        capture("issue-193-invite")
+        tap(group)
+        let next = app.buttons["group-invitations"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        XCTAssertFalse(next.isEnabled)
+        for (index, address) in ["elm@example.com", "oak@example.com", "ivy@example.com"].enumerated() {
+            tap(app.buttons["add-group-guest"])
+            let field = app.textFields["group-email"]
+            XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            field.tap()
+            field.typeText(address)
+            tap(app.buttons["save-group-guest"])
+            let row = app.buttons["group-guest-\(index)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            XCTAssertTrue(row.label.contains("View only"))
+        }
+        let first = app.buttons["group-guest-0"]
+        let second = app.buttons["group-guest-1"]
+        let done = app.buttons["save-player-suggestion"]
+        tap(first)
+        XCTAssertFalse(app.buttons["group-player-0"].exists)
+        tap(app.buttons["group-player-1"])
+        tap(done)
+        tap(second)
+        let reserved = app.buttons["group-player-1"]
+        XCTAssertTrue(reserved.waitForExistence(timeout: 5))
+        XCTAssertFalse(reserved.isEnabled)
+        XCTAssertTrue(reserved.label.contains("Reserved for elm@example.com"))
+        tap(app.buttons["group-player-2"])
+        capture("issue-193-picker")
+        tap(done)
+        XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(first.label.contains("2. Robin · Score 87"))
+        XCTAssertTrue(second.label.contains("3. Robin · Score 72"))
+        capture("issue-193-recipients")
+        tap(next)
+        tap(app.alerts["Create private invitations?"].buttons["Create invitations"])
+        let delivery = app.navigationBars["Invitations"]
+        XCTAssertTrue(delivery.waitForExistence(timeout: 5))
+        tap(delivery.buttons["Done"])
+        tap(second)
+        tap(app.buttons["group-player-3"])
+        tap(done)
+        let change = app.buttons["confirm-player-change"]
+        XCTAssertTrue(change.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        capture("issue-193-correction")
+        tap(change)
+        XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(second.label.contains("4. Ash · No score"))
+        XCTAssertTrue(first.label.contains("2. Robin · Score 87"))
+        tap(second)
+        tap(app.buttons["group-view-only"])
+        tap(done)
+        tap(change)
+        XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(second.label.contains("View only"))
+        tap(first)
+        let remove = app.buttons["remove-group-guest"]
+        XCTAssertTrue(app.revealBySwipingUp(remove, maxSwipes: 2))
+        tap(remove)
+        tap(app.alerts["Remove access?"].buttons["Remove"])
+        XCTAssertTrue(app.buttons["group-guest-2"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(first.label.contains("oak@example.com"))
+        tap(app.navigationBars["Player suggestions"].buttons.firstMatch)
+        let manage = app.buttons["manage-group-invitations"]
+        XCTAssertTrue(app.revealBySwipingUp(manage, maxSwipes: 3))
+        tap(manage)
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.label.contains("oak@example.com"))
+    }
+
     func testOwnerSelectsInvitedPlayer() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["65", "38", "71"], winners: [2])
         let app = try launch(journalWith: [session])
@@ -589,15 +710,20 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func launch(journalWith sessions: [GameSession], analytics: String? = nil,
-                        invitation: Bool = false, proposePlayer: Bool = false, gallery: String? = nil) throws -> XCUIApplication {
+                        invitation: Bool = false, proposePlayer: Bool = false, gallery: String? = nil,
+                        groupRoster: [Player]? = nil, groupInvitation: JournalData? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
-        let fixture = JournalData(players: players, sessions: sessions)
+        let fixture = JournalData(players: groupRoster ?? players, sessions: sessions)
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchEnvironment = [
             "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(fixture).base64EncodedString(),
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString
         ]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = analytics
+        if groupRoster != nil { app.launchEnvironment["TABLETOP_LEDGER_TEST_GROUP"] = "1" }
+        if let groupInvitation {
+            app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITED_GROUP"] = try JSONEncoder().encode(groupInvitation).base64EncodedString()
+        }
         if let gallery {
             app.launchEnvironment["TABLETOP_LEDGER_TEST_GALLERY"] = gallery
             app.launchEnvironment["TABLETOP_LEDGER_TEST_PHOTOS"] = "1"

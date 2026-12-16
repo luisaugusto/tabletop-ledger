@@ -235,11 +235,54 @@ enum SessionInvitation: Identifiable {
     }
     #endif
 
+    func saveGroup(_ group: InvitationGroup, replacing previous: OwnedSessionShare?, session: GameSession,
+                   includePhotos: Bool) async throws {
+        guard journal.data.sessions.contains(session), owned[session.id] == previous else {
+            throw JournalCloudError.conflict
+        }
+        try group.validate(session: session, ownerID: journal.me.id)
+        #if DEBUG && targetEnvironment(simulator)
+        if cloud == nil, UITestJournal.simulatesGroupInvitations {
+            let count = previous?.photoCount ?? (includePhotos ? session.photos.count : nil)
+            owned[session.id] = group.guests.isEmpty ? nil : OwnedSessionShare(
+                id: CKRecord.ID(recordName: "synthetic-group"), photoCount: count, group: group
+            )
+            checkedOwned = true
+            return
+        }
+        #endif
+        guard let cloud else { throw JournalCloudError.signedOut }
+        let generation = accountGeneration
+        let account = try await verifiedAccount(cloud, generation: generation)
+        guard owned[session.id] == previous else { throw JournalCloudError.conflict }
+        do {
+            let result = try await cloud.saveGroup(group, replacing: previous, session: session,
+                                                   includePhotos: includePhotos, journal: journal, account: account)
+            guard matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
+            ownerGeneration += 1
+            owned[session.id] = result
+        } catch {
+            await refresh()
+            throw error
+        }
+    }
+
+    func invitationURL(for guest: InvitationGroup.Guest, sessionID: UUID) async throws -> URL {
+        guard let cloud else { throw JournalCloudError.signedOut }
+        let generation = accountGeneration
+        let account = try await verifiedAccount(cloud, generation: generation)
+        let url = try await cloud.invitationURL(for: guest, sessionID: sessionID, account: account)
+        guard matches(account, generation: generation), owned[sessionID]?.group?.guests.contains(guest) == true else {
+            throw JournalCloudError.conflict
+        }
+        return url
+    }
+
     func setPhotoSharing(for id: UUID, expected: OwnedSessionShare, photos: [SessionPhoto]?) async throws {
         guard owned[id] == expected else { throw JournalCloudError.conflict }
         #if DEBUG && targetEnvironment(simulator)
         if cloud == nil {
-            simulateOwner(id, photoCount: photos?.count)
+            owned[id] = OwnedSessionShare(id: expected.id, photoCount: photos?.count, group: expected.group)
             return
         }
         #endif

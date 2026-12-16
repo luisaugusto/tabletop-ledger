@@ -9,10 +9,21 @@ struct OwnerSessionSharingRow: View {
         let sessionID = session.id
         if let share = sharing?.owned[sessionID] {
             VStack(spacing: 10) {
-                SessionSharingControlsButton(sessionID: sessionID) {
-                    SessionSharingRow(title: Text("Manage access"), detail: Text("Private, read-only access"), icon: "person.badge.plus")
+                if share.group != nil {
+                    NavigationLink {
+                        GroupInvitationView(sessionID: sessionID, includePhotos: share.includesPhotos)
+                    } label: {
+                        SessionSharingRow(title: Text("Player suggestions"), detail: Text("Manage access and invitations"),
+                                          icon: "person.2.badge.plus")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("manage-group-invitations")
+                } else {
+                    SessionSharingControlsButton(sessionID: sessionID) {
+                        SessionSharingRow(title: Text("Manage access"), detail: Text("Private, read-only access"), icon: "person.badge.plus")
+                    }
+                    .accessibilityIdentifier("manage-session-access")
                 }
-                .accessibilityIdentifier("manage-session-access")
                 if !session.photos.isEmpty || share.includesPhotos {
                     Button { managingPhotos = true } label: {
                         SessionSharingRow(title: Text("Photo sharing"), detail: photoStatus(share), icon: "photo.stack")
@@ -47,9 +58,29 @@ struct InviteToSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var nomination: SessionShareDraft.Nomination?
     @State private var includePhotos = false
+    @State private var invitingGroup = false
     let sessionID: UUID
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if invitingGroup {
+            // Keep the published group on the same navigation level as the
+            // preview. Back then returns directly to the saved session.
+            let composing = sharing?.owned[sessionID] == nil
+            GroupInvitationView(sessionID: sessionID, includePhotos: includePhotos)
+                .navigationBarBackButtonHidden(composing)
+                .toolbar {
+                    if composing {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Back", systemImage: "chevron.left") { invitingGroup = false }
+                        }
+                    }
+                }
+        } else {
+            invitation
+        }
+    }
+
+    private var invitation: some View {
         Group {
             if let session = journal.data.sessions.first(where: { $0.id == sessionID }) {
                 let draft = SessionShareDraft(session: session, journal: journal, nomination: nomination,
@@ -122,17 +153,16 @@ struct InviteToSessionView: View {
     private func playerSelection(_ session: GameSession, draft: SessionShareDraft) -> some View {
         let selection = session.entries.firstIndex { $0.id == draft.source.nomination?.entryID }
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Invited player").font(.headline).foregroundStyle(Theme.forest)
+            Text("Player suggestions").font(.headline).foregroundStyle(Theme.forest)
             Menu {
                 Button("View only", systemImage: "eye") { nomination = nil }
                 ForEach(session.entries.indices, id: \.self) { index in
                     let entry = session.entries[index]
                     if entry.playerID != journal.me.id {
-                        let row = draft.recap.players[index]
                         Button {
                             nomination = .init(id: UUID(), entryID: entry.id, playerID: entry.playerID)
                         } label: {
-                            Text("\(index + 1). \(row.displayName) · \(row.score ?? String(localized: "No score"))")
+                            Text(draft.recap.playerLabel(at: index))
                         }
                         .accessibilityIdentifier("invite-player-\(index)")
                     }
@@ -141,7 +171,7 @@ struct InviteToSessionView: View {
                 HStack(spacing: 10) {
                     Image(systemName: selection == nil ? "eye" : "person.crop.circle").accessibilityHidden(true)
                     if let selection {
-                        Text("\(selection + 1). \(draft.recap.players[selection].displayName)")
+                        Text(draft.recap.playerLabel(at: selection))
                     } else {
                         Text("View only")
                     }
@@ -155,12 +185,19 @@ struct InviteToSessionView: View {
                 .background(.white.opacity(0.76), in: .rect(cornerRadius: 14))
             }
             .accessibilityIdentifier("invite-player")
-            if selection == nil {
-                Text("Choose a player to let one guest confirm they played and count this session in their stats.")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
+            Button { invitingGroup = true } label: {
+                HStack {
+                    Label("Suggest players for a group", systemImage: "person.2.badge.plus")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.forest)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("invite-group")
         }
     }
 
@@ -174,14 +211,14 @@ struct InviteToSessionView: View {
                 Text("Private, read-only access").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.forest)
                 Group {
                     if draft.source.nomination != nil {
-                        Text("Invite one person to confirm they played. Group invites are view only.")
+                        Text("Invite one person to confirm they played. Use the group option to suggest different players.")
                     }
                     if draft.gallery != nil {
                         Text("Notes stay private. Invitees can keep screenshots and copies outside the app.")
                     } else if draft.source.nomination != nil {
                         Text("Notes and photos stay private.")
                     } else {
-                        Text("Only people who accept can view this session. Your notes and photos stay private.")
+                        Text("Only invitees can view the recap. Notes and photos stay private.")
                     }
                 }
                     .font(.subheadline)
@@ -279,20 +316,22 @@ struct SharedRecapCard: View {
                     .foregroundStyle(Theme.sage)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
             .background(Theme.forest)
 
-            VStack(alignment: .leading, spacing: 13) {
+            VStack(alignment: .leading, spacing: 9) {
                 Text("Players & scores").font(.headline).foregroundStyle(Theme.forest).accessibilityAddTraits(.isHeader)
                 ForEach(recap.players.indices, id: \.self) { index in
                     if index > 0 { Divider().accessibilityHidden(true) }
-                    scoreRow(recap.players[index])
+                    scoreRow(recap.players[index], at: index)
                         .accessibilityIdentifier("shared-score-row-\(index)")
                 }
                 if recap.winnerCount == 0 { Text("No winner recorded").font(.footnote).foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(20)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
             .background(.white.opacity(0.76))
         }
         .clipShape(.rect(cornerRadius: 20))
@@ -302,17 +341,22 @@ struct SharedRecapCard: View {
         }
     }
 
-    private func scoreRow(_ player: SharedSessionRecap.PlayerScore) -> some View {
+    private func scoreRow(_ player: SharedSessionRecap.PlayerScore, at index: Int) -> some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 14))
         return layout {
             VStack(alignment: .leading, spacing: 4) {
-                Text(player.displayName).font(.body.weight(.medium)).foregroundStyle(Theme.ink)
+                Text("\(index + 1). \(player.displayName)").font(.body.weight(.medium)).foregroundStyle(Theme.ink)
                 if player.isWinner {
                     SharingLabel(recap.winnerCount > 1 ? String(localized: "Co-winner") : String(localized: "Winner"), icon: "trophy.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color(red: 0.45, green: 0.30, blue: 0.10))
+                }
+                if recap.proposal?.row == index {
+                    SharingLabel(String(localized: "Suggested for you"), icon: "person.crop.circle")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.forest)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -320,7 +364,7 @@ struct SharedRecapCard: View {
             Text(player.score ?? String(localized: "No score"))
                 .font(player.score == nil ? .caption : .title3.weight(.semibold))
                 .monospacedDigit()
-                .foregroundStyle(player.score == nil ? .secondary : Theme.ink)
+                .foregroundStyle(player.score == nil ? Theme.ink.opacity(0.72) : Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, alignment: .trailing)
         }
@@ -461,7 +505,7 @@ private struct ParticipationCard: View {
                 let score = participation.player.score.map { String(localized: "Score \($0)") } ?? String(localized: "No score")
                 Text("Player \(row) · \(score) · \(participation.play.resultLabel)")
                     .font(.subheadline.weight(.medium))
-                Text("Include this session and your result in your stats. Your choice stays private.")
+                Text("Your stats won’t change unless you confirm. Your choice stays private.")
                     .font(.subheadline)
                 if !participation.matches.isEmpty {
                     Label("You logged the same game that day.", systemImage: "exclamationmark.triangle")

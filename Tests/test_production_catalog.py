@@ -21,11 +21,15 @@ import app_signing
 import nomac_candidate
 import production_catalog as catalog
 import testflight
-from testflight_inputs import APP, PROJECT, SCHEME
+from testflight_inputs import APP, PROJECT, SCHEME, fingerprint
 
 
 CONFIG = {"BUNDLE_ID": APP, "PROJECT_ID": "synthetic", "GCM_SENDER_ID": "12345",
           "GOOGLE_APP_ID": "1:12345:ios:abcd1234", "PLIST_VERSION": "1", "API_KEY": "fixture-only"}
+SETTINGS = {"LEDGER_FIREBASE_PROJECT_ID": CONFIG["PROJECT_ID"], "LEDGER_FIREBASE_PROJECT_NUMBER": CONFIG["GCM_SENDER_ID"],
+            "LEDGER_FIREBASE_PRODUCTION_APP_ID": CONFIG["GOOGLE_APP_ID"], "LEDGER_FIREBASE_PREVIEW_APP_ID": "1:12345:ios:deadbeef"}
+TEMPLATE = {"ProjectID": "$(LEDGER_FIREBASE_PROJECT_ID)", "ProjectNumber": "$(LEDGER_FIREBASE_PROJECT_NUMBER)",
+            "ProductionAppID": "$(LEDGER_FIREBASE_PRODUCTION_APP_ID)", "PreviewAppID": "$(LEDGER_FIREBASE_PREVIEW_APP_ID)"}
 SIGNED = {catalog.ATTEST: "production", "application-identifier": f"TEAM.{APP}",
           "com.apple.developer.team-identifier": "TEAM", "get-task-allow": False}
 PLIST_ENV = "LEDGER_PRODUCTION_FIREBASE_PLIST_BASE64"
@@ -43,9 +47,7 @@ class ProductionCatalogTests(unittest.TestCase):
             "GITHUB_EVENT_NAME": "workflow_dispatch",
             "GITHUB_WORKFLOW_REF": "tabletop-ledger/tabletop-ledger/.github/workflows/testflight.yml@refs/heads/main",
             "GITHUB_OUTPUT": str(self.root / "output"), "RUNNER_TEMP": str(self.root),
-            "LEDGER_CATALOG_INTERNAL_ONLY": "true", "LEDGER_FIREBASE_PROJECT_ID": CONFIG["PROJECT_ID"],
-            "LEDGER_FIREBASE_PROJECT_NUMBER": CONFIG["GCM_SENDER_ID"],
-            "LEDGER_FIREBASE_PRODUCTION_APP_ID": CONFIG["GOOGLE_APP_ID"],
+            "LEDGER_CATALOG_INTERNAL_ONLY": "true", **SETTINGS,
             "APPLE_TEAM_ID": "TEAM", "TESTFLIGHT_PROFILE_UUID": "PROFILE",
             "ASC_KEY_ID": "fixture", "ASC_ISSUER_ID": "fixture",
         }
@@ -53,13 +55,26 @@ class ProductionCatalogTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.data = plistlib.dumps(CONFIG)
-        self.digest = catalog.firebase_digest(self.data)
+        self.digest = catalog.firebase_digest(self.data, SETTINGS)
+        _, self.inputs = self.plan(self.data)
+        # Model the reserved source separately from the planner checkout.
+        source = self.root / "GameJournal"
+        source.mkdir()
+        (source / "Catalog.swift").write_text("#if LEDGER_ATTESTED_CATALOG && !DEBUG\n#endif")
+        # Use the actual client bindings when testing a checkout that includes #175.
+        client = plistlib.loads((ROOT / "GameJournal/Info.plist").read_bytes())
+        self.template = client.get("LedgerCatalogFirebase", TEMPLATE)
+        (source / "Info.plist").write_bytes(plistlib.dumps({"LedgerCatalogFirebase": self.template}))
+        cwd = patch.object(Path, "cwd", return_value=self.root)
+        cwd.start()
+        self.addCleanup(cwd.stop)
         self.intent = {"version": "1.0", "build": "5", "sha": "a" * 40, "bundle": APP, "configuration": "Release",
                        "catalog": {"firebase_sha256": self.digest, "internal_only": True}}
         self.app = self.scratch / "GameJournal.xcarchive/Products/Applications/GameJournal.app"
         self.app.mkdir(parents=True)
         self.info = {"CFBundleIdentifier": APP, "CFBundleVersion": "5", "CFBundleShortVersionString": "1.0",
-                     "CFBundleExecutable": SCHEME, "ITSAppUsesNonExemptEncryption": False}
+                     "CFBundleExecutable": SCHEME, "ITSAppUsesNonExemptEncryption": False,
+                     "LedgerCatalogFirebase": {key: SETTINGS[value[2:-1]] for key, value in self.template.items()}}
         (self.app / "Info.plist").write_bytes(plistlib.dumps(self.info))
         (self.app / catalog.PLIST).write_bytes(plistlib.dumps(CONFIG, fmt=plistlib.FMT_BINARY))
         (self.app / SCHEME).write_bytes(BINARY)
@@ -69,7 +84,8 @@ class ProductionCatalogTests(unittest.TestCase):
         return catalog.plan_catalog()
 
     def test_keyless_default_and_explicit_config_bound_promotion(self):
-        self.assertEqual(self.plan(self.data), (self.intent["catalog"], self.data))
+        self.assertEqual(self.plan(self.data), (self.intent["catalog"], self.inputs))
+        self.assertEqual(plistlib.loads(self.inputs), {"settings": SETTINGS, catalog.PLIST: self.data})
         self.assertNotIn(PLIST_ENV, os.environ)
         for release in ("true", "false"):
             with self.subTest(release=release), patch.dict(os.environ, LEDGER_CATALOG_INTERNAL_ONLY="false",
@@ -80,6 +96,20 @@ class ProductionCatalogTests(unittest.TestCase):
                 self.assertEqual(selection, dict(self.intent["catalog"], internal_only=False))
                 with self.assertRaisesRegex(ValueError, "approved rollout"):
                     self.plan(plistlib.dumps(dict(CONFIG, API_KEY="rotated-fixture")))
+
+    def test_preview_registration_is_required_and_changes_approval(self):
+        for value in ("", "$(LEDGER_FIREBASE_PREVIEW_APP_ID)", CONFIG["GOOGLE_APP_ID"], "1:99999:ios:abcd"):
+            with self.subTest(value=value), patch.dict(os.environ, LEDGER_FIREBASE_PREVIEW_APP_ID=value):
+                with self.assertRaises(ValueError):
+                    self.plan(self.data)
+        with patch.dict(os.environ, LEDGER_FIREBASE_PREVIEW_APP_ID="1:12345:ios:beef1234"):
+            selection, _ = self.plan(self.data)
+            self.assertNotEqual(selection["firebase_sha256"], self.digest)
+            self.assertNotEqual(fingerprint(ROOT, [], ["Xcode"], "TEAM", selection),
+                                fingerprint(ROOT, [], ["Xcode"], "TEAM", self.intent["catalog"]))
+            with patch.dict(os.environ, LEDGER_CATALOG_INTERNAL_ONLY="false", LEDGER_CATALOG_APPROVED_SHA256=self.digest):
+                with self.assertRaisesRegex(ValueError, "approved rollout"):
+                    self.plan(self.data)
 
     def test_manual_opt_in_rejects_schedules_callers_and_candidates(self):
         for change in ({"GITHUB_EVENT_NAME": "schedule"}, {"GITHUB_WORKFLOW_REF": "other.yml"},
@@ -98,7 +128,7 @@ class ProductionCatalogTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError) as caught:
                 self.plan(plistlib.dumps(dict(CONFIG, **change)))
             self.assertNotIn("fixture-only", str(caught.exception))
-        for name in ("LEDGER_FIREBASE_PROJECT_NUMBER", "LEDGER_FIREBASE_PROJECT_ID", "LEDGER_FIREBASE_PRODUCTION_APP_ID"):
+        for name in SETTINGS:
             with self.subTest(name=name), patch.dict(os.environ, {name: ""}), self.assertRaises(ValueError):
                 self.plan(self.data)
 
@@ -128,23 +158,45 @@ class ProductionCatalogTests(unittest.TestCase):
 
     def test_older_keyless_source_cannot_silently_ignore_the_define(self):
         source = self.root / "GameJournal"
-        source.mkdir()
         swift = source / "Catalog.swift"
         swift.write_text("// LEDGER_ATTESTED_CATALOG")
         with self.assertRaisesRegex(ValueError, "authenticated catalog client"):
             catalog.require_client(self.root)
         swift.write_text("#if LEDGER_ATTESTED_CATALOG && !DEBUG\n#endif")
         catalog.require_client(self.root)
+        for template in ({}, dict(TEMPLATE, PreviewAppID=""), dict(TEMPLATE, PreviewAppID=TEMPLATE["ProductionAppID"])):
+            (source / "Info.plist").write_bytes(plistlib.dumps({"LedgerCatalogFirebase": template}))
+            with self.assertRaisesRegex(ValueError, "LedgerCatalogFirebase"):
+                catalog.require_client(self.root)
+
+    def test_keyless_archive_needs_no_firebase_inputs_or_client(self):
+        settings = {"CURRENT_PROJECT_VERSION": "5"}
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(catalog.plan_catalog(), (None, None))
+            self.assertIsNone(catalog.prepare_archive(dict(self.intent, catalog=None), settings, self.scratch))
+            self.assertEqual(settings, {"CURRENT_PROJECT_VERSION": "5"})
+
+    def test_changed_preview_id_in_private_handoff_stops_before_build(self):
+        inputs = plistlib.loads(self.inputs)
+        inputs["settings"]["LEDGER_FIREBASE_PREVIEW_APP_ID"] = "1:12345:ios:eeee"
+        (self.root / catalog.PREPARED).write_bytes(plistlib.dumps(inputs))
+        settings = {}
+        with self.assertRaisesRegex(ValueError, "reservation"):
+            catalog.prepare_archive(self.intent, settings, self.scratch)
+        self.assertEqual(settings, {})
 
     def test_plist_stays_out_of_intent_and_only_app_release_gets_resource_and_entitlements(self):
         path = self.root / testflight.INTENT
-        testflight.save_plan(path, self.intent, "new", self.data)
+        testflight.save_plan(path, self.intent, "new", self.inputs)
         self.assertEqual(json.loads(path.read_text()), self.intent)
-        self.assertNotIn(CONFIG["API_KEY"], path.read_text() + catalog.describe(self.intent))
+        for value in (*SETTINGS.values(), CONFIG["API_KEY"]):
+            self.assertNotIn(value, path.read_text() + catalog.describe(self.intent))
         prepared = self.root / catalog.PREPARED
         self.assertEqual(prepared.stat().st_mode & 0o777, 0o600)
         settings = app_signing.signing_values("TEAM", "PROFILE", "5")
-        with patch.object(catalog, "require_client"):
+        with patch.dict(os.environ):
+            for name in SETTINGS:
+                os.environ.pop(name)
             resource = catalog.prepare_archive(self.intent, settings, self.scratch)
         self.assertFalse(prepared.exists())
         self.assertEqual(resource.read_bytes(), self.data)
@@ -160,6 +212,8 @@ class ProductionCatalogTests(unittest.TestCase):
             flagged = [obj for obj in objects.values() if catalog.FLAG in str(obj.get("buildSettings", {}))]
             self.assertEqual([obj["name"] for obj in flagged], ["Release"])
             self.assertEqual(flagged[0]["buildSettings"]["CURRENT_PROJECT_VERSION"], "5")
+            for name, value in SETTINGS.items():
+                self.assertEqual([obj for obj in objects.values() if obj.get("buildSettings", {}).get(name) == value], flagged)
             app, = [obj for obj in objects.values() if obj.get("productType") == app_signing.APP_TYPE]
             phases = [objects[phase] for phase in app["buildPhases"]]
             phase, = [obj for obj in phases if obj["isa"] == "PBXResourcesBuildPhase"]
@@ -171,11 +225,11 @@ class ProductionCatalogTests(unittest.TestCase):
         for change in ({catalog.ATTEST: "development"}, {catalog.ATTEST: ""}, {"get-task-allow": True},
                        {"com.apple.developer.team-identifier": "OTHER"},
                        {"application-identifier": f"TEAM.{APP}.preview"}, {}):
-            with self.subTest(change=change), patch.object(catalog, "require_client"), \
+            with self.subTest(change=change), \
                  patch.object(testflight, "temporary_app_settings"), patch.object(testflight, "run_archive_command") as run, \
                  patch.object(testflight, "command", side_effect=[self.intent["sha"], "platform IOS\nsdk 27.0"]), \
                  patch.object(catalog.subprocess, "check_output", return_value=plistlib.dumps({**SIGNED, **change})):
-                (self.root / catalog.PREPARED).write_bytes(self.data)
+                (self.root / catalog.PREPARED).write_bytes(self.inputs)
                 if change:
                     with self.assertRaisesRegex(ValueError, "signed production App Attest"):
                         testflight.archive_and_upload(self.intent, self.root / "fixture", self.scratch)
@@ -193,21 +247,54 @@ class ProductionCatalogTests(unittest.TestCase):
                 (self.app / catalog.PLIST).write_bytes(value)
                 (self.app / SCHEME).write_bytes(b"keyless client")
                 with self.assertRaises(ValueError):
-                    catalog.verify_catalog(self.app, self.app / SCHEME, self.intent)
+                    catalog.verify_catalog(self.app, self.info, self.intent)
             (self.app / catalog.PLIST).unlink()
             with self.assertRaisesRegex(ValueError, "Missing production"):
-                catalog.verify_catalog(self.app, self.app / SCHEME, self.intent)
+                catalog.verify_catalog(self.app, self.info, self.intent)
             signature.assert_not_called()
+
+    def ipa(self, info, config=CONFIG):
+        ipa = io.BytesIO()
+        with zipfile.ZipFile(ipa, "w") as bundle:
+            prefix = "Payload/GameJournal.app/"
+            bundle.writestr(prefix + "Info.plist", plistlib.dumps(info))
+            bundle.writestr(prefix + catalog.PLIST, plistlib.dumps(config))
+            bundle.writestr(prefix + SCHEME, BINARY)
+        return ipa
+
+    def test_bad_client_values_stop_testflight_upload_and_monday_send(self):
+        monday = dict(self.intent, week="2026-12-14", catalog=dict(self.intent["catalog"], internal_only=False))
+        resolved = self.info["LedgerCatalogFirebase"]
+        missing = self.info.copy()
+        del missing["LedgerCatalogFirebase"]
+        cases = [missing, dict(self.info, CFBundleIdentifier=APP + ".preview"),
+                 dict(self.info, LedgerCatalogFirebase="unresolved")]
+        for field, placeholder in self.template.items():
+            partial = resolved.copy()
+            del partial[field]
+            cases.append(dict(self.info, LedgerCatalogFirebase=partial))
+            for value in ("", placeholder, 12345, "1:12345:ios:bbbb"):
+                cases.append(dict(self.info, LedgerCatalogFirebase={**resolved, field: value}))
+        for info in cases:
+            with self.subTest(info=info), patch.object(testflight, "temporary_app_settings"), \
+                 patch.object(testflight, "run_archive_command") as run, \
+                 patch.object(testflight, "command", return_value=self.intent["sha"]), patch.object(testflight, "verify_archive_sdk"), \
+                 patch.object(catalog.subprocess, "check_output", return_value=plistlib.dumps(SIGNED)) as signature:
+                (self.app / "Info.plist").write_bytes(plistlib.dumps(info))
+                (self.root / catalog.PREPARED).write_bytes(self.inputs)
+                with self.assertRaises(ValueError):
+                    testflight.archive_and_upload(self.intent, self.root / "fixture", self.scratch)
+                self.assertFalse(any("-exportArchive" in call.args[0] for call in run.call_args_list))
+                with self.assertRaises(ValueError):
+                    nomac_candidate.verify_ipa(self.ipa(info), monday)
+                signature.assert_not_called()
 
     def test_monday_checks_reexported_plist_and_signature_again_before_send(self):
         intent = dict(self.intent, week="2026-12-14", catalog=dict(self.intent["catalog"], internal_only=False))
-        for config, signed in ((CONFIG, SIGNED), (dict(CONFIG, PROJECT_ID="other"), SIGNED), (CONFIG, {})):
-            ipa = io.BytesIO()
-            with zipfile.ZipFile(ipa, "w") as bundle:
-                prefix = "Payload/GameJournal.app/"
-                bundle.writestr(prefix + "Info.plist", plistlib.dumps(self.info))
-                bundle.writestr(prefix + catalog.PLIST, plistlib.dumps(config))
-                bundle.writestr(prefix + SCHEME, BINARY)
+        for config, signed in ((CONFIG, SIGNED), (dict(CONFIG, PROJECT_ID="other"), SIGNED),
+                               (dict(CONFIG, GOOGLE_APP_ID=SETTINGS["LEDGER_FIREBASE_PREVIEW_APP_ID"]), SIGNED),
+                               (dict(CONFIG, BUNDLE_ID=APP + ".preview"), SIGNED), (CONFIG, {})):
+            ipa = self.ipa(self.info, config)
             with patch.object(catalog.subprocess, "check_output", return_value=plistlib.dumps(signed)):
                 if config == CONFIG and signed == SIGNED:
                     nomac_candidate.verify_ipa(ipa, intent)

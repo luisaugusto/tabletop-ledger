@@ -125,7 +125,7 @@ class TestFlightWorkflowTests(unittest.TestCase):
                     self.assertIn("vars." + approval, step["env"][secret])
                     self.assertIn("secrets." + secret, step["env"][secret])
                     for variable in ("LEDGER_FIREBASE_PROJECT_ID", "LEDGER_FIREBASE_PROJECT_NUMBER",
-                                     "LEDGER_FIREBASE_PRODUCTION_APP_ID"):
+                                     "LEDGER_FIREBASE_PRODUCTION_APP_ID", "LEDGER_FIREBASE_PREVIEW_APP_ID"):
                         self.assertEqual(step["env"][variable], "${{ vars." + variable + " }}")
                 else:
                     self.assertNotIn(secret, json.dumps(step))

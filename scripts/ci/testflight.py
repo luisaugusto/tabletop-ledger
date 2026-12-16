@@ -523,20 +523,20 @@ def require_trusted_source(intent, sha):
         raise ValueError("The reserved archive commit is no longer reachable from trusted main.") from None
 
 
-def save_plan(path, intent, decision, firebase_plist):
+def save_plan(path, intent, decision, firebase_inputs):
     catalog.check_rollout(intent)
     if decision != "confirm" and intent.get("catalog"):
         # Only the digest crosses jobs or enters an artifact. The archive step
-        # moves this private runner-local resource into its temporary directory.
+        # consumes the private settings and production plist on this runner.
         fd = os.open(path.parent / catalog.PREPARED, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as file:
-            file.write(firebase_plist)
+            file.write(firebase_inputs)
     path.write_text(json.dumps(intent) + "\n")
     output(upload=str(decision != "confirm").lower(), reserve=str(decision == "new").lower(),
            artifact=artifact_name(intent["build"]), source=intent["sha"])
 
 
-def plan(store, path, group, intents, selection, firebase_plist):
+def plan(store, path, group, intents, selection, firebase_inputs):
     current = archive_inputs(command("git", "rev-parse", "HEAD"), selection)
     decision, intent, build = choose_upload(store, intents, current, group, os.environ["GITHUB_EVENT_NAME"] == "schedule",
                                             datetime.now(timezone.utc).date().isoformat())
@@ -548,7 +548,7 @@ def plan(store, path, group, intents, selection, firebase_plist):
     else:
         store.internal_group(group)
         require_trusted_source(intent, current["sha"])
-        save_plan(path, intent, decision, firebase_plist)
+        save_plan(path, intent, decision, firebase_inputs)
         report(f"Planned {APP} {intent['version']} ({intent['build']}) from main commit `{intent['sha']}`. "
                f"Shipping inputs SHA-256 `{intent['fingerprint']}`. {catalog.describe(intent)}")
 
@@ -559,7 +559,7 @@ def report_release(store, intent, status, build=None):
            f"{catalog.describe(intent)} {store.distribution_link()}", build)
 
 
-def plan_release(store, path, intents, selection, firebase_plist):
+def plan_release(store, path, intents, selection, firebase_inputs):
     run = intents.json(f"actions/runs/{os.environ['GITHUB_RUN_ID']}")
     if run["path"].partition("@")[0] != RELEASE_WORKFLOW:
         raise ValueError("Run release candidate delivery from the Monday App Store release candidate workflow on main.")
@@ -586,7 +586,7 @@ def plan_release(store, path, intents, selection, firebase_plist):
         today = datetime.now(timezone.utc).date().isoformat()
         decision, intent = reserve_build(store.builds(), intents, current, today, week=monday.date().isoformat())
         validate_candidate(intent)
-    save_plan(path, intent, decision, firebase_plist)
+    save_plan(path, intent, decision, firebase_inputs)
     # Only this reservation and the checked draft identity cross jobs.
     output(planner=sha, intent=json.dumps(intent), draft=draft["id"])
     if decision == "confirm":
@@ -661,7 +661,7 @@ def verify_archive(archive, intent):
     verify_archive_sdk(app_path / app["CFBundleExecutable"])
     run_archive_command(["codesign", "--verify", "--deep", "--strict", str(app_path)],
                         "The production archive signature failed validation. Verify production signing before rerunning.")
-    catalog.verify_catalog(app_path, app_path / app["CFBundleExecutable"], intent)
+    catalog.verify_catalog(app_path, app, intent)
 
 
 def require_monday_runner(job):
@@ -706,14 +706,14 @@ def main():
             return
         if mode == "plan":
             # Remove the encoded client configuration before starting any child processes.
-            selection, firebase_plist = catalog.plan_catalog()
+            selection, firebase_inputs = catalog.plan_catalog()
         store = AppStore(key, key_id, issuer)
         if mode == "plan":
             intents = Intents(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REPOSITORY_ID"], os.environ["GH_TOKEN"])
             if release:
-                plan_release(store, path, intents, selection, firebase_plist)
+                plan_release(store, path, intents, selection, firebase_inputs)
             else:
-                plan(store, path, group, intents, selection, firebase_plist)
+                plan(store, path, group, intents, selection, firebase_inputs)
             return
         if release:
             intent = json.loads(os.environ["RELEASE_INTENT"])

@@ -57,7 +57,7 @@ def verify_ipa(ipa, intent):
                 for name in (catalog.PLIST, info["CFBundleExecutable"]):
                     bundle.extract(str(root / name), directory)
                 app = Path(directory) / root
-                catalog.verify_catalog(app, app / info["CFBundleExecutable"], intent)
+                catalog.verify_catalog(app, info, intent)
 
 
 def archive(intent, scratch):

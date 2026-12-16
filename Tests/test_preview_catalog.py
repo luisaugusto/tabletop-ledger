@@ -23,11 +23,12 @@ PINS = {
     "PreviewAppID": APP_ID,
     "ProductionAppID": "1:123456789:ios:f00d",
 }
+ICLOUD_SERVICES = "com.apple.developer.icloud-services"
 SIGNED = {
     "application-identifier": "TEAM." + catalog.BUNDLE,
     "com.apple.developer.team-identifier": "TEAM",
     "com.apple.developer.icloud-container-identifiers": [catalog.CLOUD],
-    "com.apple.developer.icloud-services": ["CloudKit"],
+    ICLOUD_SERVICES: ["CloudKit"],
     "get-task-allow": False,
     "beta-reports-active": True,
     catalog.ATTEST: "production",
@@ -113,7 +114,7 @@ class PreviewCatalogTests(unittest.TestCase):
             ("com.apple.developer.team-identifier", "OTHER"),
             ("get-task-allow", True), (catalog.ATTEST, "development"),
             ("com.apple.developer.icloud-container-identifiers", [catalog.CLOUD, "iCloud.app.luis.GameJournal"]),
-            ("com.apple.developer.icloud-services", ["CloudDocuments"]),
+            (ICLOUD_SERVICES, ["CloudDocuments"]),
         ):
             for profile in (True, False):
                 with self.subTest(key=key, profile=profile), self.assertRaises(ValueError):
@@ -123,13 +124,32 @@ class PreviewCatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalog.verify_profile({"Entitlements": missing}, "TEAM")
 
+    def test_profile_allows_icloud_service_wildcards_only_with_the_preview_container(self):
+        for services in ("*", ["*"]):
+            with self.subTest(services=services):
+                allowed = {**SIGNED, ICLOUD_SERVICES: services, catalog.ATTEST: ["production"]}
+                catalog.verify_profile({"Entitlements": allowed}, "TEAM")
+
+        missing = SIGNED.copy()
+        del missing[ICLOUD_SERVICES]
+        for invalid in (
+            missing,
+            {**SIGNED, ICLOUD_SERVICES: "CloudKit"},
+            {**SIGNED, ICLOUD_SERVICES: "CloudDocuments"},
+            {**SIGNED, ICLOUD_SERVICES: "* "},
+            {**SIGNED, ICLOUD_SERVICES: "*",
+             "com.apple.developer.icloud-container-identifiers": ["iCloud.app.luis.GameJournal"]},
+        ):
+            with self.subTest(entitlements=invalid), self.assertRaisesRegex(ValueError, "CloudKit"):
+                catalog.verify_profile({"Entitlements": invalid}, "TEAM")
+
     def test_temporary_inputs_and_archived_configuration(self):
         with TemporaryDirectory() as temp:
             source = Path(temp)
             app = source / "GameJournal"
             app.mkdir()
             original = {"JournalCloudContainer": "$(ICLOUD_CONTAINER_IDENTIFIER)", "Existing": "value"}
-            capabilities = {"com.apple.developer.icloud-services": ["CloudKit"]}
+            capabilities = {ICLOUD_SERVICES: ["CloudKit"]}
             (app / "Info.plist").write_bytes(plistlib.dumps(original))
             (app / "GameJournal.entitlements").write_bytes(plistlib.dumps(capabilities))
             directory = source / "private"
@@ -164,6 +184,9 @@ class PreviewCatalogTests(unittest.TestCase):
                     catalog.verify_archive(product, SIGNED, "TEAM", sha)
             (product / "Info.plist").write_bytes(plistlib.dumps(info))
             catalog.verify_archive(product, SIGNED, "TEAM", sha)
+            for services in ("*", ["*"], "CloudKit"):
+                with self.subTest(services=services), self.assertRaisesRegex(ValueError, "CloudKit"):
+                    catalog.verify_archive(product, {**SIGNED, ICLOUD_SERVICES: services}, "TEAM", sha)
             changed = dict(FIREBASE, API_KEY="AIza" + "y" * 35)
             self.assertNotEqual(sha, catalog.digest(changed, PINS))
             resource.write_bytes(plistlib.dumps(changed))

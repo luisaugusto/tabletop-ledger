@@ -448,14 +448,29 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Invite to session"].waitForExistence(timeout: 8))
         let create = app.buttons["choose-how-to-invite"]
         XCTAssertEqual(create.label, "Create private invitation")
-        XCTAssertTrue(app.buttons["invite-player"].label.contains("View only"))
+        let menu = app.buttons["invite-player"]
+        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertTrue(menu.label.contains("2. Cora Moss · Score 51"))
+        attachScreenshot(of: app, named: "issue-217-suggestion")
+        menu.tap()
+        let viewOnly = app.buttons["View only"]
+        XCTAssertTrue(viewOnly.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        viewOnly.tap()
+        XCTAssertTrue(menu.label.contains("View only"))
+        XCTAssertEqual(create.label, "Create private invitation")
+        attachScreenshot(of: app, named: "issue-217-view-only")
         create.tap()
         let alert = app.alerts["Create private invitation?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 6))
         alert.buttons["Cancel"].tap()
         XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(menu.label.contains("View only"))
+        menu.tap()
+        app.buttons["invite-player-1"].tap()
+        XCTAssertTrue(menu.label.contains("2. Cora Moss · Score 51"))
         app.buttons["Choose someone else"].tap()
         XCTAssertEqual(app.buttons["choose-how-to-invite"].label, "Choose how to invite")
+        XCTAssertTrue(menu.label.contains("View only"))
     }
 
     func testContactNamesakeRequiresExplicitReuse() throws {

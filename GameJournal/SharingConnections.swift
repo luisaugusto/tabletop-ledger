@@ -30,6 +30,26 @@ struct OwnerConnection: Identifiable, Equatable {
         }
     }
 
+    // Pin the named action to the current session's row. The connection's
+    // original nomination and participant binding belong to a different share.
+    struct Invitation: Hashable {
+        let requestID: UUID
+        let playerID: UUID
+        let entryID: UUID
+
+        func newNomination() -> SessionShareDraft.Nomination {
+            .init(id: UUID(), entryID: entryID, playerID: playerID)
+        }
+    }
+
+    func invitation(in session: GameSession) -> Invitation? {
+        guard state == .connected else { return nil }
+        let matches = session.entries.filter { $0.playerID == playerID }
+        guard matches.count == 1, let entry = matches.first,
+              session.entries.filter({ $0.id == entry.id }).count == 1 else { return nil }
+        return Invitation(requestID: requestID, playerID: playerID, entryID: entry.id)
+    }
+
     func matches(_ session: GameSession) -> Bool {
         session.id == id && session.entries.contains {
             $0.id == nomination.entryID && $0.playerID == playerID

@@ -84,7 +84,6 @@ next_phase xcodebuild
 build_args=(
   -project GameJournal.xcodeproj -scheme GameJournal
   -configuration Debug -destination "platform=iOS Simulator,id=$device"
-  -derivedDataPath build/ci/DerivedData
   -clonedSourcePackagesDirPath build/ci/SourcePackages
   -disableAutomaticPackageResolution -parallel-testing-enabled NO
   -enableCodeCoverage YES
@@ -97,7 +96,7 @@ test_args=(
 case "$1" in
   --build-bundle)
     mkdir -p "$2"
-    xcodebuild "${build_args[@]}" build-for-testing
+    xcodebuild "${build_args[@]}" -derivedDataPath build/ci/DerivedData build-for-testing
     mv build/ci/DerivedData/Build/Products "$2/Products"
     runs=("$2"/Products/*.xctestrun)
     [[ ${#runs[@]} -eq 1 && -f "${runs[0]}" ]]
@@ -118,19 +117,24 @@ case "$1" in
     cmp "$2/runtime.txt" "$report_dir/runtime.txt"
     [[ $(cat "$2/architecture.txt") == "$simulator_arch" ]]
     [[ $(cat "$2/commit.txt") == "$(git rev-parse HEAD)" ]]
-    runs=("$2"/Products/*.xctestrun)
-    [[ ${#runs[@]} -eq 1 && -f "${runs[0]}" ]]
+    # Running a relocated .xctestrun directly loses the scheme's coverage
+    # metadata. Run the same scheme against the transplanted build products
+    # so Xcode can generate the original coverage report without compiling.
+    mkdir -p "$2/DerivedData/Build"
+    [[ ! -e "$2/DerivedData/Build/Products" ]]
+    mv "$2/Products" "$2/DerivedData/Build/Products"
     selectors=()
     while IFS= read -r identifier; do
       [[ -n "$identifier" ]] || exit 1
       selectors+=("-only-testing:$identifier")
     done < "$2/shard-$3.txt"
     [[ ${#selectors[@]} -gt 0 ]]
-    xcodebuild -xctestrun "${runs[0]}" "${test_args[@]}" "${selectors[@]}" \
-      -enableCodeCoverage YES -resultBundlePath "$report_dir/TestResults.xcresult" test-without-building
+    xcodebuild "${build_args[@]}" -derivedDataPath "$2/DerivedData" "${selectors[@]}" \
+      -resultBundlePath "$report_dir/TestResults.xcresult" test-without-building
     ;;
   *)
-    xcodebuild "${build_args[@]}" -resultBundlePath "$report_dir/TestResults.xcresult" test
+    xcodebuild "${build_args[@]}" -derivedDataPath build/ci/DerivedData \
+      -resultBundlePath "$report_dir/TestResults.xcresult" test
     ;;
 esac
 next_phase coverage-export

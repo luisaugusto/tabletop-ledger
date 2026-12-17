@@ -330,16 +330,19 @@ private struct SessionSharingControlsButton<Content: View>: View {
 struct SessionSharingRow: View {
     let title: Text
     var detail: Text? = nil
-    let icon: String
+    let icon: String?
+    var emphasizedIcon = false
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Theme.forest)
-                .frame(width: 38, height: 38)
-                .background(Theme.sage, in: .rect(cornerRadius: 11))
-                .accessibilityHidden(true)
+            if let icon {
+                Image(systemName: icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(emphasizedIcon ? .white : Theme.forest)
+                    .frame(width: 38, height: 38)
+                    .background(emphasizedIcon ? Theme.forest : Theme.sage, in: .rect(cornerRadius: 11))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 title.font(.headline).foregroundStyle(Theme.forest)
                 if let detail { detail.font(.subheadline).foregroundStyle(.secondary) }

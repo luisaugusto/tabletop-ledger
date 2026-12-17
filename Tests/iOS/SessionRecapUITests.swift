@@ -444,6 +444,119 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["review-player"].waitForExistence(timeout: 5))
     }
 
+    func testInvitationLinkActionsStayWithEachGuest() throws {
+        let app = try openInvitations(activities: "share,copy,cancel,fail")
+        defer { app.terminate() }
+        let first = invitation(for: "elm@example.com", in: app)
+        let second = invitation(for: "oak@example.com", in: app)
+        let third = invitation(for: "ivy@example.com", in: app)
+
+        XCTAssertTrue(first.label.contains("Share invitation"))
+        first.tap()
+        XCTAssertTrue(first.label.contains("Link shared"))
+        XCTAssertTrue(first.label.contains("Share again"))
+        XCTAssertTrue(second.label.contains("Share invitation"))
+        second.tap()
+        XCTAssertTrue(second.label.contains("Link copied"))
+        XCTAssertTrue(second.label.contains("Share again"))
+        let shared = first.label
+        let copied = second.label
+        first.tap()  // Cancel a copy.
+        XCTAssertEqual(first.label, shared)
+        second.tap() // A share completes with an error.
+        XCTAssertEqual(second.label, copied)
+        XCTAssertTrue(third.label.contains("Share invitation"))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'delivery or acceptance'")).firstMatch.exists)
+        capture("issue-202-invitations")
+
+        let done = app.navigationBars["Invitations"].buttons["Done"]
+        let suggestions = app.navigationBars["Player suggestions"]
+        done.tap()
+        XCTAssertTrue(suggestions.waitForExistence(timeout: 5))
+        app.buttons["group-invitations"].tap()
+        XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(first.label, shared)
+        XCTAssertEqual(second.label, copied)
+
+        // After the scripted results, use the system sheet with the synthetic URL.
+        first.tap()
+        let sheet = app.otherElements["ShareSheet.RemoteContainerView"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 12))
+        let copy = sheet.descendants(matching: .any).matching(NSPredicate(format: "label == 'Copy'")).firstMatch
+        XCTAssertTrue(copy.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        copy.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(first.label.contains("Link copied"))
+        XCTAssertFalse(first.label.contains("Link shared"))
+        XCTAssertEqual(second.label, copied)
+        second.tap()
+        XCTAssertTrue(sheet.waitForExistence(timeout: 12))
+        dismissShareSheet(sheet, in: app)
+        XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(second.label, copied)
+        XCTAssertTrue(third.label.contains("Share invitation"))
+
+        done.tap()
+        XCTAssertTrue(suggestions.waitForExistence(timeout: 5))
+        suggestions.buttons.firstMatch.tap()
+        showInvitations(in: app)
+        XCTAssertTrue(first.label.contains("Share invitation"))
+        XCTAssertTrue(second.label.contains("Share invitation"))
+    }
+
+    func testInvitationLinkActionsAtLargeText() throws {
+        let app = try openInvitations(activities: "share,copy", textSize: .accessibilityMedium)
+        defer { app.terminate() }
+        let first = invitation(for: "elm.boardgames@example.com", in: app)
+        let second = invitation(for: "oak@example.com", in: app)
+        first.tap()
+        second.tap()
+        XCTAssertTrue(first.label.contains("Link shared"))
+        XCTAssertTrue(second.label.contains("Link copied"))
+        XCTAssertGreaterThan(first.frame.height, second.frame.height)
+        XCTAssertLessThanOrEqual(first.frame.maxY, second.frame.minY)
+        capture("issue-202-invitations-large-text")
+    }
+
+    private func invitation(for address: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", address)).firstMatch
+    }
+
+    private func openInvitations(activities: String, textSize: UIContentSizeCategory = .large) throws -> XCUIApplication {
+        let journal = groupJournal()
+        let game = try XCTUnwrap(journal.sessions.first)
+        let first = textSize.isAccessibilityCategory ? "elm.boardgames@example.com" : "elm@example.com"
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                               "-UIPreferredContentSizeCategoryName", textSize.rawValue]
+        app.launchEnvironment = [
+            "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(journal).base64EncodedString(),
+            "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString,
+            "TABLETOP_LEDGER_TEST_GROUP": "1",
+            "TABLETOP_LEDGER_TEST_RECIPIENTS": "\(first),oak@example.com,ivy@example.com,pine@example.com,reed@example.com",
+            "TABLETOP_LEDGER_TEST_ACTIVITIES": activities
+        ]
+        app.launch()
+        if textSize.isAccessibilityCategory {
+            XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 15))
+            app.swipeUp()
+        }
+        openSavedSession(game, in: app)
+        showInvitations(in: app)
+        return app
+    }
+
+    private func showInvitations(in app: XCUIApplication) {
+        let manage = app.buttons["manage-group-invitations"]
+        XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        manage.tap()
+        let send = app.buttons["group-invitations"]
+        XCTAssertTrue(send.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        send.tap()
+        XCTAssertTrue(app.navigationBars["Invitations"].waitForExistence(timeout: 5))
+    }
+
     func testRecipientFirstGroupInvitationsAndCorrection() throws {
         let journal = groupJournal()
         let game = try XCTUnwrap(journal.sessions.first)

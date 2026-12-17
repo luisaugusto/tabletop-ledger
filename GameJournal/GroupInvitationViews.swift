@@ -17,6 +17,8 @@ struct GroupInvitationView: View {
     @State private var editing: InvitationGroup.Guest?
     @State private var confirming = false
     @State private var delivering = false
+    // Keep sender actions across sheet presentations, separate from the saved group.
+    @State private var linkActions: [UUID: InvitationLinkAction] = [:]
     @State private var saving = false
     @State private var errorMessage: String?
 
@@ -155,7 +157,7 @@ struct GroupInvitationView: View {
             }
         }
         .sheet(isPresented: $delivering) {
-            InvitationDelivery(sessionID: sessionID)
+            InvitationDelivery(sessionID: sessionID, linkActions: $linkActions)
         }
     }
 
@@ -503,29 +505,44 @@ private struct SuggestionOptionStyle: ButtonStyle {
     }
 }
 
+private enum InvitationLinkAction {
+    case shared, copied
+
+    var detail: Text {
+        let status = self == .copied ? Text("Link copied") : Text("Link shared")
+        return Text("\(status.fontWeight(.semibold).foregroundStyle(Theme.forest))  ·  Share again")
+    }
+}
+
 private struct InvitationDelivery: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(SessionSharing.self) private var sharing
     @Environment(\.dismiss) private var dismiss
     @State private var loading: UUID?
     @State private var failed = false
     @State private var presenter = SharePresenter()
     let sessionID: UUID
+    @Binding var linkActions: [UUID: InvitationLinkAction]
 
     var body: some View {
+        let guests = sharing.owned[sessionID]?.group?.guests ?? []
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Choose a guest, then send them their private link. Only their Apple Account can accept it.")
+                    Text("Tap a guest to share or copy a private link. Only the invited Apple Account can accept it.")
                         .font(.subheadline).foregroundStyle(Theme.ink)
-                    ForEach(sharing.owned[sessionID]?.group?.guests ?? []) { guest in
-                        Button { send(guest) } label: {
-                            SessionSharingRow(title: Text(verbatim: guest.email), detail: Text("Share invitation"),
-                                              icon: "square.and.arrow.up")
-                        }
-                        .buttonStyle(.plain)
-                        .overlay { if loading == guest.id { ProgressView() } }
+                    ForEach(guests) { guest in
+                        Button { send(guest) } label: { card(for: guest) }
+                            .buttonStyle(.plain)
+                            .overlay { if loading == guest.id { ProgressView() } }
                     }
                     .disabled(loading != nil)
+                    if guests.contains(where: { linkActions[$0.id] != nil }) {
+                        Label("These labels describe your last action. They don’t confirm delivery or acceptance.",
+                              systemImage: "info.circle")
+                            .font(.footnote).foregroundStyle(Theme.ink.opacity(0.75))
+                            .padding(.horizontal, 4)
+                    }
                 }
                 .padding(20)
             }
@@ -542,6 +559,18 @@ private struct InvitationDelivery: View {
         }
     }
 
+    private func card(for guest: InvitationGroup.Guest) -> some View {
+        let action = linkActions[guest.id]
+        let icon = action == .copied ? "doc.on.doc" : "square.and.arrow.up"
+        // Prefer a line break after @ so the domain doesn't look hyphenated.
+        let address = Text(verbatim: guest.email.replacingOccurrences(of: "@", with: "@\u{200B}"))
+            .accessibilityLabel(Text(verbatim: guest.email))
+        let detail = (action?.detail ?? Text("Share invitation")).foregroundStyle(Theme.ink.opacity(0.72))
+        return SessionSharingRow(title: address, detail: detail, icon: typeSize.isAccessibilitySize ? nil : icon,
+                                 emphasizedIcon: action != nil)
+            .multilineTextAlignment(.leading)
+    }
+
     private func send(_ guest: InvitationGroup.Guest) {
         loading = guest.id
         Task {
@@ -550,7 +579,15 @@ private struct InvitationDelivery: View {
                 let url = try await sharing.invitationURL(for: guest, sessionID: sessionID)
                 // Distribute only the already-addressed URL. Registering a new
                 // CKShare provider here could authorize another participant.
-                presenter.present(UIActivityViewController(activityItems: [url], applicationActivities: nil))
+                let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                controller.completionWithItemsHandler = { [id = guest.id] activity, completed, _, error in
+                    guard let activity, completed, error == nil else { return }
+                    linkActions[id] = activity == .copyToPasteboard ? .copied : .shared
+                }
+                #if DEBUG && targetEnvironment(simulator)
+                if UITestJournal.completeInvitationActivity(controller) { return }
+                #endif
+                presenter.present(controller)
             } catch { failed = true }
         }
     }

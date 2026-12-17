@@ -2,6 +2,7 @@
 import Foundation
 #if targetEnvironment(simulator)
 import CloudKit
+import Contacts
 import UIKit
 #endif
 
@@ -198,13 +199,34 @@ enum UITestJournal {
         guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil ||
                 environment["XCTestConfigurationFilePath"] != nil else { return .device }
 
-        // Synthetic journals use only the names supplied by the test runner.
+        // Scratch journals never read the simulator's Contacts store.
         let bytes = Data((environment["TABLETOP_LEDGER_TEST_CONTACTS"] ?? "[]").utf8)
         guard let names = try? JSONDecoder().decode([String].self, from: bytes) else {
             preconditionFailure("Invalid UI test Contacts fixture")
         }
         let contacts = names.enumerated().map { PlayerSearch.Contact(id: String($0.offset), name: $0.element) }
-        return PlayerContacts(needsPermission: { false }, requestPermission: {}, loadNames: { contacts })
+        let limited = environment["TABLETOP_LEDGER_TEST_CONTACTS_ACCESS"] == "limited"
+        let access: CNAuthorizationStatus
+        if #available(iOS 18.0, *), limited {
+            access = .limited
+        } else {
+            access = limited || !contacts.isEmpty ? .authorized : .denied
+        }
+        return PlayerContacts(authorization: { access }, requestPermission: {}, fetchNames: { contacts },
+                              fetchEmails: { limited ? limitedEmails : [] })
+    }
+
+    nonisolated private static var limitedEmails: [ContactEmail] {
+        let first = CNMutableContact()
+        first.givenName = "Mira"
+        first.familyName = "Chen"
+        first.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "mira.chen@example.com"),
+                                CNLabeledValue(label: CNLabelWork, value: "mchen@example.org")]
+        let second = CNMutableContact()
+        second.givenName = "Mira"
+        second.familyName = "Patel"
+        second.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "mira.patel@example.net")]
+        return [first, second].flatMap(PlayerContacts.emails(from:))
     }
     #endif
 

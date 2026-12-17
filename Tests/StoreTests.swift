@@ -149,6 +149,8 @@ struct StoreTests {
         try testManualSessionAndDiscard(at: root.appendingPathComponent("manual.json"))
         try testGalleryEdits(at: root.appendingPathComponent("gallery.json"))
         try await testAnalyticsConsent(in: root)
+        try await testFeatureAdoption(in: root)
+        try testAdoptionMigration(in: root)
         try await testGameCatalog(in: root)
         try testScoringPersistence(at: root.appendingPathComponent("scoring.json"))
 
@@ -404,6 +406,161 @@ struct StoreTests {
         }
     }
 
+    private static func adoption(_ enabled: Bool, renamed: Bool?) -> ProductEvent {
+        .featureAdoption(FeatureAdoption(syncEnabled: enabled, hasRenamedLocally: renamed))
+    }
+
+    @MainActor
+    private static func testFeatureAdoption(in root: URL) async throws {
+        let suite = "ledger-adoption-\(UUID())"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            throw Failure(description: "Cannot create isolated adoption preferences")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var sinks: [BufferedAnalyticsSink] = []
+        func openConsent() -> AnalyticsConsent {
+            AnalyticsConsent(defaults: defaults) {
+                let sink = BufferedAnalyticsSink()
+                sinks.append(sink)
+                return sink
+            }
+        }
+
+        let url = root.appendingPathComponent("adoption.json")
+        let consent = openConsent()
+        let store = JournalStore(url: url, analytics: ProductAnalytics(consent: consent))
+        let cloud = SyntheticJournalCloud()
+        let sync = JournalSync(store: store, cloud: cloud)
+        consent.setSharing(false)
+        try await sync.turnOn(expectedAccount: nil)
+        cloud.accountError = .offline
+        await sync.refresh()
+        try check(sync.status == .offline && sinks.isEmpty, "Sync while opted out starts no analytics")
+        consent.setSharing(true)
+        consent.setSharing(true)
+        let enabled = adoption(true, renamed: false)
+        let disabled = adoption(false, renamed: false)
+        let renamed = adoption(false, renamed: true)
+        try check(sinks.count == 1 && sinks[0].events == [enabled],
+                  "Later opt-in reads the saved setting even while sync is offline")
+        await sync.refresh()
+        try sync.turnOff()
+        try store.disableSync()
+        try store.renameMe("Me")
+        try check(sinks[0].events == [enabled, disabled], "Only a committed setting change refreshes adoption")
+        try store.renameMe("Synthetic local name")
+        try store.renameMe("Synthetic local name")
+        try store.renameMe("Me")
+        try check(sinks[0].events == [enabled, disabled, .profileNameChanged, renamed, .profileNameChanged, renamed],
+                  "Each real rename refreshes once, including a reset to Me")
+
+        let launched = JournalStore(url: url, analytics: ProductAnalytics(consent: openConsent()))
+        try check(launched.me.name == "Me" && sinks.count == 2 && sinks[1].events == [renamed],
+                  "A consented launch reads durable history after a reset")
+        launched.captureAdoption()
+        try check(sinks[1].events == [renamed, renamed], "A foreground return refreshes an unchanged snapshot")
+        launched.analytics.consent?.setSharing(false)
+        launched.captureAdoption()
+        try launched.enableSync(account: "synthetic-account-a")
+        try launched.renameMe("Synthetic private name")
+        try check(sinks.count == 2 && sinks[1].events.isEmpty, "Withdrawal discards and suppresses changes")
+        launched.analytics.consent?.setSharing(true)
+        try check(sinks.count == 3 && sinks[2].events == [adoption(true, renamed: true)],
+                  "Re-grant reads just the current state without replaying actions")
+
+        launched.analytics.consent?.setSharing(false)
+        let privateURL = root.appendingPathComponent("private-rename.json")
+        let local = JournalStore(url: privateURL, analytics: ProductAnalytics(consent: openConsent()))
+        try local.renameMe("Synthetic private name")
+        try local.renameMe("Me")
+        let later = openConsent()
+        let reopened = JournalStore(url: privateURL, analytics: ProductAnalytics(consent: later))
+        try check(sinks.count == 3 && reopened.me.name == "Me", "No sender before opt-in, even after relaunch")
+        later.setSharing(true)
+        try check(sinks.last?.events == [renamed], "A local rename and reset before opt-in still count")
+
+        let missing = JournalStore(url: root.appendingPathComponent("missing/adoption.json"),
+                                   analytics: ProductAnalytics(consent: openConsent()))
+        try expectFailure { try missing.renameMe("Synthetic failed name") }
+        try expectFailure { try missing.enableSync(account: "synthetic-account") }
+        try check(sinks.last?.events == [disabled] && missing.data.hasRenamedLocally == false,
+                  "Failed writes do not change or report adoption")
+        let corruptURL = root.appendingPathComponent("adoption-corrupt.json")
+        try Data("invalid".utf8).write(to: corruptURL)
+        let corrupt = JournalStore(url: corruptURL, analytics: ProductAnalytics(consent: openConsent()))
+        corrupt.captureAdoption()
+        try check(corrupt.error != nil && sinks.last?.events.isEmpty == true, "Never report fallback data")
+
+        let profile = ProductEvent.profileNameChanged.sdkCapture
+        try check(profile.name == "profile_name_changed" && profile.properties.isEmpty, "The action has no name payload")
+        for (history, label) in [(true as Bool?, "yes"), (false, "no"), (nil, "unknown")] {
+            let event = adoption(true, renamed: history).sdkCapture
+            let expected: [String: AnyHashable] = ["icloud_sync_enabled": true, "display_name_ever_changed": label]
+            try check(event.name == "feature_adoption" && event.properties as? [String: AnyHashable] == expected,
+                      "Only the sync switch and bounded rename history are mapped")
+            var input = event.properties
+            input["account"] = "synthetic-account"
+            input["source"] = "synthetic-private-data"
+            try check(FeatureAdoption.sanitizedProperties(input) as? [String: AnyHashable] == expected,
+                      "The SDK allowlist drops even fields valid for other events")
+            input["display_name_ever_changed"] = "Synthetic private name"
+            try check(FeatureAdoption.sanitizedProperties(input) == nil, "Reject arbitrary names")
+        }
+        try check(FeatureAdoption.sanitizedProperties(["icloud_sync_enabled": "true", "display_name_ever_changed": "no"]) == nil,
+                  "The sync setting must be a Boolean")
+        print("PASS: consented adoption, offline sync, withdrawal, local rename history and bounded payloads")
+    }
+
+    @MainActor
+    private static func testAdoptionMigration(in root: URL) throws {
+        let suite = "ledger-adoption-migration-\(UUID())"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            throw Failure(description: "Cannot create migration preferences")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sink = BufferedAnalyticsSink()
+        func open(_ file: String, legacy: JournalData? = nil, expected: ProductEvent) throws -> JournalStore {
+            let url = root.appendingPathComponent(file)
+            if let legacy { try JSONEncoder().encode(legacy).write(to: url) }
+            let consent = AnalyticsConsent(defaults: defaults) { sink }
+            consent.setSharing(true)
+            let count = sink.events.count
+            let store = JournalStore(url: url, analytics: ProductAnalytics(consent: consent))
+            try check(sink.events.count == count + 1 && sink.events.last == expected, "Incorrect launch state for \(file)")
+            return store
+        }
+        let unknown = adoption(false, renamed: nil)
+        let changed = adoption(false, renamed: true)
+        let legacy = try open("old.json", legacy: JournalData(), expected: unknown)
+        try legacy.renameMe("Synthetic name")
+        try check(sink.events.last == changed, "A local rename resolves unknown history")
+        let custom = Player(name: "Synthetic local", isMe: true)
+        let local = try open("local.json", legacy: JournalData(players: [custom]), expected: changed)
+        try local.enableSync(account: "synthetic-account")
+        _ = try open("local.json", expected: adoption(true, renamed: true))
+        let versions = [JournalRecordKey.profile.name: JournalVersion.next(after: nil)]
+        let reset = JournalData(sync: JournalSyncMetadata(versions: versions))
+        _ = try open("reset.json", legacy: reset, expected: changed)
+        let bound = JournalSyncMetadata(account: "synthetic-account", enabled: false, versions: versions)
+        _ = try open("bound.json", legacy: JournalData(players: [custom], sync: bound), expected: unknown)
+        let missing = try open("guest.json", legacy: JournalData(players: [Player(name: "Synthetic guest")]), expected: unknown)
+        let count = sink.events.count
+        try missing.renameMe("Synthetic unrelated name")
+        try check(sink.events.count == count, "A fallback player cannot establish a self rename")
+
+        let fresh = try open("fresh.json", expected: adoption(false, renamed: false))
+        let beforeEnable = sink.events.count
+        try fresh.enableSync(account: "synthetic-account")
+        try check(sink.events.count == beforeEnable + 1 && sink.events.last == adoption(true, renamed: false),
+                  "Enabling sync refreshes immediately, before a single cloud exchange")
+        let remote = Player(id: JournalRecordValue.profileID, name: "Synthetic remote", isMe: true)
+        let beforeMerge = sink.events.count
+        try fresh.merge([JournalChange(key: .profile, version: .next(after: nil), value: .player(remote))])
+        try check(fresh.me.name == remote.name && sink.events.count == beforeMerge, "Cloud merges are not local renames")
+        _ = try open("fresh.json", expected: adoption(true, renamed: false))
+        print("PASS: legacy profile evidence, unknown histories and synced names stay installation-local")
+    }
+
     @MainActor
     private static func testAnalyticsConsent(in root: URL) async throws {
         var sinks: [BufferedAnalyticsSink] = []
@@ -486,6 +643,7 @@ struct StoreTests {
         try expectFailure { try unwritable.save(session, players: []) }
         try expectFailure { try unwritable.renameMe("Synthetic private name") }
         try check(sink.events == [
+            adoption(false, renamed: false),
             .playAgainUsed,
             .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .playAgain, catalogLinked: false)
         ],

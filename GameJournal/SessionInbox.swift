@@ -21,6 +21,8 @@ struct InboxSnapshot {
     func invitations(account: CKRecord.ID) async throws -> InboxSnapshot
     func resolve(_ item: InboxInvitation, account: CKRecord.ID) async throws -> SessionInvitation
     func verifyRecap(_ item: ReceivedSession, account: CKRecord.ID) async throws -> ReceivedSession
+    func received(previous: [ReceivedSession], account: CKRecord.ID) async throws -> [ReceivedSession]
+    func answerConnection(_ expected: GuestConnection, connect: Bool, account: CKRecord.ID) async throws
 }
 
 @MainActor @Observable final class SessionInbox {
@@ -31,8 +33,20 @@ struct InboxSnapshot {
     private let readURL: URL?
     private var revision = 0
 
+    // Pin an Inbox suggestion to the first nomination actually shown. A later
+    // session can't replace a revoked or dismissed suggestion. Manual actions
+    // still use every eligible nomination.
+    private enum Suggestion: Codable, Equatable {
+        case presented(UUID)
+        case handled
+    }
+    private var suggestions: [String: Suggestion]
+    private let suggestionsURL: URL?
+
     init(readURL: URL?) {
         self.readURL = readURL
+        suggestionsURL = readURL?.appendingPathExtension("suggestions")
+        suggestions = suggestionsURL.flatMap { try? JSONDecoder().decode([String: Suggestion].self, from: Data(contentsOf: $0)) } ?? [:]
         opened = readURL.flatMap { try? JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: $0)) } ?? []
     }
 
@@ -44,6 +58,28 @@ struct InboxSnapshot {
         // share. A fresh invitation to the same game starts unread.
         guard opened.insert(id).inserted, let readURL else { return }
         try? JSONEncoder().encode(opened).write(to: readURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func canSuggest(_ nomination: UUID, for key: String) -> Bool {
+        suggestions[key] == nil || suggestions[key] == .presented(nomination)
+    }
+
+    func presented(_ nomination: UUID, for key: String) {
+        guard suggestions[key] == nil else { return }
+        suggestions[key] = .presented(nomination)
+        persistSuggestions()
+    }
+
+    func handled(_ keys: Set<String>) {
+        let changed = keys.filter { suggestions[$0] != .handled }
+        guard !changed.isEmpty else { return }
+        for key in changed { suggestions[key] = .handled }
+        persistSuggestions()
+    }
+
+    private func persistSuggestions() {
+        guard let suggestionsURL else { return }
+        try? JSONEncoder().encode(suggestions).write(to: suggestionsURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     func reset(_ next: Status) {

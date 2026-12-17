@@ -560,7 +560,8 @@ final class SessionEditorUITests: XCTestCase {
         me.tap()
         let link = app.buttons["profile-sharing-connections"]
         XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        XCTAssertEqual(link.value as? String ?? "", incoming ? "1 request awaiting your reply" : "")
+        XCTAssertEqual(link.value as? String ?? "", "", "Only Inbox should badge an incoming request")
+        XCTAssertEqual(me.value as? String ?? "", "")
         if incoming { attachScreenshot(of: app, named: "issue-220-me") }
         link.tap()
         XCTAssertTrue(app.navigationBars["Sharing connections"].waitForExistence(timeout: 8))
@@ -631,7 +632,7 @@ final class SessionEditorUITests: XCTestCase {
         let link = app.buttons["profile-sharing-connections"]
         XCTAssertTrue(link.waitForExistence(timeout: 6))
         reveal(link, in: app)
-        XCTAssertEqual(link.value as? String, "1 request awaiting your reply")
+        XCTAssertEqual(link.value as? String ?? "", "", "Sharing connections must not duplicate the Inbox badge")
         link.tap()
         let decline = app.buttons["Decline"]
         let connect = app.buttons["Connect"]

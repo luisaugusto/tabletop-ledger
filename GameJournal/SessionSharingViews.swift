@@ -588,7 +588,7 @@ struct ReceivedSessionView: View {
         }
         .background(Theme.cream)
         .navigationTitle("Shared session")
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(UIDevice.current.userInterfaceIdiom == .pad ? .visible : .hidden, for: .tabBar)
         .onChange(of: sharing?.receivedIDs.contains(id), initial: true) { _, available in
             if available == false { dismiss() }
         }

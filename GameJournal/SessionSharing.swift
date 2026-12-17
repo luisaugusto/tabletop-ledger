@@ -404,6 +404,12 @@ enum SessionInvitation: Identifiable {
     }
 
     func invitationURL(for guest: InvitationGroup.Guest, sessionID: UUID) async throws -> URL {
+        #if DEBUG && targetEnvironment(simulator)
+        if cloud == nil, UITestJournal.simulatesGroupInvitations,
+           owned[sessionID]?.group?.guests.contains(guest) == true {
+            return URL(string: "https://example.invalid/invite/\(guest.id)")!
+        }
+        #endif
         guard let cloud else { throw JournalCloudError.signedOut }
         let generation = accountGeneration
         let account = try await verifiedAccount(cloud, generation: generation)

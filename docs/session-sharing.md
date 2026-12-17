@@ -6,7 +6,11 @@ Leave **Player suggestions** at **View only** to use Apple’s sheet for one or 
 
 For different suggestions in one session, choose **Suggest players for a group**. Add up to 20 Apple Account email addresses. Everyone starts as a viewer. Tap a guest, choose a player and tap **Done**. You can reserve each row for one guest. Your own row is excluded.
 
-Choose **Continue to invitations** and review the access prompt. Creating the invitations authorizes those accounts in iCloud. Tap each guest to send their individual link using your preferred app. Ledger does not send messages automatically. If you cancel delivery, the guest remains authorized. Reopen **Player suggestions** on the saved session to send links, add a viewer, change a suggestion or remove access. Adding a guest here grants read-only access, including any shared gallery.
+Choose **Continue to invitations** and review the access prompt. Creating the invitations authorizes those accounts in iCloud. Tap a guest to share or copy their private link. Ledger does not send messages automatically. Canceling leaves the guest authorized.
+
+**Link shared** and **Link copied** show your last successful action for each guest. Neither label confirms delivery or acceptance. Tap **Share again** to reuse the link. Canceling or encountering an error leaves the previous label in place.
+
+**Done** returns to **Player suggestions**. Tap **Send invitations** to see the labels again. They clear when you leave **Player suggestions**. You can reopen it from the saved session to send links, add a viewer, change a suggestion or remove access. Adding a guest here grants read-only access, including any shared gallery.
 
 On **Player suggestions**, **Pending** and **Accepted** show whether each invited account has accepted its private iCloud invitation. This includes guests with **View only** access. Sending or copying a link leaves the status unchanged. The badge reveals nothing about the guest’s decision to count a play.
 

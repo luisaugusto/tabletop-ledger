@@ -25,8 +25,18 @@ struct SessionPhotoBaseline {
         do {
             if FileManager.default.fileExists(atPath: url.path) {
                 data = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url))
+                // Even after sync is disabled, the account binding persists. A bound
+                // journal's profile and its version may have come from another device.
+                if data.hasRenamedLocally == nil, syncAccount == nil, !syncEnabled,
+                   let profile = data.players.first(where: \.isMe),
+                   profile.name != "Me" || version(for: .profile) != nil {
+                    data.hasRenamedLocally = true
+                }
                 if data.players.isEmpty { data.players = JournalData().players }
-            } else { data = JournalData() }
+            } else {
+                data = JournalData(hasRenamedLocally: false)
+            }
+            analytics.consent?.whenSharingEnabled { [weak self] in self?.captureAdoption() }
         } catch {
             data = JournalData()
             self.error = "Your journal could not be opened. Your existing file has not been changed. \(error.localizedDescription)"
@@ -82,14 +92,22 @@ struct SessionPhotoBaseline {
         analytics.capture(.sessionEditorDiscarded(source: creationSource))
     }
 
+    func captureAdoption() {
+        guard error == nil, let consent = analytics.consent, consent.isSharing else { return }
+        let state = FeatureAdoption(syncEnabled: syncEnabled, hasRenamedLocally: data.hasRenamedLocally)
+        consent.capture(.featureAdoption(state))
+    }
+
     func renameMe(_ name: String) throws {
         var next = data
-        if let index = next.players.firstIndex(where: \.isMe), next.players[index].name != name {
-            next.players[index].name = name
-            mark(.profile, in: &next)
-        }
+        guard let index = next.players.firstIndex(where: \.isMe), next.players[index].name != name else { return }
+        next.players[index].name = name
+        next.hasRenamedLocally = true
+        mark(.profile, in: &next)
         try persist(next, operation: .renameProfile)
         localRevision += 1
+        analytics.consent?.capture(.profileNameChanged)
+        captureAdoption()
     }
 
     func deleteSession(_ id: UUID) throws {
@@ -338,6 +356,8 @@ struct SessionPhotoBaseline {
             if let operation { analytics.captureWriteFailure(operation) }
             throw error
         }
+        let wasSyncEnabled = syncEnabled
         data = next
+        if syncEnabled != wasSyncEnabled { captureAdoption() }
     }
 }

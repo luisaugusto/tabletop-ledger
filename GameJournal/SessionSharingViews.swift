@@ -451,16 +451,19 @@ private struct SessionSharingControlsButton<Content: View>: View {
 struct SessionSharingRow: View {
     let title: Text
     var detail: Text? = nil
-    let icon: String
+    let icon: String?
+    var emphasizedIcon = false
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Theme.forest)
-                .frame(width: 38, height: 38)
-                .background(Theme.sage, in: .rect(cornerRadius: 11))
-                .accessibilityHidden(true)
+            if let icon {
+                Image(systemName: icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(emphasizedIcon ? .white : Theme.forest)
+                    .frame(width: 38, height: 38)
+                    .background(emphasizedIcon ? Theme.forest : Theme.sage, in: .rect(cornerRadius: 11))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 title.font(.headline).foregroundStyle(Theme.forest)
                 if let detail { detail.font(.subheadline).foregroundStyle(.secondary) }
@@ -709,7 +712,7 @@ struct ReceivedSessionView: View {
         }
         .background(Theme.cream)
         .navigationTitle("Shared session")
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(UIDevice.current.userInterfaceIdiom == .pad ? .visible : .hidden, for: .tabBar)
         .onChange(of: sharing?.receivedIDs.contains(id), initial: true) { _, available in
             if available == false { dismiss() }
         }
@@ -751,15 +754,17 @@ private struct ParticipationCard: View {
                     .font(.headline)
                 Text("You played as \(participation.player.displayName) (player \(participation.proposal.row + 1)). Your stats follow the owner’s updates.")
                     .font(.subheadline)
-                Button("Stop counting") { save(participation, include: false) }
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("stop-counting")
+                statsAction("Stop counting in my stats", icon: "minus.circle",
+                            hint: "You can still view this recap.", identifier: "stop-counting") {
+                    save(participation, include: false)
+                }
             } else if participation.choice?.included == false && !reviewing {
                 Label("View only", systemImage: "eye").font(.headline)
                 Text("This session doesn’t count in your stats.").font(.subheadline)
-                Button("Review suggested player") { reviewing = true }
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("review-player")
+                statsAction("Review suggested player", icon: "person.text.rectangle",
+                            hint: "Your stats won’t change until you confirm.", identifier: "review-player") {
+                    reviewing = true
+                }
             } else {
                 Text("Did you play as \(participation.player.displayName)?")
                     .font(.title3.bold())
@@ -807,6 +812,39 @@ private struct ParticipationCard: View {
         } message: {
             Text("Check the latest recap and your connection, then try again.")
         }
+    }
+
+    private func statsAction(_ title: LocalizedStringKey, icon: String, hint: LocalizedStringKey,
+                             identifier: String, action: @escaping () -> Void) -> some View {
+        let accent = participation.isCounted ? Color(red: 0.65, green: 0.15, blue: 0.16) : Theme.forest
+        let fill = participation.isCounted ? Color(red: 1, green: 0.95, blue: 0.93) : Color.white.opacity(0.35)
+        let shape = RoundedRectangle(cornerRadius: 14)
+
+        return VStack(spacing: 8) {
+            Button(action: action) {
+                // An inline symbol lets each line of the title center independently as it wraps.
+                Text("\(Image(systemName: icon))  \(Text(title))")
+                    .font(.headline)
+                    .foregroundStyle(accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(fill, in: shape)
+                    .overlay { shape.strokeBorder(accent, lineWidth: 1.5) }
+                    .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityHint(hint)
+            .accessibilityIdentifier(identifier)
+            Text(hint)
+                .font(.footnote)
+                .foregroundStyle(Theme.ink.opacity(0.8))
+                .accessibilityHidden(true)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.top, 4)
     }
 
     private func save(_ snapshot: SharedParticipation, include: Bool) {

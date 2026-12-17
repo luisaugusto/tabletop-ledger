@@ -152,7 +152,7 @@ struct AnalyticsConsentPrompt: View {
             }
 
             disclosure("App usage", icon: "square.grid.2x2.fill",
-                       "Which screens you visit and actions you take, like saving a session.")
+                       "Screens you visit, actions you take, whether iCloud Sync is on and whether you’ve ever changed your display name on this device.")
             disclosure("Diagnostics", icon: "waveform.path.ecg",
                        "Crash reports, errors and limited logs with app and device details.")
             Divider()

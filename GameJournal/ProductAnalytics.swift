@@ -109,7 +109,30 @@ enum GameNameEntry: Equatable {
     }
 }
 
+struct FeatureAdoption: Equatable {
+    static let eventName = "feature_adoption"
+    let syncEnabled: Bool
+    let hasRenamedLocally: Bool?
+
+    var properties: [String: Any] {
+        [
+            "icloud_sync_enabled": syncEnabled,
+            "display_name_ever_changed": hasRenamedLocally.map { $0 ? "yes" : "no" } ?? "unknown"
+        ]
+    }
+
+    // This event has its own strict allowlist, independent of other usage events.
+    static func sanitizedProperties(_ input: [String: Any]) -> [String: Any]? {
+        guard let enabled = input["icloud_sync_enabled"] as? Bool,
+              let history = input["display_name_ever_changed"] as? String,
+              ["yes", "no", "unknown"].contains(history) else { return nil }
+        return ["icloud_sync_enabled": enabled, "display_name_ever_changed": history]
+    }
+}
+
 enum ProductEvent: Equatable {
+    case featureAdoption(FeatureAdoption)
+    case profileNameChanged
     case sessionCreated(source: SessionCreationSource, scoreMode: ScoreFormat, gameName: GameNameEntry, catalogLinked: Bool)
     case playAgainUsed
     case sessionEditorDiscarded(source: SessionCreationSource)
@@ -150,6 +173,10 @@ struct ProductAnalytics {
 extension ProductEvent {
     var sdkCapture: (name: String, properties: [String: Any]) {
         switch self {
+        case let .featureAdoption(state):
+            (FeatureAdoption.eventName, state.properties)
+        case .profileNameChanged:
+            ("profile_name_changed", [:])
         case let .sessionCreated(source, scoreMode, gameName, linked):
             ("session_created", gameName.properties(linked: linked).merging(
                 ["source": source.rawValue, "score_mode": scoreMode.rawValue]
@@ -210,7 +237,7 @@ private final class PostHogConsentSink: AnalyticsSink {
         config.errorTrackingConfig.autoCapture = true
         config.setBeforeSend { (event: PostHogEvent) -> PostHogEvent? in
             let issuedEvents: Set<String> = [
-                "Application Installed", "Application Updated", "Application Opened",
+                FeatureAdoption.eventName, "Application Installed", "Application Updated", "Application Opened",
                 "Application Backgrounded", "$screen", "$exception", "session_created",
                 "session_saved", "play_again_used", "session_editor_discarded",
                 "player_added_to_session", "player_removed_from_session", "session_photo_added",
@@ -226,6 +253,10 @@ private final class PostHogConsentSink: AnalyticsSink {
                 "$exception_list", "$exception_level", "$exception_source", "$debug_images"
             ]
             var properties = event.properties.filter { keys.contains($0.key) }
+            if event.event == FeatureAdoption.eventName {
+                guard let state = FeatureAdoption.sanitizedProperties(event.properties) else { return nil }
+                properties = state
+            }
             if event.event == "session_created" {
                 properties.merge(GameNameEntry.sanitizedProperties(event.properties)) { _, validated in validated }
             }

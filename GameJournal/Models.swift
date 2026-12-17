@@ -462,6 +462,8 @@ struct JournalData: Codable {
     var sync: JournalSyncMetadata?
     // Only recipient-scoped row hashes and local, non-profile player IDs.
     var sharedPlayerLinks: [String: UUID]?
+    // Local to this journal, never part of a CloudKit record. Missing on older installs.
+    var hasRenamedLocally: Bool?
 
     func sessions(in window: Range<Date>?) -> [GameSession] {
         guard let window else { return sessions }

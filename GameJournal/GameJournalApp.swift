@@ -20,6 +20,7 @@ extension EnvironmentValues {
 @main struct GameJournalApp: App {
     @UIApplicationDelegateAdaptor(SessionSharingAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
+    @State private var wasBackgrounded = false
     @State private var store: JournalStore
     @State private var sync: JournalSync
     @State private var sharing: SessionSharing
@@ -98,7 +99,13 @@ extension EnvironmentValues {
                 await sharing.refresh()
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { sharing.movedToBackground() }
+                if phase == .background {
+                    wasBackgrounded = true
+                    sharing.movedToBackground()
+                } else if phase == .active && wasBackgrounded {
+                    wasBackgrounded = false
+                    store.captureAdoption()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
                 sharing.accountChanged()

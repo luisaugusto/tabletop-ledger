@@ -460,6 +460,8 @@ struct JournalData: Codable {
     var players: [Player] = [Player(name: Player.defaultSelfName, isMe: true)]
     var sessions: [GameSession] = []
     var sync: JournalSyncMetadata?
+    // Local to this journal. Older files have no offer marker.
+    var hasOfferedSync: Bool?
     // Only recipient-scoped row hashes and local, non-profile player IDs.
     var sharedPlayerLinks: [String: UUID]?
     // Local to this journal, never part of a CloudKit record. Missing on older installs.

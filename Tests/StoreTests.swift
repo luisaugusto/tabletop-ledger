@@ -61,13 +61,16 @@ struct StoreTests {
             rating: 4, notes: "Synthetic notes", photos: [SessionPhoto(data: Data([0x01, 0x02, 0x03]))],
             scoreCategories: [retainedCategory]
         )
-        try store.save(session, players: [me, friend, friend])
+        let firstSave = try store.save(session, players: [me, friend, friend])
+        try check(firstSave.id == session.id && firstSave.shouldOfferSync && !store.syncEnabled,
+                  "The first local save offers sync without enabling it")
         try check(store.data.players == [me, friend], "Save deduplicates players by identity")
         try check(store.name(friend.id) == friend.name, "Saved player lookup")
         try check(store.data.sessions == [session], "Save appends a new session")
         try check(events == [manualCreation], "A manual save captures Single score even with retained breakdown data")
         let reopened = JournalStore(url: url)
         try check(reopened.error == nil, "Saved journal can be reopened")
+        try check(reopened.data.hasOfferedSync == true, "The first-save offer survives reopening")
         try check(reopened.data.players == store.data.players, "Players survive reopening")
         try check(reopened.data.sessions == [session], "All session fields and photo survive reopening")
 
@@ -76,12 +79,14 @@ struct StoreTests {
         session.entries[1].isWinner = true
         session.photos = []
         session.scoreFormat = .breakdown
-        try store.save(session, players: [friend])
+        let edit = try store.save(session, players: [friend])
+        try check(!edit.shouldOfferSync, "Editing the first session never prompts")
         try check(JournalStore(url: url).data.sessions == [session],
                   "An edit fills in a blank score and persists other changed fields on the original record")
         try check(events == [manualCreation], "Editing the scoring format does not capture a creation")
         let second = session.playAgainDraft()
-        try store.save(second, players: [], creationSource: .playAgain)
+        let replay = try store.save(second, players: [], creationSource: .playAgain)
+        try check(!replay.shouldOfferSync, "A second session does not repeat the offer")
         try check(store.data.sessions == [session, second], "Edit replaces by identity and preserves order")
         try store.renameMe("Synthetic Me")
         try check(store.me.id == me.id && store.me.name == "Synthetic Me", "Rename preserves identity")
@@ -121,6 +126,7 @@ struct StoreTests {
         try check(unwritable.data.players == originalPlayers && unwritable.data.sessions.isEmpty,
                   "Disk write failures do not commit in-memory changes")
         try check(!FileManager.default.fileExists(atPath: missingParentURL.path), "Failed write creates no journal")
+        try check(unwritable.data.hasOfferedSync == nil, "A failed write does not consume the offer")
         let expectedCreations: [ProductEvent] = [
             manualCreation,
             .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .playAgain, catalogLinked: false)
@@ -146,6 +152,7 @@ struct StoreTests {
         ]
         try check(events == expectedWithBreakdown, "A new manual save captures Score breakdown when selected")
 
+        try testFirstSaveSync(in: root)
         try testManualSessionAndDiscard(at: root.appendingPathComponent("manual.json"))
         try testGalleryEdits(at: root.appendingPathComponent("gallery.json"))
         try await testAnalyticsConsent(in: root)
@@ -285,6 +292,36 @@ struct StoreTests {
         await sender.refresh()
         await receiver.refresh()
         try check(links(second).companions(in: second.data).isEmpty, "A deleted player stops contributing")
+    }
+
+    @MainActor
+    private static func testFirstSaveSync(in root: URL) throws {
+        let directory = root.appendingPathComponent("retry")
+        let url = directory.appendingPathComponent("journal.json")
+        let store = JournalStore(url: url)
+        let session = GameSession(game: "Lantern Hills", entries: [Entry(playerID: store.me.id)])
+        try expectFailure { try store.save(session, players: []) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let retry = try store.save(session, players: [])
+        try check(retry.shouldOfferSync, "A successful retry still offers sync")
+        try store.deleteSession(session.id)
+        let reopened = JournalStore(url: url)
+        let later = try reopened.save(session.playAgainDraft(), players: [])
+        try check(!later.shouldOfferSync, "Deleting all sessions and relaunching does not reset the offer")
+
+        let synced = JournalStore(url: root.appendingPathComponent("enabled.json"))
+        try synced.enableSync(account: "synthetic")
+        let first = try synced.save(GameSession(game: "Bay", entries: [Entry(playerID: synced.me.id)]), players: [])
+        try check(!first.shouldOfferSync && synced.syncEnabled, "An enabled journal does not prompt on first save")
+
+        let legacyURL = root.appendingPathComponent("existing.json")
+        try JSONEncoder().encode(JournalData(players: [store.me], sessions: [session])).write(to: legacyURL)
+        let legacy = JournalStore(url: legacyURL)
+        let edit = try legacy.save(session, players: [])
+        try check(!edit.shouldOfferSync, "An existing journal without an offer marker does not prompt on edit")
+        try legacy.deleteSession(session.id)
+        let replacement = try legacy.save(session.playAgainDraft(), players: [])
+        try check(!replacement.shouldOfferSync, "A legacy tombstone counts as a past save")
     }
 
     @MainActor

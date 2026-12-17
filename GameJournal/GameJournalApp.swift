@@ -131,7 +131,10 @@ extension EnvironmentValues {
 @MainActor private final class SimulatorJournalCloud: JournalCloud {
     private var records: [JournalRecordKey: JournalChange] = [:]
 
-    func currentAccount() async throws -> String? { "synthetic-simulator-account" }
+    func currentAccount() async throws -> String? {
+        if ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_ICLOUD"] == "signed-out" { return nil }
+        return "synthetic-simulator-account"
+    }
     func versions(account: String) async throws -> [JournalRecordKey: JournalVersion] { records.mapValues(\.version) }
     func read(_ key: JournalRecordKey, account: String) async throws -> JournalChange {
         guard let record = records[key] else { throw JournalCloudError.conflict }
@@ -209,6 +212,7 @@ struct JournalTabs: View {
     @State private var selection: SessionSelection? = UIDevice.current.userInterfaceIdiom == .pad ? SessionSelection() : nil
     @State private var accepting: SessionInvitation?
     @State private var invitationFailed = false
+    @State private var syncOffer = FirstSaveSyncOffer()
     let sync: JournalSync
     let sharing: SessionSharing
 
@@ -216,11 +220,13 @@ struct JournalTabs: View {
         let inbox = SessionSharingAppDelegate.inbox
         let canPrompt = inbox.invitation == nil && accepting == nil && !invitationFailed
         TabView(selection: $selectedTab) {
-            HistoryView(path: $historyPath, isSelected: selectedTab == .history && canPrompt) {
+            HistoryView(path: $historyPath, isSelected: selectedTab == .history && canPrompt && !syncOffer.isPresenting) {
                 profileNavigationID = UUID()
                 selectedTab = .profile
             }
             .environment(selection)
+            .environment(syncOffer)
+            .modifier(SyncOfferPresentation(offer: syncOffer, sync: sync))
             .postHogScreenView("History")
             .tabItem { Label("History", systemImage: "calendar") }
             .tag(Tab.history)
@@ -236,7 +242,7 @@ struct JournalTabs: View {
         }
         .environment(\.openSavedSession) { showSession(.session($0)) }
         .alert("Session invitation", isPresented: Binding(
-            get: { inbox.invitation != nil && accepting == nil },
+            get: { inbox.invitation != nil && accepting == nil && !syncOffer.isPresenting },
             set: { if !$0 { inbox.invitation = nil } }
         ), presenting: inbox.invitation) { invitation in
             Button("Accept invitation") { accepting = invitation }
@@ -330,7 +336,9 @@ struct HistoryView: View {
     var isSelected = true
     let openMe: () -> Void
     @State private var editing: GameSession?
-    @State private var savedSessionID: UUID?
+    @Environment(FirstSaveSyncOffer.self) private var syncOffer: FirstSaveSyncOffer?
+    @State private var savedSession: JournalStore.SavedSession?
+    @State private var splitVisibility = NavigationSplitViewVisibility.automatic
     @State private var analyticsPromptVisible = false
 
     private var isHistoryRoot: Bool { isSelected && path.isEmpty && editing == nil && selection?.editor == nil }
@@ -342,7 +350,7 @@ struct HistoryView: View {
         Group {
             if let selection {
                 @Bindable var selection = selection
-                NavigationSplitView(preferredCompactColumn: $selection.column) {
+                NavigationSplitView(columnVisibility: $splitVisibility, preferredCompactColumn: $selection.column) {
                     history(sessions)
                         .navigationSplitViewColumnWidth(min: 350, ideal: 400, max: 480)
                 } detail: {
@@ -368,8 +376,8 @@ struct HistoryView: View {
                 .fullScreenCover(item: $selection.editor, onDismiss: openNewSession) { draft in
                     NavigationStack {
                         SessionEditor(session: draft.session, players: store.data.players,
-                                      creationSource: draft.creationSource ?? .manual) { id in
-                            if draft.creationSource != nil { savedSessionID = id }
+                                      creationSource: draft.creationSource ?? .manual) { saved in
+                            if draft.creationSource != nil { savedSession = saved }
                         }
                     }
                 }
@@ -438,20 +446,25 @@ struct HistoryView: View {
             .safeAreaInset(edge: .bottom) { logGame }
             .sheet(item: $editing, onDismiss: openNewSession) { draft in
                 NavigationStack {
-                    SessionEditor(session: draft, players: store.data.players) { savedSessionID = $0 }
+                    SessionEditor(session: draft, players: store.data.players) { savedSession = $0 }
                 }
             }
         }
     }
 
     private func openNewSession() {
-        guard let savedSessionID else { return }
-        self.savedSessionID = nil
+        guard let savedSession else { return }
+        self.savedSession = nil
         if let selection {
             path = []
-            selection.open(.session(savedSessionID))
+            selection.open(.session(savedSession.id))
         } else {
-            path = [.session(savedSessionID)]
+            path = [.session(savedSession.id)]
+        }
+        if savedSession.shouldOfferSync, !store.syncEnabled, isSelected, !analyticsPromptVisible {
+            // On narrower iPads the open History sidebar overlays the saved detail and recovery message.
+            splitVisibility = .automatic
+            syncOffer?.present(for: savedSession.id)
         }
     }
 
@@ -875,6 +888,7 @@ struct SessionDetail: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openSavedSession) private var openSavedSession
+    @Environment(FirstSaveSyncOffer.self) private var syncOffer: FirstSaveSyncOffer?
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(SessionSelection.self) private var selection: SessionSelection?
     @State private var confirmingDeletion = false
@@ -902,6 +916,10 @@ struct SessionDetail: View {
                         }
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        if let syncOffer, syncOffer.sessionID == sessionID, !store.syncEnabled,
+                           let problem = syncOffer.problem {
+                            SyncOfferProblem(status: problem) { syncOffer.problem = nil }
+                        }
                         OwnerSessionSharingRow(session: session) { requestID in
                             requestPreview(.invite(suggestedConnectionID: requestID))
                         }
@@ -1022,7 +1040,7 @@ struct SessionDetail: View {
             // the same update can leave the old list behind the saved detail.
             .fullScreenCover(item: $sessionToEdit, onDismiss: openSavedDetail) { session in
                 NavigationStack {
-                    SessionEditor(session: session, players: store.data.players) { savedSessionID = $0 }
+                    SessionEditor(session: session, players: store.data.players) { savedSessionID = $0.id }
                 }
             }
             .navigationDestination(item: $inviteRoute) { $0.destination }
@@ -1038,7 +1056,7 @@ struct SessionDetail: View {
                 case .replay(let draft):
                     NavigationStack {
                         SessionEditor(session: draft, players: store.data.players, creationSource: .playAgain) {
-                            savedSessionID = $0
+                            savedSessionID = $0.id
                         }
                     }
                 case .recap(let recap):

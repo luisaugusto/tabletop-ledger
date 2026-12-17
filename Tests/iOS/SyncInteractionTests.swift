@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class SyncInteractionTests: XCTestCase {
@@ -58,5 +59,128 @@ final class SyncInteractionTests: XCTestCase {
         XCTAssertEqual(link.value as? String, "Stored on this iPhone")
         settings.buttons.firstMatch.tap()
         XCTAssertTrue(gear.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+}
+
+@MainActor
+final class FirstSaveSyncTests: XCTestCase {
+    private let game = "Pine Trails"
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    func testCancelLeavesSyncOffAndSessionSaved() {
+        let app = saveFirstSession()
+        capture("offer")
+        app.buttons["Enable iCloud Sync"].tap()
+        let alert = app.alerts["Turn on iCloud Sync?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Not now"].exists)
+        capture("confirmation")
+        alert.buttons["Cancel"].tap()
+        assertSavedDetail(in: app)
+        assertSyncStatus(isPad ? "Stored on this iPad" : "Stored on this iPhone", in: app)
+    }
+
+    func testConfirmEnablesSync() {
+        let app = saveFirstSession()
+        app.buttons["Enable iCloud Sync"].tap()
+        let turnOn = app.alerts["Turn on iCloud Sync?"].buttons["Turn On"]
+        XCTAssertTrue(turnOn.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        turnOn.tap()
+        assertSavedDetail(in: app)
+        assertSyncStatus("Up to date", in: app)
+    }
+
+    func testSignedOutExplainsRecoveryOnSavedDetail() {
+        let app = saveFirstSession(signedOut: true)
+        app.buttons["Enable iCloud Sync"].tap()
+        let problem = app.staticTexts["iCloud sign-in needed"]
+        XCTAssertTrue(problem.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Not now"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Me → Settings → iCloud Sync")).firstMatch.exists)
+        capture("unavailable")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(problem.waitForNonExistence(timeout: 5))
+        assertSavedDetail(in: app)
+        assertSyncStatus("iCloud sign-in needed", in: app)
+    }
+
+    func testSwipeDismissalAndRelaunchKeepFirstSave() {
+        let app = saveFirstSession()
+        let grabber = app.buttons["Sheet Grabber"]
+        XCTAssertTrue(grabber.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.94)))
+        assertSavedDetail(in: app)
+        app.terminate()
+        app.launch()
+        if !isPad {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", game)).firstMatch
+            XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 12))
+            row.tap()
+        }
+        assertSavedDetail(in: app)
+    }
+
+    func testDeclineAtLargerText() {
+        let app = saveFirstSession(textSize: .accessibilityMedium)
+        capture("larger-text")
+        app.buttons["Not now"].tap()
+        assertSavedDetail(in: app)
+    }
+
+    private func saveFirstSession(signedOut: Bool = false, textSize: UIContentSizeCategory = .large) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                               "-UIPreferredContentSizeCategoryName", textSize.rawValue]
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
+        if signedOut { app.launchEnvironment["TABLETOP_LEDGER_TEST_ICLOUD"] = "signed-out" }
+        app.launch()
+        let log = app.buttons["Log game"]
+        if isPad, !log.waitForExistence(timeout: 3) {
+            let sidebar = app.buttons["Show Sidebar"]
+            XCTAssertTrue(sidebar.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            sidebar.tap()
+        }
+        XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        log.tap()
+        let title = app.textFields["Game name"]
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        title.tap()
+        title.typeText(game + "\n")
+        app.tapSaveSession()
+        XCTAssertTrue(app.buttons["Enable iCloud Sync"].wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(app.staticTexts[isPad ? "Saved on this iPad only" : "Saved on this iPhone only"].exists)
+        let decline = app.buttons["Not now"]
+        XCTAssertTrue(decline.isHittable)
+        XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
+        XCTAssertFalse(app.scrollViews["session-editor-scroll"].exists)
+        return app
+    }
+
+    private func assertSavedDetail(in app: XCUIApplication) {
+        XCTAssertTrue(app.buttons["Not now"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars[game].waitForExistence(timeout: 8))
+        let scores = app.scrollViews["session-detail-scroll"].staticTexts["Players & scores"]
+        XCTAssertTrue(scores.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    private func assertSyncStatus(_ status: String, in app: XCUIApplication) {
+        let me = isPad ? app.buttons["Me"].firstMatch : app.tabBars.buttons["Me"]
+        me.tap()
+        let gear = app.buttons["profile-settings"]
+        XCTAssertTrue(gear.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        gear.tap()
+        let link = app.buttons["icloud-sync-link"]
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        XCTAssertEqual(link.value as? String, status)
+    }
+
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        attachment.name = "first-save-\(name)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

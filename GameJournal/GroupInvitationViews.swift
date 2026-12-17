@@ -1,3 +1,4 @@
+import Contacts
 import SwiftUI
 
 extension SharedSessionRecap {
@@ -144,7 +145,7 @@ struct GroupInvitationView: View {
             Text("iCloud will authorize these Apple Accounts. You can send each guest their private link on the next screen.")
         }
         .sheet(isPresented: $adding) {
-            AddGroupGuest(group: group, sharingPhotos: existing?.includesPhotos == true) { updated in
+            AddGroupGuest(group: group, managing: existing != nil, sharingPhotos: existing?.includesPhotos == true) { updated in
                 adding = false
                 apply(updated, session: session)
             }
@@ -277,28 +278,30 @@ private struct AddGroupGuest: View {
     @Environment(\.dismiss) private var dismiss
     @State private var email = ""
     @State private var problem: String?
-    @FocusState private var focused: Bool
     let group: InvitationGroup
+    let managing: Bool
     let sharingPhotos: Bool
     let add: (InvitationGroup) -> Void
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField("Apple Account email", text: $email)
-                        .keyboardType(.emailAddress)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .focused($focused)
-                        .accessibilityIdentifier("group-email")
-                } footer: {
-                    if let problem { Text(problem).foregroundStyle(.red) }
-                    else if sharingPhotos { Text("This guest will see the recap and all current and future session photos.") }
-                    else { Text("This guest starts with read-only access. You can suggest a player after adding them.") }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Apple Account email")
+                        .font(.headline)
+                        .foregroundStyle(Theme.forest)
+                        .accessibilityHidden(true)
+                    RecipientEmailField(email: $email)
+                    if let problem { Text(problem).font(.footnote).foregroundStyle(Theme.rust) }
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "eye").foregroundStyle(Theme.forest).frame(width: 21).accessibilityHidden(true)
+                        guidance.foregroundStyle(Theme.ink.opacity(0.78))
+                    }
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.horizontal, 20).padding(.vertical, 12)
             }
-            .scrollContentBackground(.hidden)
             .background(Theme.cream)
             .navigationTitle("Add a recipient")
             .navigationBarTitleDisplayMode(.inline)
@@ -312,13 +315,168 @@ private struct AddGroupGuest: View {
                             add(updated)
                         } catch { problem = error.localizedDescription }
                     }
-                    .disabled(email.isEmpty)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(InvitationGroup.validatedEmail(email) == nil)
                     .accessibilityIdentifier("save-group-guest")
                 }
             }
-            .onAppear { focused = true }
+            .onChange(of: email) { problem = nil }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var guidance: Text {
+        if sharingPhotos {
+            return Text("Adding this guest grants view-only access to the recap and all current and future session photos.")
+        }
+        if managing {
+            return Text("Tap Add to give this guest view-only access. Send the invitation separately.")
+        }
+        return Text("This guest starts with read-only access. You can suggest a player after adding them.")
+    }
+}
+
+private struct RecipientEmailField: View {
+    @Environment(\.playerContacts) private var contacts
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var focused: Bool
+    @State private var requestingPermission = false
+    @State private var revision = 0
+    @State private var addresses: [ContactEmail] = []
+    @Binding var email: String
+
+    private var searching: Bool {
+        (requestingPermission || (focused && scenePhase == .active))
+            && !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 15)
+        let matches = searching ? ContactEmail.matches(addresses, query: email) : []
+        VStack(alignment: .leading, spacing: 0) {
+            input
+            if !matches.isEmpty {
+                Divider().padding(.horizontal, 13)
+                Text("From Contacts")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.ink.opacity(0.72))
+                    .padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 3)
+                    .accessibilityAddTraits(.isHeader)
+                LazyVStack(spacing: 0) {
+                    ForEach(matches, id: \.email) { match in
+                        if match.email != matches.first?.email {
+                            Divider().padding(.leading, 57).padding(.trailing, 13)
+                        }
+                        suggestion(match)
+                    }
+                }
+            }
+        }
+        .background(.white.opacity(0.68), in: shape)
+        .overlay {
+            shape.strokeBorder(focused ? Theme.forest : Theme.ink.opacity(0.2), lineWidth: focused ? 1.5 : 1)
+                .allowsHitTesting(false)
+        }
+        .onAppear { focused = true }
+        .onReceive(NotificationCenter.default.publisher(for: .CNContactStoreDidChange).receive(on: RunLoop.main)) { _ in
+            if !requestingPermission { revision += 1 }
+        }
+        // Load once per active search, never on opening the sheet or on each keystroke.
+        .task(id: searching ? revision : nil) {
+            addresses = []
+            guard searching else { return }
+            if contacts.needsPermission() {
+                requestingPermission = true
+                await contacts.requestPermission()
+                requestingPermission = false
+                guard !Task.isCancelled else { return }
+                // The system prompt can temporarily take focus away from the field.
+                focused = true
+            }
+            let loaded = await contacts.loadEmails()
+            guard !Task.isCancelled else { return }
+            addresses = loaded
+        }
+    }
+
+    private var input: some View {
+        HStack(spacing: 10) {
+            Image(systemName: focused ? "magnifyingglass" : "envelope")
+                .font(.body.weight(.medium))
+                .foregroundStyle(Theme.forest)
+                .frame(minWidth: 20)
+                .accessibilityHidden(true)
+            TextField("Apple Account email", text: $email, prompt: Text("Name or email"))
+                .keyboardType(.emailAddress)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .foregroundStyle(Theme.ink)
+                .focused($focused)
+                .submitLabel(.done)
+                .onSubmit { focused = false }
+                .accessibilityIdentifier("group-email")
+                .frame(minHeight: 50)
+            if !email.isEmpty {
+                Button {
+                    email = ""
+                    focused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Theme.ink.opacity(0.5))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear recipient email")
+            }
+        }
+        .padding(.leading, 13)
+        .padding(.trailing, email.isEmpty ? 13 : 0)
+    }
+
+    private func suggestion(_ match: ContactEmail) -> some View {
+        let nameLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 7))
+        return Button {
+            email = match.email
+            focused = false
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "person.crop.rectangle")
+                    .font(.footnote.weight(.semibold))
+                    .frame(width: 34, height: 34)
+                    .background(Theme.sage, in: Circle())
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    nameLayout {
+                        Text(match.name ?? String(localized: "Contact"))
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Theme.ink)
+                        if let label = match.label, !label.isEmpty {
+                            Text(verbatim: label)
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                .background(Theme.sage.opacity(0.72), in: Capsule())
+                        }
+                    }
+                    Text(verbatim: match.email).foregroundStyle(Theme.ink.opacity(0.84))
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.left").font(.subheadline.bold()).accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.forest)
+            .font(.subheadline)
+            .padding(.horizontal, 13).padding(.vertical, 10)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Fills the email field")
+        .accessibilityIdentifier("group-email-suggestion")
     }
 }
 

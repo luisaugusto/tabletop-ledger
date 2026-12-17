@@ -391,7 +391,10 @@ struct SessionShareDraft {
                                             records: records, account: account)
             }
         }
-        guard !roots.isEmpty else { return owned }
+        guard !roots.isEmpty else {
+            if !owned.isEmpty { try await requireAccount(account) }
+            return owned
+        }
         // Read current participant lists in batches, including the separate
         // consent shares. Zone changes don't always include CKShare records.
         let connections = records.values.compactMap { record in
@@ -821,13 +824,32 @@ extension CloudKitSessionSharing {
         return try await updateGroup(update, session: session, journal: journal, records: records, account: account)
     }
 
-    private static func authorizedParticipant(_ guest: InvitationGroup.Guest, share: CKShare) -> CKShare.Participant? {
-        guard let binding = guest.binding, binding.shareName == share.recordID.recordName else { return nil }
-        return share.participants.first {
-            $0.role == .privateUser && $0.permission == .readOnly &&
-                ($0.acceptanceStatus == .pending || $0.acceptanceStatus == .accepted) &&
-                recipientKey(shareID: share.recordID, participantID: $0.participantID) == binding.recipientKey
+    static func invitationStatus(for guest: InvitationGroup.Guest, shareID: CKRecord.ID, participantID: String,
+                                 role: CKShare.ParticipantRole, permission: CKShare.ParticipantPermission,
+                                 acceptance: CKShare.ParticipantAcceptanceStatus) -> InvitationStatus? {
+        guard let binding = guest.binding, binding.shareName == shareID.recordName,
+              !participantID.isEmpty, role == .privateUser, permission == .readOnly,
+              recipientKey(shareID: shareID, participantID: participantID) == binding.recipientKey else { return nil }
+        switch acceptance {
+        case .pending: return .pending
+        case .accepted: return .accepted
+        default: return nil
         }
+    }
+
+    private struct VerifiedInvitee {
+        let participant: CKShare.Participant
+        let status: InvitationStatus
+    }
+
+    private static func authorizedParticipant(_ guest: InvitationGroup.Guest, share: CKShare) -> VerifiedInvitee? {
+        let matches = share.participants.compactMap { participant -> VerifiedInvitee? in
+            guard let status = invitationStatus(for: guest, shareID: share.recordID, participantID: participant.participantID,
+                                                role: participant.role, permission: participant.permission,
+                                                acceptance: participant.acceptanceStatus) else { return nil }
+            return VerifiedInvitee(participant: participant, status: status)
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
     func invitationURL(for guest: InvitationGroup.Guest, sessionID: UUID, account: CKRecord.ID) async throws -> URL {
@@ -844,30 +866,49 @@ extension CloudKitSessionSharing {
         return url
     }
 
-    /// Re-check the *original* participant on the saved share. A removed guest
-    /// never transfers a suggestion to another participant, even the sole one.
+    private struct GroupParticipants {
+        var verified: [UUID: VerifiedInvitee] = [:]
+        var hasUnverifiedGuests = false
+    }
+
+    /// Re-check the original participant on each saved share. Missing access
+    /// and an unverifiable participant have different consequences for writes.
     private func activeParticipants(in group: InvitationGroup, canonical: CKRecord.ID,
-                                    records: [String: CKRecord]) async throws -> [UUID: CKShare.Participant] {
-        let ids = group.guests.compactMap { records[Self.guestRoot($0, canonical: canonical).recordName]?.share?.recordID }
-        guard !ids.isEmpty else { return [:] }
-        let shares = try await container.privateCloudDatabase.records(for: ids)
-        var active: [UUID: CKShare.Participant] = [:]
+                                    records: [String: CKRecord]) async throws -> GroupParticipants {
+        guard group.guests.count <= InvitationGroup.limit,
+              Set(group.guests.map(\.id)).count == group.guests.count else { throw JournalCloudError.invalidRecord }
+        var result = GroupParticipants()
+        var requests: [CKRecord.ID: InvitationGroup.Guest] = [:]
         for guest in group.guests {
+            guard let binding = guest.binding else {
+                result.hasUnverifiedGuests = true
+                continue
+            }
             let rootID = Self.guestRoot(guest, canonical: canonical)
             guard let id = records[rootID.recordName]?.share?.recordID else { continue }
-            guard let result = shares[id] else { throw JournalCloudError.unavailable }
+            guard id.zoneID == canonical.zoneID, id.recordName == binding.shareName else {
+                result.hasUnverifiedGuests = true
+                continue
+            }
+            guard requests[id] == nil else { throw JournalCloudError.invalidRecord }
+            requests[id] = guest
+        }
+        guard !requests.isEmpty else { return result }
+        let shares = try await container.privateCloudDatabase.records(for: Array(requests.keys))
+        for (id, guest) in requests {
             do {
-                let share = try Self.privateShare(result.get())
-                if let participant = Self.authorizedParticipant(guest, share: share) {
-                    active[guest.id] = participant
+                guard let record = shares[id] else { throw JournalCloudError.unavailable }
+                let share = try Self.privateShare(record.get())
+                if let match = Self.authorizedParticipant(guest, share: share) {
+                    result.verified[guest.id] = match
                 } else if Self.hasInvitees(share) {
-                    // A participant mismatch or an indeterminate status is not
-                    // proof of revocation. Do not rebind or delete this share.
-                    throw JournalCloudError.conflict
+                    result.hasUnverifiedGuests = true
                 }
             } catch CKError.unknownItem { continue }
+            catch where (error as? CKError)?.code == .notAuthenticated { throw error }
+            catch { result.hasUnverifiedGuests = true }
         }
-        return active
+        return result
     }
 
     // Resolve the host's explicit address, never a name, contact or one-time
@@ -915,12 +956,20 @@ extension CloudKitSessionSharing {
         let previous = try records[sourceID.recordName].map(source(from:))
         let prior = previous?.group ?? InvitationGroup()
         for guest in prior.guests {
-            guard guest.binding != nil else { throw JournalCloudError.invalidRecord }
             if let root = records[Self.guestRoot(guest, canonical: canonical).recordName] {
                 try validateOwner(of: root, account: account)
             }
         }
-        let existing = OwnedSessionShare(id: sourceID, photoCount: previous?.gallery?.items.count, group: previous?.group)
+        let participants = try await activeParticipants(in: prior, canonical: canonical, records: records)
+        let active = participants.verified.mapValues(\.participant)
+        let existing = OwnedSessionShare(id: sourceID, photoCount: previous?.gallery?.items.count, group: previous?.group,
+                                         invitationStatuses: participants.verified.mapValues(\.status))
+        // Never rebind, revoke, or update a hierarchy on an uncertain match.
+        // A refresh can still report the other verified guests.
+        if participants.hasUnverifiedGuests {
+            if case .refresh = update { return existing }
+            throw JournalCloudError.conflict
+        }
         let firstRoot = prior.guests.compactMap { records[Self.guestRoot($0, canonical: canonical).recordName] }.first
         let day = previous?.date == session.date ? try firstRoot.map(Self.recap(from:))?.day : nil
         let draft = SessionShareDraft(session: session, journal: journal, keepingDay: day)
@@ -932,7 +981,6 @@ extension CloudKitSessionSharing {
         var stamp = draft.source
         var group = prior
         var deleting: [CKRecord.ID] = []
-        let active = try await activeParticipants(in: prior, canonical: canonical, records: records)
         if let grant = previous?.gallery, grant.shareName == sourceID.recordName { stamp.gallery = grant }
         switch update {
         case .start(let draftGroup, let includePhotos):
@@ -958,7 +1006,7 @@ extension CloudKitSessionSharing {
                                                    snapshot: SessionGallerySnapshot(session: session, journal: journal))
             }
         case .edit(let expected, let edited):
-            guard expected == existing, previous?.group != nil else { throw JournalCloudError.conflict }
+            guard expected.settings == existing.settings, previous?.group != nil else { throw JournalCloudError.conflict }
             for guest in edited.guests {
                 if let old = prior.guests.first(where: { $0.id == guest.id }) {
                     guard old.email == guest.email, old.binding == guest.binding,
@@ -967,7 +1015,7 @@ extension CloudKitSessionSharing {
             }
             group = edited
         case .photos(let expected, let photos):
-            guard expected == existing else { throw JournalCloudError.conflict }
+            guard expected.settings == existing.settings else { throw JournalCloudError.conflict }
             if let photos {
                 guard !photos.isEmpty, session.photos == photos, !expected.includesPhotos else {
                     throw JournalCloudError.conflict
@@ -1009,14 +1057,24 @@ extension CloudKitSessionSharing {
                                                                 draft: draft, records: records,
                                                                 additions: additions, staging: staging)
         deleting += removed
-        let owned = OwnedSessionShare(id: sourceID, photoCount: stamp.gallery?.items.count, group: group)
+        var owned = OwnedSessionShare(id: sourceID, photoCount: stamp.gallery?.items.count, group: group)
+        for guest in group.guests {
+            owned.invitationStatuses[guest.id] = participants.verified[guest.id]?.status
+        }
         if let previous, saving.isEmpty, deleting.isEmpty, !stamp.isNewer(than: previous),
            stamp.group == previous.group, stamp.gallery == previous.gallery { return owned }
         try encode(stamp, into: sourceRecord)
         try await requireAccount(account)
         guard journal.data.sessions.contains(session) else { throw JournalCloudError.conflict }
-        _ = try await modify(saving + [sourceRecord], deleting: deleting, in: container.privateCloudDatabase)
+        let saved = try await modify(saving + [sourceRecord], deleting: deleting, in: container.privateCloudDatabase)
         try await requireAccount(account)
+        // New addresses have no status until CloudKit returns their saved share.
+        for guest in group.guests where active[guest.id] == nil {
+            guard let binding = guest.binding,
+                  let record = saved[CKRecord.ID(recordName: binding.shareName, zoneID: canonical.zoneID)],
+                  let share = try? Self.privateShare(record) else { continue }
+            owned.invitationStatuses[guest.id] = Self.authorizedParticipant(guest, share: share)?.status
+        }
         return owned
     }
 

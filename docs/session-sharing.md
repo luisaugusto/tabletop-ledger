@@ -8,6 +8,10 @@ For different suggestions in one session, choose **Suggest players for a group**
 
 Choose **Continue to invitations** and review the access prompt. Creating the invitations authorizes those accounts in iCloud. Tap each guest to send their individual link using your preferred app. Ledger does not send messages automatically. If you cancel delivery, the guest remains authorized. Reopen **Player suggestions** on the saved session to send links, add a viewer, change a suggestion or remove access. Adding a guest here grants read-only access, including any shared gallery.
 
+On **Player suggestions**, **Pending** and **Accepted** show whether each invited account has accepted its private iCloud invitation. This includes guests with **View only** access. Sending or copying a link leaves the status unchanged. The badge reveals nothing about the guest’s decision to count a play.
+
+Reopen the screen, tap Refresh or pull down to check again. If Ledger can’t verify a guest against the original invitation, their row has no badge. An unassigned group link has no individual status.
+
 A change shows the current and new player before you confirm. Only the affected guest needs to confirm again. Switching a guest to **View only** stops counting the play but leaves recap access in place. **Remove access** revokes that guest’s invitation. A player becomes available again when you clear or change a suggestion or remove the guest.
 
 ## Sharing connections
@@ -104,7 +108,7 @@ Use synthetic games, names, scores, notes, and photos. Record the build, CloudKi
 Use one host A, separate Apple Accounts B and C, and a viewer D. Use synthetic sessions, two players with the same display name and different scores, a player without a score, and a private note. These steps require a signed build and real CloudKit access.
 
 1. Give B and C the two same-name rows and leave D as a viewer. Verify each assigned row is locked for other guests. Create the invitations and send each guest their own link. Try forwarding B’s link to C before B accepts. C must not get B’s recap or suggestion.
-2. Accept as C, D, then B. Compare visible rows and inspect each shared root. Expect only the intended suggestion, no roster or host-only fields and no suggestion for D. Verify no stats change until confirmation. Decline on C, review again, then count the play on both B and C. Reopen C’s invitation and accept on C’s second device. Expect one play per account.
+2. Check **Pending** on A before and after sending or copying links. Accept as C, D, then B. On A, reopen **Player suggestions**, tap Refresh and pull down between acceptances. Verify that only the matching badge changes to **Accepted**, including for viewer D. Compare visible rows and inspect each shared root. Expect only the intended suggestion, no roster or host-only fields and no suggestion for D. Verify no stats change until confirmation. Decline on C, review again, then count the play on both B and C. Check that these choices leave A’s badges unchanged. Reopen C’s invitation and accept on C’s second device. Expect one play per account.
 3. As A, edit a score, toggle the winner and reorder the rows. Check the same assignments and updated outcomes on B and C. Reassign C to the blank-score row, cancel once, then confirm. Verify C alone stops counting until reconfirmation. Verify B’s choice is unchanged and D has no prompt. Add a new viewer and verify no suggestion.
 4. Remove C’s access while C is offline. On reconnect verify the recap, photo cache and contribution disappear for C alone. Retry C’s old link and verify it fails. Verify an independently logged match on C survives. Reinvite C as a viewer and ensure no old confirmation returns. Finally delete the source session and verify all remaining guests lose access.
 

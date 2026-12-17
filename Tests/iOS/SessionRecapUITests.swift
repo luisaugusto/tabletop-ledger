@@ -444,6 +444,72 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["review-player"].waitForExistence(timeout: 5))
     }
 
+    private func openPlayerSuggestions(largeText: Bool = false) throws -> XCUIApplication {
+        let journal = groupJournal()
+        let game = try XCTUnwrap(journal.sessions.first)
+        let app = try launch(journalWith: [game], groupRoster: journal.players, groupStatuses: largeText ? "large" : "mixed")
+        openSavedSession(game, in: app)
+        let manage = app.buttons["manage-group-invitations"]
+        XCTAssertTrue(app.revealBySwipingUp(manage, maxSwipes: 3))
+        manage.tap()
+        XCTAssertTrue(app.buttons["group-guest-0"].waitForExistence(timeout: 5))
+        return app
+    }
+
+    func testInvitationStatusesRefreshAndStayWithEachGuest() throws {
+        let app = try openPlayerSuggestions()
+        defer { app.terminate() }
+        let first = app.buttons["group-guest-0"]
+        let second = app.buttons["group-guest-1"]
+        let viewer = app.buttons["group-guest-2"]
+        XCTAssertTrue(first.label.contains("Accepted"))
+        XCTAssertFalse(first.label.contains("Pending"))
+        XCTAssertTrue(second.label.contains("Pending"))
+        XCTAssertFalse(second.label.contains("Accepted"))
+        XCTAssertTrue(viewer.label.contains("View only") && viewer.label.contains("Accepted"))
+        capture("issue-201-badges")
+
+        let frame = second.frame
+        let original = first.label
+        let updated = second.label.replacingOccurrences(of: "Pending", with: "Accepted")
+        app.buttons["refresh-invitation-statuses"].tap()
+        XCTAssertTrue(second.wait(for: \.label, toEqual: updated, timeout: 5))
+        XCTAssertTrue(second.label.contains("Accepted"))
+        XCTAssertEqual(second.frame, frame)
+        capture("issue-201-refreshed")
+
+        app.navigationBars["Player suggestions"].buttons.firstMatch.tap()
+        let manage = app.buttons["manage-group-invitations"]
+        XCTAssertTrue(app.revealBySwipingUp(manage, maxSwipes: 3))
+        manage.tap()
+        XCTAssertTrue(app.staticTexts["invitation-status-unavailable"].waitForExistence(timeout: 5))
+        XCTAssertTrue(first.label.contains("elm@example.com"))
+        XCTAssertFalse(first.label.contains("Pending") || first.label.contains("Accepted"))
+        XCTAssertTrue(second.label.contains("Accepted"))
+        XCTAssertTrue(viewer.label.contains("Accepted"))
+        capture("issue-201-unavailable")
+
+        let scroll = app.scrollViews.firstMatch
+        let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22))
+        let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertTrue(first.wait(for: \.label, toEqual: original, timeout: 8), first.label)
+        XCTAssertFalse(app.staticTexts["invitation-status-unavailable"].exists)
+        XCTAssertTrue(second.label.contains("Accepted"))
+    }
+
+    func testInvitationBadgesWithLargeTextAndLongAddress() throws {
+        let app = try openPlayerSuggestions(largeText: true)
+        defer { app.terminate() }
+        let first = app.buttons["group-guest-0"]
+        XCTAssertTrue(first.label.contains("elm.game.night@example.com"))
+        XCTAssertTrue(first.label.contains("2. Robin · Score 87"))
+        XCTAssertTrue(first.label.contains("Accepted"))
+        XCTAssertTrue(app.buttons["group-guest-1"].label.contains("Pending"))
+        XCTAssertTrue(app.buttons["group-invitations"].isHittable)
+        capture("issue-201-large")
+    }
+
     func testRecipientFirstGroupInvitationsAndCorrection() throws {
         let journal = groupJournal()
         let game = try XCTUnwrap(journal.sessions.first)
@@ -465,6 +531,7 @@ final class SessionRecapUITests: XCTestCase {
         tap(group)
         let next = app.buttons["group-invitations"]
         XCTAssertTrue(next.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["refresh-invitation-statuses"].exists)
         XCTAssertFalse(next.isEnabled)
         for (index, address) in ["elm@example.com", "oak@example.com", "ivy@example.com"].enumerated() {
             tap(app.buttons["add-group-guest"])
@@ -476,6 +543,7 @@ final class SessionRecapUITests: XCTestCase {
             let row = app.buttons["group-guest-\(index)"]
             XCTAssertTrue(row.waitForExistence(timeout: 5))
             XCTAssertTrue(row.label.contains("View only"))
+            XCTAssertFalse(row.label.contains("Accepted") || row.label.contains("Pending"))
         }
         let first = app.buttons["group-guest-0"]
         let second = app.buttons["group-guest-1"]
@@ -501,6 +569,8 @@ final class SessionRecapUITests: XCTestCase {
         let delivery = app.navigationBars["Invitations"]
         XCTAssertTrue(delivery.waitForExistence(timeout: 5))
         tap(delivery.buttons["Done"])
+        XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(second.label.contains("Accepted") || second.label.contains("Pending"))
         tap(second)
         tap(app.buttons["group-player-3"])
         tap(done)
@@ -830,7 +900,8 @@ final class SessionRecapUITests: XCTestCase {
 
     private func launch(journalWith sessions: [GameSession], analytics: String? = nil,
                         invitation: Bool = false, proposePlayer: Bool = false, gallery: String? = nil,
-                        groupRoster: [Player]? = nil, groupInvitation: JournalData? = nil) throws -> XCUIApplication {
+                        groupRoster: [Player]? = nil, groupInvitation: JournalData? = nil,
+                        groupStatuses: String? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         let fixture = JournalData(players: groupRoster ?? players, sessions: sessions)
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -840,6 +911,10 @@ final class SessionRecapUITests: XCTestCase {
         ]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = analytics
         if groupRoster != nil { app.launchEnvironment["TABLETOP_LEDGER_TEST_GROUP"] = "1" }
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_GROUP_STATUSES"] = groupStatuses
+        if groupStatuses == "large" {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", UIContentSizeCategory.extraExtraLarge.rawValue]
+        }
         if let groupInvitation {
             app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITED_GROUP"] = try JSONEncoder().encode(groupInvitation).base64EncodedString()
         }

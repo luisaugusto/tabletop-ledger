@@ -9,13 +9,14 @@ struct ConnectionBinding: Codable, Equatable {
     let accounts: String
 }
 
-struct OwnerConnection: Identifiable, Equatable {
+struct OwnerConnection: Equatable {
     enum State { case available, pending, connected }
 
     let id: UUID // Owner's session
     let nomination: SessionShareDraft.Nomination
     let recipient: CKRecord.ID
     let state: State
+    var guestID: UUID? // nil for an original Apple-managed invitation
 
     var playerID: UUID { nomination.playerID }
     var requestID: UUID { nomination.connection?.offer.id ?? nomination.id }
@@ -30,16 +31,12 @@ struct OwnerConnection: Identifiable, Equatable {
         }
     }
 
-    // Pin the named action to the current session's row. The connection's
+    // Pin the selected connection to the current session’s row. The connection's
     // original nomination and participant binding belong to a different share.
     struct Invitation: Hashable {
         let requestID: UUID
         let playerID: UUID
         let entryID: UUID
-
-        func newNomination() -> SessionShareDraft.Nomination {
-            .init(id: UUID(), entryID: entryID, playerID: playerID)
-        }
     }
 
     func invitation(in session: GameSession) -> Invitation? {
@@ -114,7 +111,8 @@ extension CloudKitSessionSharing {
 
     func ownerConnection(sessionID: UUID, share: CKShare, recap: SharedSessionRecap,
                          nomination: SessionShareDraft.Nomination, player: Player,
-                         account: CKRecord.ID, marker: CKRecord?, link: CKShare?) throws -> OwnerConnection? {
+                         account: CKRecord.ID, marker: CKRecord?, link: CKShare?,
+                         guestID: UUID? = nil) throws -> OwnerConnection? {
         guard player.id == nomination.playerID, !player.isMe,
               let proposal = recap.proposal, proposal.id == nomination.id,
               proposal.recipient == nomination.recipient, recap.players.indices.contains(proposal.row),
@@ -140,20 +138,30 @@ extension CloudKitSessionSharing {
         guard let state = Self.connectionState(binding: nomination.connection, account: account, guest: guest,
                                                participant: response?.userIdentity.userRecordID,
                                                status: response?.acceptanceStatus ?? .unknown) else { return nil }
-        return OwnerConnection(id: sessionID, nomination: nomination, recipient: guest, state: state)
+        return OwnerConnection(id: sessionID, nomination: nomination, recipient: guest, state: state, guestID: guestID)
     }
 
-    func updateConnection(_ expected: OwnerConnection, in journal: JournalStore, account: CKRecord.ID) async throws {
+    func updateConnection(_ expected: OwnerConnection, groupSource: CKRecord.ID?,
+                          in journal: JournalStore, account: CKRecord.ID) async throws {
         try await requireAccount(account)
         let database = container.privateCloudDatabase
-        let id = rootID(expected.id, account: account)
-        let root = try await database.record(for: id)
-        let sourceRecord = try await database.record(for: sourceID(for: id))
-        try validateOwner(of: root, account: account)
+        let canonical = rootID(expected.id, account: account)
+        let sourceID = sourceID(for: canonical)
+        guard groupSource == nil || groupSource == sourceID || groupSource == additionalSourceID(for: canonical) else {
+            throw JournalCloudError.conflict
+        }
+        let sourceRecord = try await database.record(for: groupSource ?? sourceID)
         try validateOwner(of: sourceRecord, account: account)
         var stamp = try source(from: sourceRecord)
+        let guest = stamp.group?.guests.first { $0.id == expected.guestID }
+        let id = guest.map { Self.guestRoot($0, canonical: canonical) } ?? canonical
+        let root = try await database.record(for: id)
+        try validateOwner(of: root, account: account)
         var recap = try Self.recap(from: root)
-        guard var nomination = stamp.nomination, nomination == expected.nomination,
+        guard (expected.guestID == nil) == (groupSource == nil),
+              guest?.id == expected.guestID,
+              var nomination = guest == nil ? stamp.nomination : guest?.boundNomination,
+              nomination == expected.nomination,
               let originalID = root.share?.recordID,
               let player = journal.data.players.first(where: { $0.id == expected.playerID }),
               let session = journal.data.sessions.first(where: { $0.id == expected.id }), expected.matches(session),
@@ -161,6 +169,9 @@ extension CloudKitSessionSharing {
             throw JournalCloudError.conflict
         }
         let original = try Self.privateShare(await database.record(for: originalID))
+        if let guest, Self.authorizedParticipant(guest, share: original) == nil {
+            throw JournalCloudError.conflict
+        }
         var marker: CKRecord?
         var link: CKShare?
         if let binding = nomination.connection {
@@ -172,7 +183,7 @@ extension CloudKitSessionSharing {
         }
         guard try ownerConnection(sessionID: expected.id, share: original, recap: recap,
                                   nomination: nomination, player: player, account: account,
-                                  marker: marker, link: link) == expected else {
+                                  marker: marker, link: link, guestID: guest?.id) == expected else {
             throw JournalCloudError.conflict
         }
 
@@ -203,7 +214,11 @@ extension CloudKitSessionSharing {
                 accounts: Self.opaqueKey([account.recordName, expected.recipient.recordName, token.uuidString])
             )
         }
-        stamp.nomination = nomination
+        if let guest {
+            try stamp.group?.setConnection(nomination.connection, for: guest)
+        } else {
+            stamp.nomination = nomination
+        }
         recap.connectionOffer = nomination.connection?.offer
         try Self.encode(recap, into: root)
         try encode(stamp, into: sourceRecord)

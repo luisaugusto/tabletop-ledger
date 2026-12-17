@@ -21,7 +21,7 @@ struct OwnerConnectionPrompt: View {
             ConnectionCard(
                 title: Text("Remember \(journal.playerLabel(link.playerID))?"),
                 summary: rowSummary(index: row, score: session.finalScore(for: entry), winner: entry.isWinner),
-                explanation: Text("Ask this guest to confirm they’re \(name). If they agree, Ledger will suggest an invite when you add this player again."),
+                explanation: Text("Ask this guest to confirm they’re \(name). If they agree, you can select this connection in future invitations."),
                 secondary: "Not now", primary: "Ask to connect",
                 cancel: { dismissed = link.nomination.id },
                 confirm: {
@@ -31,7 +31,7 @@ struct OwnerConnectionPrompt: View {
                     }
                 }
             )
-        } else if sharing.ownerConnections.contains(where: { $0.id == session.id && $0.state == .pending }) {
+        } else if sharing.ownerConnections.contains(where: { $0.id == session.id && $0.guestID == nil && $0.state == .pending }) {
             Label("Connection requested", systemImage: "clock")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Theme.forest)
@@ -165,7 +165,7 @@ struct SharingConnectionsView: View {
     @ViewBuilder private func ownerSection(_ links: [OwnerConnection], pending: Bool, sharing: SessionSharing) -> some View {
         if !links.isEmpty {
             Section {
-                ForEach(links) { link in
+                ForEach(links, id: \.requestID) { link in
                     if let session = journal.data.sessions.first(where: { $0.id == link.id }) {
                         connectionRow(title: Text(journal.playerLabel(link.playerID)),
                                       subtitle: Text("\(session.game) · \(session.date, format: .dateTime.month().day().year())"),
@@ -178,7 +178,7 @@ struct SharingConnectionsView: View {
                 Text(pending ? "Pending requests" : "Players you invite")
             } footer: {
                 if !pending {
-                    Text("To change who can see a session you’ve shared, open it and choose Manage access.")
+                    Text("To change who can see a session you’ve shared, open Invite to session.")
                 }
             }
         }

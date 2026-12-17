@@ -92,7 +92,9 @@ enum SessionInvitation: Identifiable {
 
 @MainActor @Observable final class SessionSharing: NSObject, UICloudSharingControllerDelegate {
     private(set) var received: [ReceivedSession] = []
-    private(set) var owned: [UUID: OwnedSessionShare] = [:]
+    private var invitations = CloudKitSessionSharing.OwnerInvitations()
+    var legacyShares: [UUID: OwnedSessionShare] { invitations.legacy }
+    var groups: [UUID: OwnedSessionShare] { invitations.groups }
     private(set) var galleries: [String: ReceivedGallery] = [:]
     private(set) var offline = false
     private(set) var checkedOwned = false
@@ -164,10 +166,9 @@ enum SessionInvitation: Identifiable {
               let accountID, journal.syncAccount == nil ||
               journal.syncAccount == CloudKitSessionSharing.opaqueKey([accountID.recordName]) else { return [] }
         let roster = Set(journal.data.players.filter { !$0.isMe }.map(\.id))
-        return journal.data.sessions.compactMap { session in
-            guard let link = owned[session.id]?.connection, roster.contains(link.playerID),
-                  link.matches(session) else { return nil }
-            return link
+        let links = Dictionary(grouping: invitations.connections, by: \.id)
+        return journal.data.sessions.flatMap { session in
+            (links[session.id] ?? []).filter { roster.contains($0.playerID) && $0.matches(session) }
         }
     }
 
@@ -177,35 +178,40 @@ enum SessionInvitation: Identifiable {
 
     var connectedPlayerIDs: Set<UUID> { Set(connectionsByPlayer.keys) }
 
-    func candidate(for session: GameSession) -> OwnerConnection? {
+    func candidate(for session: GameSession, guestID: UUID? = nil) -> OwnerConnection? {
         let links = ownerConnections
-        guard let candidate = links.first(where: { $0.id == session.id && $0.state == .available }),
-              !links.contains(where: {
-                  $0.state != .available && ($0.recipient == candidate.recipient || $0.playerID == candidate.playerID)
-              }) else { return nil }
+        guard let candidate = links.first(where: {
+            $0.id == session.id && $0.guestID == guestID && $0.state == .available
+        }), !links.contains(where: {
+            $0.state != .available && ($0.recipient == candidate.recipient || $0.playerID == candidate.playerID)
+        }) else { return nil }
         return candidate
     }
 
     func updateConnection(_ snapshot: OwnerConnection) async throws {
         guard let accountID, ownerConnections.contains(snapshot),
               let session = journal.data.sessions.first(where: { $0.id == snapshot.id }),
-              snapshot.state != .available || candidate(for: session) == snapshot else {
+              snapshot.state != .available || candidate(for: session, guestID: snapshot.guestID) == snapshot else {
             throw JournalCloudError.conflict
         }
         #if DEBUG && targetEnvironment(simulator)
         if cloud == nil {
-            if snapshot.state == .available {
-                owned[snapshot.id]?.connection = OwnerConnection(id: snapshot.id, nomination: snapshot.nomination,
-                                                                recipient: snapshot.recipient, state: .pending)
+            let updated = OwnerConnection(id: snapshot.id, nomination: snapshot.nomination,
+                                          recipient: snapshot.recipient,
+                                          state: snapshot.state == .available ? .pending : .available,
+                                          guestID: snapshot.guestID)
+            if let guestID = snapshot.guestID {
+                invitations.groups[snapshot.id]?.guestConnections[guestID] = updated
             } else {
-                owned[snapshot.id]?.connection = nil
+                invitations.legacy[snapshot.id]?.connection = updated
             }
             return
         }
         #endif
         guard let cloud else { throw JournalCloudError.signedOut }
         try await changeConnection(account: accountID) {
-            try await cloud.updateConnection(snapshot, in: journal, account: accountID)
+            let source = snapshot.guestID == nil ? nil : self.groups[snapshot.id]?.id
+            try await cloud.updateConnection(snapshot, groupSource: source, in: journal, account: accountID)
         }
     }
 
@@ -310,7 +316,7 @@ enum SessionInvitation: Identifiable {
             let ownerRevision = ownerGeneration
             let latestOwned = try await cloud.reconcileOwned(in: journal, account: account)
             if matches(account, generation: generation), ownerRevision == ownerGeneration {
-                if owned != latestOwned { owned = latestOwned }
+                if invitations != latestOwned { invitations = latestOwned }
                 checkedOwned = true
             }
         } catch {
@@ -357,31 +363,60 @@ enum SessionInvitation: Identifiable {
     @ObservationIgnored var simulatedOwnerRefresh: (() -> Void)?
 
     func simulateOwner(_ sessionID: UUID, photoCount: Int?, connection: OwnerConnection? = nil,
-                       group: InvitationGroup? = nil, statuses: [UUID: InvitationStatus] = [:]) {
+                       group: InvitationGroup? = nil, statuses: [UUID: InvitationStatus] = [:],
+                       guestConnections: [UUID: OwnerConnection] = [:]) {
         precondition(cloud == nil)
-        if connection != nil { setAccount(CKRecord.ID(recordName: "synthetic-viewer")) }
-        owned[sessionID] = OwnedSessionShare(id: CKRecord.ID(recordName: "synthetic"), photoCount: photoCount,
-                                             connection: connection, group: group, invitationStatuses: statuses)
+        setAccount(CKRecord.ID(recordName: "synthetic-viewer"))
+        if let group {
+            invitations.groups[sessionID] = OwnedSessionShare(
+                id: CKRecord.ID(recordName: "synthetic-group"), photoCount: photoCount, group: group,
+                guestConnections: guestConnections, invitationStatuses: statuses
+            )
+        } else {
+            invitations.legacy[sessionID] = OwnedSessionShare(id: CKRecord.ID(recordName: "synthetic"),
+                                                              photoCount: photoCount, connection: connection,
+                                                              reservedEntryID: connection?.nomination.entryID)
+        }
         checkedOwned = true
     }
     #endif
 
     func invitationStatuses(for sessionID: UUID) -> [UUID: InvitationStatus] {
         guard checkedOwned, !offline else { return [:] }
-        return owned[sessionID]?.invitationStatuses ?? [:]
+        return groups[sessionID]?.invitationStatuses ?? [:]
+    }
+
+    func createInvitations(_ review: InvitationReview) async throws {
+        let verified = connectionsByPlayer
+        guard review.recap == SharedSessionRecap(session: review.session, playerName: journal.name),
+              review.group.guests.starts(with: review.previous?.group?.guests ?? []),
+              review.targets.values.allSatisfy({ verified[$0.playerID] == $0 }),
+              !review.additions.isEmpty else { throw JournalCloudError.conflict }
+        try await saveGroup(review.group, replacing: review.previous, session: review.session,
+                            includePhotos: review.includePhotos, targets: review.targets)
     }
 
     func saveGroup(_ group: InvitationGroup, replacing previous: OwnedSessionShare?, session: GameSession,
-                   includePhotos: Bool) async throws {
-        guard journal.data.sessions.contains(session), owned[session.id]?.settings == previous?.settings else {
+                   includePhotos: Bool, targets: [UUID: OwnerConnection] = [:]) async throws {
+        guard journal.data.sessions.contains(session), groups[session.id]?.settings == previous?.settings else {
             throw JournalCloudError.conflict
         }
         try group.validate(session: session, ownerID: journal.me.id)
         #if DEBUG && targetEnvironment(simulator)
         if cloud == nil, UITestJournal.simulatesGroupInvitations {
             let count = previous?.photoCount ?? (includePhotos ? session.photos.count : nil)
-            owned[session.id] = group.guests.isEmpty ? nil : OwnedSessionShare(
-                id: CKRecord.ID(recordName: "synthetic-group"), photoCount: count, group: group
+            var updated = group
+            for guest in updated.guests where guest.binding == nil {
+                try updated.bind(.init(shareName: guest.id.uuidString, recipientKey: UUID().uuidString), to: guest)
+            }
+            let current = groups[session.id]
+            let retained = current?.guestConnections.filter { id, link in
+                updated.guests.contains { $0.id == id && $0.suggestion?.id == link.nomination.id }
+            } ?? [:]
+            invitations.groups[session.id] = group.guests.isEmpty ? nil : OwnedSessionShare(
+                id: CKRecord.ID(recordName: "synthetic-group"), photoCount: count, group: updated,
+                guestConnections: retained,
+                invitationStatuses: current?.invitationStatuses.filter { id, _ in updated.guests.contains { $0.id == id } } ?? [:]
             )
             checkedOwned = true
             return
@@ -390,13 +425,15 @@ enum SessionInvitation: Identifiable {
         guard let cloud else { throw JournalCloudError.signedOut }
         let generation = accountGeneration
         let account = try await verifiedAccount(cloud, generation: generation)
-        guard owned[session.id]?.settings == previous?.settings else { throw JournalCloudError.conflict }
+        guard groups[session.id]?.settings == previous?.settings, journal.error == nil,
+              journal.syncAccount == nil || journal.syncAccount == CloudKitSessionSharing.opaqueKey([account.recordName])
+        else { throw JournalCloudError.conflict }
         do {
-            let result = try await cloud.saveGroup(group, replacing: previous, session: session,
+            let result = try await cloud.saveGroup(group, replacing: previous, session: session, targets: targets,
                                                    includePhotos: includePhotos, journal: journal, account: account)
             guard matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
             ownerGeneration += 1
-            owned[session.id] = result
+            invitations.groups[session.id] = result
         } catch {
             await refresh()
             throw error
@@ -406,7 +443,7 @@ enum SessionInvitation: Identifiable {
     func invitationURL(for guest: InvitationGroup.Guest, sessionID: UUID) async throws -> URL {
         #if DEBUG && targetEnvironment(simulator)
         if cloud == nil, UITestJournal.simulatesGroupInvitations,
-           owned[sessionID]?.group?.guests.contains(guest) == true {
+           groups[sessionID]?.group?.guests.contains(guest) == true {
             return URL(string: "https://example.invalid/invite/\(guest.id)")!
         }
         #endif
@@ -414,19 +451,23 @@ enum SessionInvitation: Identifiable {
         let generation = accountGeneration
         let account = try await verifiedAccount(cloud, generation: generation)
         let url = try await cloud.invitationURL(for: guest, sessionID: sessionID, account: account)
-        guard matches(account, generation: generation), owned[sessionID]?.group?.guests.contains(guest) == true else {
+        guard matches(account, generation: generation), groups[sessionID]?.group?.guests.contains(guest) == true else {
             throw JournalCloudError.conflict
         }
         return url
     }
 
     func setPhotoSharing(for id: UUID, expected: OwnedSessionShare, photos: [SessionPhoto]?) async throws {
-        guard let current = owned[id], current.settings == expected.settings else { throw JournalCloudError.conflict }
+        let collection = expected.group == nil
+            ? \CloudKitSessionSharing.OwnerInvitations.legacy : \CloudKitSessionSharing.OwnerInvitations.groups
+        guard let current = invitations[keyPath: collection][id], current.settings == expected.settings else {
+            throw JournalCloudError.conflict
+        }
         #if DEBUG && targetEnvironment(simulator)
         if cloud == nil {
-            owned[id] = OwnedSessionShare(id: expected.id, photoCount: photos?.count,
-                                          connection: expected.connection, group: expected.group,
-                                          invitationStatuses: current.invitationStatuses)
+            var updated = current
+            updated.photoCount = photos?.count
+            invitations[keyPath: collection][id] = updated
             return
         }
         #endif
@@ -436,7 +477,7 @@ enum SessionInvitation: Identifiable {
         let updated = try await cloud.setPhotoSharing(for: id, expected: expected, photos: photos, in: journal, account: account)
         guard matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
         ownerGeneration += 1
-        owned[id] = updated
+        invitations[keyPath: collection][id] = updated
     }
 
     func loadPhotos(for id: String) async {
@@ -541,7 +582,7 @@ enum SessionInvitation: Identifiable {
         accountID = account
         choices = [:]
         ownerGeneration += 1
-        owned = [:]
+        invitations = .init()
         checkedOwned = false
         setReceived([])
     }
@@ -558,85 +599,22 @@ enum SessionInvitation: Identifiable {
         generation == accountGeneration && accountID == account && !Task.isCancelled
     }
 
-    func controls(for sessionID: UUID, draft: SessionShareDraft?,
-                  recipient: OwnerConnection? = nil) async throws -> UIViewController {
+    // Only existing Apple-managed shares use the system participant controls.
+    static let managementPermissions: UICloudSharingController.PermissionOptions = [.allowPrivate, .allowReadOnly]
+
+    func controls(for sessionID: UUID) async throws -> UIViewController {
         guard let cloud else { throw JournalCloudError.signedOut }
         let generation = accountGeneration
         let account = try await verifiedAccount(cloud, generation: generation)
-        let existing = try await cloud.existingShare(for: sessionID, account: account)
-        guard matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
-        if let existing, CloudKitSessionSharing.hasInvitees(existing) {
-            // If a share appeared since the invitation preview opened, return
-            // to the owner controls instead of inviting with different options.
-            if draft != nil {
-                await refresh()
-                throw JournalCloudError.conflict
-            }
-            let controller = UICloudSharingController(share: existing, container: cloud.container)
-            controller.availablePermissions = [.allowPrivate, .allowReadOnly]
-            controller.delegate = self
-            return controller
-        }
-
-        guard let draft else {
-            owned[sessionID] = nil
+        guard let existing = try await cloud.existingShare(for: sessionID, account: account),
+              matches(account, generation: generation), existing.recordID == legacyShares[sessionID]?.id,
+              CloudKitSessionSharing.hasInvitees(existing) else {
             throw JournalCloudError.unavailable
         }
-        if let recipient {
-            // Only the explicit creation confirmation reaches this path. Resolve
-            // both shares again before authorizing the exact connected account.
-            let latest = try await cloud.reconcileOwned(in: journal, account: account)
-            guard matches(account, generation: generation), isCurrent(draft),
-                  OwnerConnection.confirmed(latest.values.compactMap(\.connection))[recipient.playerID] == recipient,
-                  connectionsByPlayer[recipient.playerID] == recipient,
-                  let session = journal.data.sessions.first(where: { $0.id == sessionID }),
-                  let invitation = recipient.invitation(in: session) else { throw JournalCloudError.conflict }
-            if let nomination = draft.source.nomination {
-                guard nomination.playerID == invitation.playerID, nomination.entryID == invitation.entryID else {
-                    throw JournalCloudError.conflict
-                }
-            }
-            let share = try await cloud.prepare(draft, account: account, recipient: recipient.recipient)
-            guard matches(account, generation: generation), let url = share.url else {
-                throw JournalCloudError.unavailable
-            }
-            let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            controller.completionWithItemsHandler = { [weak self] _, _, _, _ in
-                Task { @MainActor in await self?.refresh() }
-            }
-            return controller
-        }
-        let provider = NSItemProvider()
-        provider.suggestedName = CloudKitSessionSharing.title
-        provider.registerCKShare(container: cloud.container, allowedSharingOptions: Self.invitationOptions) { [weak self] in
-            guard let self, await self.matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
-            guard await self.isCurrent(draft) else { throw JournalCloudError.conflict }
-            return try await cloud.prepare(draft, account: account)
-        }
-        let configuration = UIActivityItemsConfiguration(itemProviders: [provider])
-        let controller = UIActivityViewController(activityItemsConfiguration: configuration)
-        controller.completionWithItemsHandler = { [weak self] _, _, _, error in
-            Task { @MainActor in
-                if let error { self?.reportOwnerError(error) }
-                self?.checkedOwned = false
-                await self?.refresh()
-            }
-        }
+        let controller = UICloudSharingController(share: existing, container: cloud.container)
+        controller.availablePermissions = Self.managementPermissions
+        controller.delegate = self
         return controller
-    }
-
-    private func isCurrent(_ draft: SessionShareDraft) -> Bool {
-        guard let session = journal.data.sessions.first(where: { $0.id == draft.sessionID }) else { return false }
-        let current = SessionShareDraft(session: session, journal: journal, nomination: draft.source.nomination,
-                                        includePhotos: draft.gallery != nil)
-        return current.recap == draft.recap && current.source.version == draft.source.version &&
-            current.source.date == draft.source.date &&
-            current.source.nomination == draft.source.nomination && current.gallery == draft.gallery
-    }
-
-    static var invitationOptions: CKAllowedSharingOptions {
-        CKAllowedSharingOptions(allowedParticipantPermissionOptions: [.readOnly],
-                                allowedParticipantAccessOptions: [.specifiedRecipientsOnly])
     }
 
     func reportOwnerError(_ error: Error) {

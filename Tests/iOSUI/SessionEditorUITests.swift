@@ -439,38 +439,45 @@ final class SessionEditorUITests: XCTestCase {
         enter("51\n", into: app.textFields["Score for Cora Moss (2)"], in: app)
         app.buttons["Winner for Cora Moss (2)"].tap()
         app.tapSaveSession()
-        let invite = app.buttons["invite-connected-player"]
+        let invite = app.buttons["invite-to-session"]
         XCTAssertTrue(invite.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        XCTAssertTrue(invite.label.contains("Cora Moss (2)"))
+        XCTAssertFalse(app.buttons["invite-connected-player"].exists)
         XCTAssertFalse(app.buttons["manage-session-access"].exists)
         attachScreenshot(of: app, named: "issue-118-saved-invite")
         invite.tap()
         XCTAssertTrue(app.navigationBars["Invite to session"].waitForExistence(timeout: 8))
-        let create = app.buttons["choose-how-to-invite"]
-        XCTAssertEqual(create.label, "Create private invitation")
-        let menu = app.buttons["invite-player"]
-        XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 6))
-        XCTAssertTrue(menu.label.contains("2. Cora Moss · Score 51"))
+        let review = app.buttons["group-invitations"]
+        let player = app.buttons["invite-player-1"]
+        XCTAssertTrue(player.label.contains("Connected"))
+        XCTAssertFalse(review.isEnabled)
+        player.tap()
+        XCTAssertTrue(app.buttons["invite-suggest-1"].isSelected)
+        XCTAssertFalse(app.textFields["invite-email-1"].exists)
+        review.tap()
+        let bar = app.navigationBars["Review invitations"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Cora Moss (2)"].exists)
+        XCTAssertTrue(app.staticTexts["“Did you play as Cora Moss?”"].exists)
+        XCTAssertTrue(app.staticTexts["Player 2 · Score 51"].exists)
         attachScreenshot(of: app, named: "issue-217-suggestion")
-        menu.tap()
-        let viewOnly = app.buttons["View only"]
-        XCTAssertTrue(viewOnly.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        viewOnly.tap()
-        XCTAssertTrue(menu.label.contains("View only"))
-        XCTAssertEqual(create.label, "Create private invitation")
+        XCTAssertEqual(app.buttons["create-invitations"].label, "Create 1 invitation")
+        bar.buttons.firstMatch.tap()
+        XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        app.buttons["invite-viewer-1"].tap()
+        review.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["View only"].exists)
+        XCTAssertFalse(app.staticTexts["“Did you play as Cora Moss?”"].exists)
+        XCTAssertEqual(app.buttons["create-invitations"].label, "Create 1 invitation")
         attachScreenshot(of: app, named: "issue-217-view-only")
-        create.tap()
-        let alert = app.alerts["Create private invitation?"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 6))
-        alert.buttons["Cancel"].tap()
-        XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        XCTAssertTrue(menu.label.contains("View only"))
-        menu.tap()
-        app.buttons["invite-player-1"].tap()
-        XCTAssertTrue(menu.label.contains("2. Cora Moss · Score 51"))
-        app.buttons["Choose someone else"].tap()
-        XCTAssertEqual(app.buttons["choose-how-to-invite"].label, "Choose how to invite")
-        XCTAssertTrue(menu.label.contains("View only"))
+        bar.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["invite-viewer-1"].isSelected)
+        app.buttons["invite-suggest-1"].tap()
+        XCTAssertTrue(app.buttons["invite-suggest-1"].isSelected)
+        XCTAssertFalse(app.buttons["Choose someone else"].exists)
+        app.navigationBars["Invite to session"].buttons.firstMatch.tap()
+        XCTAssertTrue(invite.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["manage-session-access"].exists)
     }
 
     func testContactNamesakeRequiresExplicitReuse() throws {
@@ -516,6 +523,7 @@ final class SessionEditorUITests: XCTestCase {
     func testAskForConnectionAfterAcceptance() throws {
         let (app, session) = try connectionFixture("ask")
         openSession(session, in: app)
+        app.buttons["invite-to-session"].tap()
         let ask = app.buttons["Ask to connect"]
         XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertTrue(app.staticTexts["Remember Cora Moss (2)?"].exists)

@@ -204,7 +204,7 @@ extension SessionLink {
 }
 
 struct JournalTabs: View {
-    private enum Tab: Hashable { case history, players, profile }
+    private enum Tab: Hashable { case history, players, inbox, profile }
 
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [SessionRoute] = []
@@ -217,8 +217,8 @@ struct JournalTabs: View {
     let sharing: SessionSharing
 
     var body: some View {
-        let inbox = SessionSharingAppDelegate.inbox
-        let canPrompt = inbox.invitation == nil && accepting == nil && !invitationFailed
+        let link = SessionSharingAppDelegate.inbox
+        let canPrompt = link.invitation == nil && accepting == nil && !invitationFailed
         TabView(selection: $selectedTab) {
             HistoryView(path: $historyPath, isSelected: selectedTab == .history && canPrompt && !syncOffer.isPresenting) {
                 profileNavigationID = UUID()
@@ -234,6 +234,10 @@ struct JournalTabs: View {
                 .postHogScreenView("Players")
                 .tabItem { Label("Players", systemImage: "person.2") }
                 .tag(Tab.players)
+            InboxView(sharing: sharing)
+                .tabItem { Label("Inbox", systemImage: "tray") }
+                .badge(sharing.inbox.unreadCount)
+                .tag(Tab.inbox)
             ProfileView(sync: sync, navigationID: profileNavigationID,
                         showAllSessions: selection == nil ? nil : showAllSessions) { selectedTab = .players }
                 .postHogScreenView("Me")
@@ -243,9 +247,9 @@ struct JournalTabs: View {
         }
         .environment(\.openSavedSession) { showSession(.session($0)) }
         .alert("Session invitation", isPresented: Binding(
-            get: { inbox.invitation != nil && accepting == nil && !syncOffer.isPresenting },
-            set: { if !$0 { inbox.invitation = nil } }
-        ), presenting: inbox.invitation) { invitation in
+            get: { link.invitation != nil && accepting == nil && !syncOffer.isPresenting },
+            set: { if !$0 { link.invitation = nil } }
+        ), presenting: link.invitation) { invitation in
             Button("Accept invitation") { accepting = invitation }
             Button("Not now", role: .cancel) { }
         } message: { _ in
@@ -262,6 +266,9 @@ struct JournalTabs: View {
                     .padding(24)
                     .background(.regularMaterial, in: .rect(cornerRadius: 18))
             }
+        }
+        .task(id: link.invitation?.id) {
+            if let invitation = link.invitation { await sharing.markOpenedLink(invitation) }
         }
         .task(id: accepting?.id) {
             guard let accepting else { return }

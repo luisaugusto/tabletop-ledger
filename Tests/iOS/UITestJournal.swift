@@ -69,6 +69,76 @@ enum UITestJournal {
         return true
     }
 
+    final class SyntheticInbox: InboxTransport {
+        var user = CKRecord.ID(recordName: "synthetic-viewer")
+        var items: [InboxInvitation] = []
+        var sessions: [String: ReceivedSession] = [:]
+        var error: JournalCloudError?
+        var incomplete = false
+
+        func account() async throws -> CKRecord.ID {
+            if let error { throw error }
+            return user
+        }
+
+        func invitations(account: CKRecord.ID) async throws -> InboxSnapshot {
+            guard user == account else { throw JournalCloudError.accountChanged }
+            return InboxSnapshot(invitations: items, incomplete: incomplete)
+        }
+
+        func resolve(_ item: InboxInvitation, account: CKRecord.ID) async throws -> SessionInvitation {
+            if let error { throw error }
+            guard account == user else { throw JournalCloudError.accountChanged }
+            guard items.contains(item), let session = sessions[item.recapID] else {
+                throw JournalCloudError.invalidRecord
+            }
+            return .fixture(session)
+        }
+
+        func verifyRecap(_ item: ReceivedSession, account: CKRecord.ID) async throws -> ReceivedSession {
+            if let error { throw error }
+            guard account == user else { throw JournalCloudError.accountChanged }
+            guard let session = sessions[item.id] else { throw JournalCloudError.invalidRecord }
+            return session
+        }
+
+        func add(_ game: String, from sender: String?, daysAgo: Int, reference: Date = .now) -> InboxInvitation {
+            let names = ["Sage Ash", "Kit Grove", "Laurel Hill", "Piper Oak"]
+            let entries = ["48", "63", "51", "42"].enumerated().map { index, score in
+                Entry(playerID: UUID(), score: score, isWinner: index == 1)
+            }
+            let date = Calendar.current.date(byAdding: .day, value: -daysAgo, to: reference)!
+            let session = GameSession(game: game, date: date, entries: entries)
+            let roster = Dictionary(uniqueKeysWithValues: zip(entries.map(\.playerID), names))
+            var recap = SharedSessionRecap(session: session, playerName: { roster[$0]! })
+            recap.rowIDs = entries.map { _ in UUID().uuidString }
+            let zone = CKRecordZone.ID(zoneName: "fixture", ownerName: "synthetic-owner")
+            let id = CloudKitSessionSharing.opaqueKey([game, user.recordName])
+            var received = ReceivedSession(id: id, zone: zone, recap: recap)
+            received.senderName = sender
+            sessions[id] = received
+            let address = InvitationAddress(container: "synthetic", sender: zone.ownerName, recipient: user.recordName,
+                                            id: "invite-" + id)
+            let item = InboxInvitation(address: address, url: URL(string: "https://example.invalid/\(id)")!,
+                                       recapID: id, date: date, sender: sender)
+            items.append(item)
+            return item
+        }
+    }
+
+    private static func inboxFixture(journal: JournalStore, url: URL) -> SessionSharing {
+        let transport = SyntheticInbox()
+        let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: url, inboxTransport: transport)
+        let first = transport.add("Moonlit Harbor", from: "Sage Ash", daysAgo: 0)
+        transport.items.append(first)
+        _ = transport.add("Starling Ridge", from: "Piper Oak", daysAgo: 1)
+        sharing.inbox.markRead(transport.add("Cedar Trail", from: nil, daysAgo: 3).id)
+        let previous = transport.add("Willow Ferry", from: "Ember Moss", daysAgo: 4)
+        let older = transport.add("Clover Cove", from: "Bramble Lane", daysAgo: 8)
+        sharing.simulateRefresh([previous, older].compactMap { transport.sessions[$0.recapID] })
+        return sharing
+    }
+
     static func sessionSharing(journal: JournalStore) -> SessionSharing {
         let environment = ProcessInfo.processInfo.environment
         if simulatesGroupInvitations, let addresses = environment["TABLETOP_LEDGER_TEST_RECIPIENTS"],
@@ -83,12 +153,14 @@ enum UITestJournal {
         }
         guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil,
               let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)),
+              environment["TABLETOP_LEDGER_TEST_INBOX"] == "1" ||
               environment["TABLETOP_LEDGER_TEST_INVITATION"] == "1" || environment["TABLETOP_LEDGER_TEST_GALLERY"] != nil ||
                 environment["TABLETOP_LEDGER_TEST_CONNECTIONS"] != nil ||
                 environment["TABLETOP_LEDGER_TEST_GROUP_STATUSES"] != nil else {
             return SessionSharing(journal: journal, containerID: nil)
         }
         let url = URL.temporaryDirectory.appending(path: "ui-test-removals-\(id.uuidString).json")
+        if environment["TABLETOP_LEDGER_TEST_INBOX"] == "1" { return inboxFixture(journal: journal, url: url) }
         let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: url)
         if let mode = environment["TABLETOP_LEDGER_TEST_GROUP_STATUSES"],
            let saved = journal.data.sessions.first, saved.entries.count >= 3 {

@@ -19,7 +19,8 @@ enum SessionInvitation: Identifiable {
     }
 }
 
-@MainActor @Observable final class SessionInvitationInbox {
+/// One incoming system link, separate from the account's list of requests.
+@MainActor @Observable final class IncomingShareLink {
     var invitation: SessionInvitation?
 
     func receive(_ metadata: CKShare.Metadata) {
@@ -29,7 +30,7 @@ enum SessionInvitation: Identifiable {
 }
 
 @MainActor final class SessionSharingAppDelegate: NSObject, UIApplicationDelegate {
-    static let inbox = SessionInvitationInbox()
+    static let inbox = IncomingShareLink()
 
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
@@ -102,6 +103,8 @@ enum SessionInvitation: Identifiable {
 
     private let journal: JournalStore
     private let cloud: CloudKitSessionSharing?
+    let inbox: SessionInbox
+    private let inboxTransport: InboxTransport?
     private let choiceStore: ParticipationStorage?
     private var choices: [String: ParticipationChoice] = [:]
     private var removals: SharedSessionRemovals?
@@ -111,17 +114,21 @@ enum SessionInvitation: Identifiable {
     @ObservationIgnored private var receivedGeneration = 0
     @ObservationIgnored private var worker: Task<Void, Never>?
 
-    init(journal: JournalStore, containerID: String?, removalsURL: URL? = nil, choiceStore: ParticipationStorage? = nil) {
+    init(journal: JournalStore, containerID: String?, removalsURL: URL? = nil, choiceStore: ParticipationStorage? = nil,
+         inboxTransport: InboxTransport? = nil) {
         self.journal = journal
         let cloud = containerID.map(CloudKitSessionSharing.init(containerID:))
         self.cloud = cloud
         self.choiceStore = choiceStore ?? cloud
+        self.inboxTransport = inboxTransport ?? cloud
+        inbox = SessionInbox(readURL: removalsURL?.appendingPathExtension("opened"))
+        if self.inboxTransport == nil { inbox.reset(.signedOut) }
         removals = removalsURL.map(SharedSessionRemovals.init(url:))
     }
 
     var receivedIDs: Set<String> { Set(received.map(\.id)) }
     var visibleRecaps: [(id: String, recap: SharedSessionRecap)] { received.map { ($0.id, $0.recap) } }
-    var isAvailable: Bool { cloud != nil }
+    var isAvailable: Bool { inboxTransport != nil }
 
     func participation(for session: ReceivedSession, calendar: Calendar) -> SharedParticipation? {
         SharedParticipation(id: session.id, recap: session.recap, answer: choices[session.id],
@@ -287,7 +294,10 @@ enum SessionInvitation: Identifiable {
 
     func connectivityChanged(connected: Bool) async {
         offline = !connected
-        if !connected { invalidateConnections() }
+        if !connected {
+            suspendRefresh()
+            inbox.reset(.retry)
+        }
         if connected {
             for gallery in galleries.values { gallery.retry() }
             await refresh()
@@ -295,7 +305,14 @@ enum SessionInvitation: Identifiable {
     }
 
     func movedToBackground() {
-        guard cloud != nil else { return }
+        guard inboxTransport != nil else { return }
+        suspendRefresh()
+        inbox.reset(.checking)
+    }
+
+    private func suspendRefresh() {
+        worker?.cancel()
+        worker = nil
         invalidateConnections()
     }
 
@@ -307,43 +324,47 @@ enum SessionInvitation: Identifiable {
     }
 
     func refresh() async {
-        #if DEBUG && targetEnvironment(simulator)
-        if cloud == nil { simulatedOwnerRefresh?(); return }
-        #endif
-        guard let cloud else { return }
+        guard !offline else { return }
+        guard let inboxTransport else {
+            #if DEBUG && targetEnvironment(simulator)
+            simulatedOwnerRefresh?()
+            #endif
+            return
+        }
         if let worker { await worker.value; return }
         let generation = accountGeneration
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.reload(cloud, generation: generation)
-            if generation == self.accountGeneration { self.worker = nil }
+            await self.reload(inboxTransport, generation: generation)
+            if generation == self.accountGeneration, !Task.isCancelled { self.worker = nil }
         }
         worker = task
         await task.value
     }
 
-    private func reload(_ cloud: CloudKitSessionSharing, generation: Int) async {
+    private func reload(_ transport: InboxTransport, generation: Int) async {
+        let account: CKRecord.ID
+        do {
+            account = try await verifiedAccount(transport, generation: generation)
+        } catch {
+            guard generation == accountGeneration, !Task.isCancelled else { return }
+            if SessionInbox.accountLost(error) { setAccount(nil) }
+            else {
+                invalidateConnections()
+                inbox.reset(.retry)
+            }
+            return
+        }
         var checkedReceived = false
         do {
-            let account = try await verifiedAccount(cloud, generation: generation)
-            let revision = receivedGeneration
-            do {
-                let latest = try await cloud.received(previous: received, account: account)
-                if revision == receivedGeneration, matches(account, generation: generation) {
-                    setReceived(latest)
-                    checkedReceived = true
-                    await refreshChoices()
-                }
-            } catch where CloudKitSessionSharing.accessLost(error) {
-                if revision == receivedGeneration, matches(account, generation: generation) { setReceived([]) }
-            } catch {
-                if revision == receivedGeneration, matches(account, generation: generation) { verifiedGuests = [:] }
-                // A temporary read error in the shared database need not delay owner removals.
-                if (error as? CKError)?.code == .notAuthenticated || (error as? JournalCloudError) == .accountChanged {
-                    throw error
-                }
-                try Task.checkCancellation()
+            // First reconcile shares accepted on another device. They should
+            // move to Accepted recaps without a withdrawal notice.
+            if let cloud {
+                checkedReceived = try await refreshReceived(cloud, account: account, generation: generation)
             }
+            guard matches(account, generation: generation) else { return }
+            try await inbox.refresh(using: transport, account: account) { receivedIDs }
+            guard let cloud, matches(account, generation: generation) else { return }
             let ownerRevision = ownerGeneration
             let latestOwned = try await cloud.reconcileOwned(in: journal, account: account)
             if matches(account, generation: generation), ownerRevision == ownerGeneration {
@@ -351,24 +372,110 @@ enum SessionInvitation: Identifiable {
                 checkedOwned = true
             }
         } catch {
-            guard generation == accountGeneration else { return }
+            guard generation == accountGeneration, !Task.isCancelled else { return }
             checkedOwned = false
             // Owner-side reconciliation errors don't revoke an independently
             // verified incoming request. Account loss still clears both sides.
             if !checkedReceived { verifiedGuests = [:] }
-            if (error as? CKError)?.code == .notAuthenticated || (error as? JournalCloudError) == .accountChanged {
-                setAccount(nil)
-            }
+            if SessionInbox.accountLost(error) { setAccount(nil) }
         }
     }
 
-    func accept(_ invitation: SessionInvitation) async throws -> String {
+    private func refreshReceived(_ cloud: CloudKitSessionSharing, account: CKRecord.ID, generation: Int) async throws -> Bool {
+        let revision = receivedGeneration
+        do {
+            let latest = try await cloud.received(previous: received, account: account)
+            if revision == receivedGeneration, matches(account, generation: generation) {
+                setReceived(latest)
+                await refreshChoices()
+                return true
+            }
+        } catch where CloudKitSessionSharing.accessLost(error) {
+            if revision == receivedGeneration, matches(account, generation: generation) { setReceived([]) }
+        } catch {
+            if revision == receivedGeneration, matches(account, generation: generation) { verifiedGuests = [:] }
+            // A temporary read error in the shared database need not delay owner removals.
+            if SessionInbox.accountLost(error) { throw error }
+            try Task.checkCancellation()
+        }
+        return false
+    }
+
+    /// Re-resolve on both review and consent. A sheet may remain up while
+    /// the owner withdraws access or the viewer changes accounts.
+    func openInvitation(_ item: InboxInvitation, accepting: Bool) async throws -> String? {
+        let generation = accountGeneration
+        guard let transport = inboxTransport, let account = accountID, !offline,
+              item.address.recipient == account.recordName, inbox.pending.contains(item) else {
+            throw JournalCloudError.unavailable
+        }
+        do {
+            let invitation = try await transport.resolve(item, account: account)
+            guard matches(account, generation: generation), inbox.pending.contains(item) else {
+                throw JournalCloudError.conflict
+            }
+            inbox.markRead(item.id)
+            if !accepting {
+                // A second device may already have accepted this exact share.
+                guard case .cloud(let metadata) = invitation, metadata.participantStatus == .accepted else { return nil }
+            }
+            let id = try await accept(invitation, expectedAccount: account)
+            guard id == item.recapID, matches(account, generation: generation) else {
+                throw JournalCloudError.conflict
+            }
+            return id
+        } catch {
+            if matches(account, generation: generation) {
+                if SessionInbox.accountLost(error) { accountChanged() }
+                else { inbox.failed(error, invitationID: item.id) }
+            }
+            throw error
+        }
+    }
+
+    func openRecap(_ item: ReceivedSession) async throws {
+        guard !offline, received.contains(item), let transport = inboxTransport, let account = accountID else {
+            throw JournalCloudError.unavailable
+        }
+        let generation = accountGeneration
+        do {
+            let current = try await transport.verifyRecap(item, account: account)
+            guard matches(account, generation: generation), !offline, current.id == item.id,
+                  received.contains(item) else { throw JournalCloudError.conflict }
+            setVerifiedSession(current)
+        } catch {
+            if matches(account, generation: generation) {
+                if SessionInbox.accountLost(error) { accountChanged() }
+                else {
+                    if SessionInbox.accessEnded(error), received.contains(item) {
+                        receivedGeneration += 1
+                        verifiedGuests[item.id] = nil
+                        updateVisible(received.filter { $0.id != item.id })
+                    }
+                    inbox.failed(error)
+                }
+            }
+            throw error
+        }
+    }
+
+    func markOpenedLink(_ invitation: SessionInvitation) async {
+        guard case .cloud(let metadata) = invitation, let cloud else { return }
+        if inbox.status == .checking { await refresh() }
+        guard let account = accountID, let item = inbox.pending.first(where: {
+            cloud.verifiedID(metadata, address: $0.address, account: account) == $0.recapID
+        }) else { return }
+        inbox.markRead(item.id)
+    }
+
+    func accept(_ invitation: SessionInvitation, expectedAccount: CKRecord.ID? = nil) async throws -> String {
         let session: ReceivedSession
         switch invitation {
         case .cloud(let metadata):
             guard let cloud else { throw JournalCloudError.signedOut }
             let generation = accountGeneration
             let account = try await verifiedAccount(cloud, generation: generation)
+            if let expectedAccount, expectedAccount != account { throw JournalCloudError.accountChanged }
             session = try await cloud.accept(metadata, account: account)
             try Task.checkCancellation()
             guard matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
@@ -380,13 +487,7 @@ enum SessionInvitation: Identifiable {
         #endif
         }
         try removals?.restoreToView(session.id)
-        receivedGeneration += 1
-        if let link = session.connection, link.matches(session) {
-            verifiedGuests[session.id] = link
-        } else {
-            verifiedGuests[session.id] = nil
-        }
-        updateVisible(received.filter { $0.id != session.id } + [session])
+        setVerifiedSession(session)
         await refreshChoices()
         guard receivedIDs.contains(session.id) else { throw JournalCloudError.unavailable }
         return session.id
@@ -554,8 +655,21 @@ enum SessionInvitation: Identifiable {
         updateVisible(received.filter { $0.id != id })
     }
 
+    // Accepting or reopening one recap only verifies that recap's connection.
+    private func setVerifiedSession(_ session: ReceivedSession) {
+        receivedGeneration += 1
+        inbox.accepted([session.id])
+        if let link = session.connection, link.matches(session) {
+            verifiedGuests[session.id] = link
+        } else {
+            verifiedGuests[session.id] = nil
+        }
+        updateVisible(received.filter { $0.id != session.id } + [session])
+    }
+
     private func setReceived(_ sessions: [ReceivedSession]) {
         let unique = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        inbox.accepted(Set(unique.keys))
         // Only a verified refresh can publish requests. Local removal or
         // accepting another invitation must never restore an old prompt.
         let connections = unique.compactMapValues { session -> GuestConnection? in
@@ -592,6 +706,7 @@ enum SessionInvitation: Identifiable {
     private func setAccount(_ account: CKRecord.ID?) {
         guard accountID != account || account == nil else { return }
         accountID = account
+        inbox.reset(account == nil ? .signedOut : .checking)
         choices = [:]
         ownerGeneration += 1
         owned = [:]
@@ -599,7 +714,7 @@ enum SessionInvitation: Identifiable {
         setReceived([])
     }
 
-    private func verifiedAccount(_ cloud: CloudKitSessionSharing, generation: Int) async throws -> CKRecord.ID {
+    private func verifiedAccount(_ cloud: InboxTransport, generation: Int) async throws -> CKRecord.ID {
         let account = try await cloud.account()
         try Task.checkCancellation()
         guard generation == accountGeneration else { throw JournalCloudError.accountChanged }

@@ -1,4 +1,5 @@
 import Contacts
+import CryptoKit
 import ImageIO
 import XCTest
 import SwiftUI
@@ -579,6 +580,190 @@ final class ApplicationTests: XCTestCase {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    func testInboxExchangeBindsContainerAccountsAndShare() throws {
+        let container = "iCloud.app.luis.GameJournal.preview"
+        let sender = CKRecord.ID(recordName: "synthetic-owner")
+        let viewer = CKRecord.ID(recordName: "synthetic-viewer")
+        let stranger = CKRecord.ID(recordName: "synthetic-stranger")
+        let service = CloudKitSessionSharing(containerID: container)
+        let zone = service.ownerZone(sender)
+        let root = CKRecord(recordType: CloudKitSessionSharing.recapType,
+                            recordID: CKRecord.ID(recordName: "recap-synthetic", zoneID: zone))
+        let share = CloudKitSessionSharing.makeShare(root: root)
+        XCTAssertNil(service.dispatch(for: share, recipient: nil, account: sender))
+        XCTAssertNil(service.dispatch(for: share, recipient: sender, account: sender))
+        XCTAssertNil(service.dispatch(for: share, recipient: viewer, account: stranger))
+        let message = try XCTUnwrap(service.dispatch(for: share, recipient: viewer, account: sender))
+        XCTAssertNil(message.parent)
+        XCTAssertNil(message.share)
+        XCTAssertEqual(message.allKeys(), ["shareName"])
+        XCTAssertEqual(service.dispatch(for: share, recipient: viewer, account: sender)?.recordID, message.recordID)
+        XCTAssertNotEqual(service.dispatch(for: share, recipient: stranger, account: sender)?.recordID, message.recordID)
+
+        func address(_ scope: String = container, from owner: CKRecord.ID = sender, to guest: CKRecord.ID = viewer,
+                     id: String? = nil) -> InvitationAddress {
+            InvitationAddress(container: scope, sender: owner.recordName, recipient: guest.recordName,
+                              id: id ?? message.recordID.recordName)
+        }
+        let key = Curve25519.KeyAgreement.PrivateKey()
+        let link = try XCTUnwrap(URL(string: "https://www.icloud.com/share/synthetic"))
+        let sealed = try address().seal(link, for: key.publicKey.rawRepresentation)
+        XCTAssertNil(sealed.range(of: Data(link.absoluteString.utf8)))
+        XCTAssertEqual(try address().open(sealed, using: key), link)
+        XCTAssertThrowsError(try address().open(sealed, using: .init()))
+        XCTAssertThrowsError(try address(to: stranger).open(sealed, using: key))
+        XCTAssertThrowsError(try address(from: stranger).open(sealed, using: key))
+        XCTAssertThrowsError(try address(id: "invite-other").open(sealed, using: key))
+        XCTAssertThrowsError(try address("iCloud.app.luis.GameJournal").open(sealed, using: key))
+        XCTAssertThrowsError(try address().open(sealed.dropLast(), using: key))
+        let foreign = try address().seal(XCTUnwrap(URL(string: "https://icloud.com.example.invalid/")),
+                                         for: key.publicKey.rawRepresentation)
+        XCTAssertThrowsError(try address().open(foreign, using: key))
+
+        let sharedZone = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: sender.recordName)
+        let rootID = CKRecord.ID(recordName: root.recordID.recordName, zoneID: sharedZone)
+        let shareID = CKRecord.ID(recordName: share.recordID.recordName, zoneID: sharedZone)
+        func matches(_ owner: CKRecord.ID?, _ user: CKRecord.ID, _ id: CKRecord.ID,
+                     _ scope: String = container) -> Bool {
+            address().matches(containerID: scope, account: viewer, share: id, root: rootID, owner: owner, viewer: user)
+        }
+        XCTAssertTrue(matches(sender, viewer, shareID))
+        XCTAssertFalse(matches(nil, viewer, shareID))
+        XCTAssertFalse(matches(stranger, viewer, shareID))
+        XCTAssertFalse(matches(sender, stranger, shareID))
+        XCTAssertFalse(matches(sender, viewer, shareID, "iCloud.app.luis.GameJournal"))
+        XCTAssertFalse(matches(sender, viewer, CKRecord.ID(recordName: "another", zoneID: sharedZone)))
+        XCTAssertFalse(matches(sender, viewer, share.recordID))
+    }
+
+    func testInboxPendingReadStateAndOneOffAcceptance() async throws {
+        let file = try scratch().appending(path: "viewer.json")
+        let (journal, _, _) = try fixture(journalURL: file)
+        let original = try Data(contentsOf: file)
+        let transport = UITestJournal.SyntheticInbox()
+        let path = try scratch().appending(path: "removals")
+        let one = transport.add("Oak Path", from: "Ash", daysAgo: 1)
+        let two = transport.add("Riverstone", from: nil, daysAgo: 0)
+        transport.items.append(one)
+        let service = SessionSharing(journal: journal, containerID: nil, removalsURL: path, inboxTransport: transport)
+        await service.refresh()
+        XCTAssertEqual(service.inbox.pending, [two, one])
+        XCTAssertEqual(service.inbox.unreadCount, 2)
+        let review = try await service.openInvitation(one, accepting: false)
+        XCTAssertNil(review)
+        XCTAssertTrue(service.received.isEmpty)
+        XCTAssertEqual(service.inbox.unreadCount, 1)
+        service.movedToBackground()
+        XCTAssertTrue(service.inbox.pending.isEmpty)
+        await service.refresh()
+        XCTAssertEqual(service.inbox.pending, [two, one])
+        let reopened = SessionSharing(journal: journal, containerID: nil, removalsURL: path, inboxTransport: transport)
+        await reopened.refresh()
+        XCTAssertFalse(reopened.inbox.isUnread(one))
+        XCTAssertTrue(reopened.inbox.isUnread(two))
+        let id = try await reopened.openInvitation(one, accepting: true)
+        XCTAssertEqual(id, one.recapID)
+        await reopened.refresh()
+        XCTAssertEqual(reopened.inbox.pending, [two])
+        XCTAssertEqual(reopened.received.map(\.recap.game), ["Oak Path"])
+        XCTAssertTrue(reopened.confirmedPlays(calendar: .current).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        do {
+            _ = try await reopened.openInvitation(one, accepting: true)
+            XCTFail("An old review cannot accept a second time")
+        } catch { XCTAssertEqual(error as? JournalCloudError, .unavailable) }
+        XCTAssertEqual(reopened.received.count, 1)
+    }
+
+    func testInboxPartialRefreshAndAcceptanceOnAnotherDevice() async throws {
+        let (journal, _, _) = try fixture()
+        let transport = UITestJournal.SyntheticInbox()
+        let one = transport.add("River", from: "Aster", daysAgo: 1)
+        let two = transport.add("Forest", from: nil, daysAgo: 0)
+        let service = SessionSharing(journal: journal, containerID: nil, inboxTransport: transport)
+        await service.refresh()
+        XCTAssertEqual(service.inbox.unreadCount, 2)
+
+        // One request failed. Don't expose a stale row or report a withdrawal.
+        transport.incomplete = true
+        transport.items = [one]
+        await service.refresh()
+        XCTAssertEqual(service.inbox.pending, [one])
+        XCTAssertEqual(service.inbox.status, .retry)
+        transport.incomplete = false
+        transport.items = [two, one]
+        await service.refresh()
+        XCTAssertEqual(service.inbox.unreadCount, 2)
+
+        service.simulateRefresh([try XCTUnwrap(transport.sessions[one.recapID])])
+        transport.items = [two]
+        await service.refresh()
+        XCTAssertEqual(service.inbox.status, .ready)
+        XCTAssertEqual(service.inbox.pending, [two])
+        XCTAssertEqual(service.receivedIDs, [one.recapID])
+        transport.error = .offline
+        await service.refresh()
+        XCTAssertTrue(service.inbox.pending.isEmpty)
+        transport.error = nil
+        await service.connectivityChanged(connected: true)
+        XCTAssertEqual(service.inbox.pending, [two])
+        service.accountChanged()
+        XCTAssertTrue(service.inbox.pending.isEmpty)
+        XCTAssertTrue(service.received.isEmpty)
+    }
+
+    func testInboxLosesAccessOnWithdrawalReconnectAndAccountChange() async throws {
+        let (journal, _, _) = try fixture()
+        let transport = UITestJournal.SyntheticInbox()
+        let viewer = transport.user
+        let one = transport.add("North Woods", from: "Orchid", daysAgo: 0)
+        let two = transport.add("Brook", from: nil, daysAgo: 1)
+        let service = SessionSharing(journal: journal, containerID: nil, inboxTransport: transport)
+        await service.refresh()
+        _ = try await service.openInvitation(one, accepting: false)
+        transport.items.removeAll { $0 == one }
+        do {
+            _ = try await service.openInvitation(one, accepting: true)
+            XCTFail("Withdrawn during review")
+        } catch { XCTAssertEqual(error as? JournalCloudError, .invalidRecord) }
+        XCTAssertTrue(service.received.isEmpty)
+        XCTAssertEqual(service.inbox.pending, [two])
+        XCTAssertEqual(service.inbox.status, .withdrawn)
+
+        await service.connectivityChanged(connected: false)
+        XCTAssertTrue(service.inbox.pending.isEmpty)
+        transport.items = []
+        await service.connectivityChanged(connected: true)
+        XCTAssertEqual(service.inbox.unreadCount, 0)
+        transport.items = [two, two]
+        await service.refresh()
+        XCTAssertEqual(service.inbox.unreadCount, 1)
+        transport.user = CKRecord.ID(recordName: "synthetic-stranger")
+        do {
+            _ = try await service.openInvitation(two, accepting: false)
+            XCTFail("Stale viewer")
+        } catch { XCTAssertEqual(error as? JournalCloudError, .accountChanged) }
+        await service.refresh()
+        XCTAssertTrue(service.inbox.pending.isEmpty)
+        transport.user = viewer
+        await service.refresh()
+        _ = try await service.openInvitation(two, accepting: true)
+        XCTAssertEqual(service.received.count, 1)
+        let accepted = try XCTUnwrap(service.received.first)
+        try await service.openRecap(accepted)
+        transport.sessions.removeValue(forKey: two.recapID)
+        do {
+            try await service.openRecap(accepted)
+            XCTFail("A stale recap must be removed before opening")
+        } catch { XCTAssertEqual(error as? JournalCloudError, .invalidRecord) }
+        XCTAssertTrue(service.received.isEmpty)
+        XCTAssertEqual(service.inbox.status, .withdrawn)
+        transport.error = .signedOut
+        await service.refresh()
+        XCTAssertEqual(service.inbox.status, .signedOut)
+        XCTAssertTrue(service.inbox.pending.isEmpty)
+    }
+
     private final class SyntheticParticipationStore: ParticipationStorage {
         var saved: [String: ParticipationChoice] = [:]
         var offline = false

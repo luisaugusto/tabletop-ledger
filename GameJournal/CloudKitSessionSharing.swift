@@ -8,6 +8,8 @@ struct ReceivedSession: Identifiable, Equatable {
     let recap: SharedSessionRecap
     let rootID: CKRecord.ID?
     var connection: GuestConnection?
+    var shareID: CKRecord.ID?
+    var senderName: String?
 
     init(id: String, zone: CKRecordZone.ID, recap: SharedSessionRecap, recipientKey: String? = nil,
          rootID: CKRecord.ID? = nil) {
@@ -253,7 +255,7 @@ struct SessionShareDraft {
         invitation.source.gallery = draft.gallery.map { SharedGalleryGrant(shareName: share.recordID.recordName, snapshot: $0) }
         let saved = try await saveHierarchy(root: root, source: source, recap: invitation.recap, stamp: invitation.source,
                                             photos: draft.gallery?.photos ?? [], records: records,
-                                            newShare: share, account: account)
+                                            newShare: share, recipient: recipient, account: account)
         guard let savedShare = saved[share.recordID] as? CKShare else { throw JournalCloudError.invalidRecord }
         return try Self.privateShare(savedShare)
     }
@@ -268,7 +270,8 @@ struct SessionShareDraft {
     // same conflict-checked operation. Hiding a key alone would leave access.
     private func saveHierarchy(root: CKRecord, source: CKRecord, recap: SharedSessionRecap,
                                stamp: SessionShareDraft.Source, photos: [SessionPhoto], records: [String: CKRecord],
-                               newShare: CKShare? = nil, account: CKRecord.ID) async throws -> [CKRecord.ID: CKRecord] {
+                               newShare: CKShare? = nil, recipient: CKRecord.ID? = nil,
+                               account: CKRecord.ID) async throws -> [CKRecord.ID: CKRecord] {
         let staging = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: staging) }
         let previous = try? self.source(from: source)
@@ -280,10 +283,16 @@ struct SessionShareDraft {
             try validateOwner(of: marker, account: account)
             changes.deleting.append(marker.recordID)
         }
-        if let newShare { changes.saving.append(newShare) }
+        if let newShare {
+            changes.saving.append(newShare)
+            if let request = dispatch(for: newShare, recipient: recipient, account: account) {
+                changes.saving.append(request)
+            }
+        }
         try await requireAccount(account)
         let result = try await modify(changes.saving, deleting: changes.deleting, in: container.privateCloudDatabase)
         try await requireAccount(account)
+        if recipient != nil { Task { await deliver(Array(result.values), account: account) } }
         return result
     }
 
@@ -393,6 +402,7 @@ struct SessionShareDraft {
             _ = try await modify([], deleting: deletes, in: database)
         }
 
+        await deliver(Array(records.values), account: account)
         var owned: [UUID: OwnedSessionShare] = [:]
         var roots: [(UUID, CKRecord, CKRecord.ID)] = []
         for session in journal.data.sessions {
@@ -513,12 +523,8 @@ struct SessionShareDraft {
                 let records = try await self.records(in: zone, database: database)
                 let roots = records.values.filter { $0.recordType == Self.recapType && $0.share != nil }
                 // CloudKit can omit CKShare records from zone changes. Verify the
-                // current participant on the share before exposing any proposal.
-                let ids = roots.compactMap { root -> CKRecord.ID? in
-                    guard let id = root.share?.recordID, records[id.recordName] == nil,
-                          Self.requiresParticipant(root) else { return nil }
-                    return id
-                }
+                // current participant before listing any accepted recap.
+                let ids = Array(Set(roots.compactMap { $0.share?.recordID }))
                 var shares: [CKRecord.ID: Result<CKRecord, Error>] = [:]
                 for start in stride(from: 0, to: ids.count, by: 200) {
                     let batch = Array(ids[start...].prefix(200))
@@ -526,10 +532,20 @@ struct SessionShareDraft {
                 }
                 var visible: [ReceivedSession] = []
                 for root in roots {
-                    guard let id = root.share?.recordID else { continue }
-                    let share: CKRecord?
-                    do { share = try records[id.recordName] ?? shares[id]?.get() }
-                    catch where Self.accessLost(error) { continue }
+                    guard let id = root.share?.recordID, let result = shares[id] else { continue }
+                    // Keep a transient miss local to this share. It must not
+                    // resurrect another share revoked in the same owner zone.
+                    let share: CKRecord
+                    do { share = try result.get() }
+                    catch {
+                        if SessionInbox.accountLost(error) { throw error }
+                        if !Self.accessLost(error),
+                           var cached = previous.first(where: { $0.shareID == id && $0.rootID == root.recordID }) {
+                            cached.connection = nil
+                            visible.append(cached)
+                        }
+                        continue
+                    }
                     if var session = try? receivedSession(from: root, share: share, account: account) {
                         session.connection = try? await guestConnection(for: session, recapShare: share as? CKShare,
                                                                         account: account)
@@ -540,6 +556,7 @@ struct SessionShareDraft {
             } catch where Self.accessLost(error) {
                 continue
             } catch {
+                if SessionInbox.accountLost(error) { throw error }
                 // A temporary failure in one zone must not resurrect shares removed in other zones.
                 received += previous.filter { $0.zone == zone }.map { session in
                     var cached = session
@@ -555,10 +572,15 @@ struct SessionShareDraft {
     func accept(_ metadata: CKShare.Metadata, account: CKRecord.ID) async throws -> ReceivedSession {
         guard metadata.containerIdentifier == containerID, metadata.share.publicPermission == .none,
               metadata.participantRole == .privateUser, metadata.participantPermission == .readOnly,
-              let rootID = metadata.hierarchicalRootRecordID, Self.isRecapID(rootID) else {
+              let rootID = metadata.hierarchicalRootRecordID, Self.isRecapID(rootID),
+              metadata.share.recordID.zoneID == rootID.zoneID else {
             throw JournalCloudError.invalidRecord
         }
 
+        if let viewer = metadata.share.currentUserParticipant?.userIdentity.userRecordID,
+           viewer != account, viewer.recordName != CKCurrentUserDefaultName {
+            throw JournalCloudError.accountChanged
+        }
         try await requireAccount(account)
         if metadata.participantStatus == .pending {
             do { _ = try await container.accept(metadata) }
@@ -581,7 +603,7 @@ struct SessionShareDraft {
         let database = container.sharedCloudDatabase
         let root = try await database.record(for: id)
         guard root.share?.recordID == shareID else { throw JournalCloudError.invalidRecord }
-        let share = Self.requiresParticipant(root) ? try await database.record(for: shareID) : nil
+        let share = try await database.record(for: shareID)
         try await requireAccount(account)
         var session = try receivedSession(from: root, share: share, account: account)
         session.connection = try? await guestConnection(for: session, recapShare: share as? CKShare, account: account)
@@ -590,10 +612,6 @@ struct SessionShareDraft {
     }
 
     private static let guestSuffix = "-guest-"
-
-    private static func requiresParticipant(_ root: CKRecord) -> Bool {
-        root.recordID.recordName.contains(guestSuffix) || (try? recap(from: root))?.proposal != nil
-    }
 
     // Multiple deliveries of one group session have a single account-scoped
     // identity. A fresh invitation still needs a matching fresh proposal ID.
@@ -607,25 +625,28 @@ struct SessionShareDraft {
         opaqueKey([shareID.recordName, participantID])
     }
 
-    private func receivedSession(from root: CKRecord, share: CKRecord?, account: CKRecord.ID) throws -> ReceivedSession {
+    private func receivedSession(from root: CKRecord, share record: CKRecord, account: CKRecord.ID) throws -> ReceivedSession {
         guard let shareID = root.share?.recordID, shareID.zoneID == root.recordID.zoneID else {
             throw JournalCloudError.invalidRecord
         }
         let id = Self.receivedID(root: root.recordID, share: shareID, containerID: containerID, account: account)
         let recap = try Self.recap(from: root)
-        var recipientKey: String?
-        if Self.requiresParticipant(root) {
-            guard let share, share.recordID == shareID,
-                  let viewer = try Self.privateShare(share).currentUserParticipant,
-                  viewer.role == .privateUser, viewer.permission == .readOnly, viewer.acceptanceStatus == .accepted,
-                  !viewer.participantID.isEmpty,
-                  viewer.userIdentity.userRecordID.map({ $0 == account || $0.recordName == CKCurrentUserDefaultName }) ?? true else {
-                throw JournalCloudError.invalidRecord
-            }
-            recipientKey = Self.recipientKey(shareID: shareID, participantID: viewer.participantID)
+        guard record.recordID == shareID else { throw JournalCloudError.invalidRecord }
+        let share = try Self.privateShare(record)
+        guard let viewer = share.currentUserParticipant,
+              viewer.role == .privateUser, viewer.permission == .readOnly, viewer.acceptanceStatus == .accepted,
+              !viewer.participantID.isEmpty else {
+            throw JournalCloudError.invalidRecord
         }
-        return ReceivedSession(id: id, zone: root.recordID.zoneID, recap: recap,
-                               recipientKey: recipientKey, rootID: root.recordID)
+        if let user = viewer.userIdentity.userRecordID, user != account, user.recordName != CKCurrentUserDefaultName {
+            throw JournalCloudError.accountChanged
+        }
+        let key = Self.recipientKey(shareID: shareID, participantID: viewer.participantID)
+        var session = ReceivedSession(id: id, zone: root.recordID.zoneID, recap: recap,
+                                      recipientKey: key, rootID: root.recordID)
+        session.shareID = shareID
+        session.senderName = Self.displayName(share.owner.userIdentity)
+        return session
     }
 
     // One private, unshared record per account-scoped share ID. Read by ID in
@@ -780,7 +801,8 @@ struct SessionShareDraft {
             try Task.checkCancellation()
             let (changes, deletions, nextToken, moreComing) = try await database.recordZoneChanges(
                 inZoneWith: zone, since: token,
-                desiredKeys: [Self.recapField, Self.sourceField, CKRecord.SystemFieldKey.parent, CKRecord.SystemFieldKey.share], resultsLimit: 200
+                desiredKeys: [Self.recapField, Self.sourceField, Self.dispatchField,
+                              CKRecord.SystemFieldKey.parent, CKRecord.SystemFieldKey.share], resultsLimit: 200
             )
             for (id, result) in changes {
                 do { records[id.recordName] = try result.get().record }
@@ -974,6 +996,7 @@ extension CloudKitSessionSharing {
             let key = Self.recipientKey(shareID: share.recordID, participantID: participant.participantID)
             try group.bind(.init(shareName: share.recordID.recordName, recipientKey: key), to: guest)
             additions += [root, share]
+            if let request = dispatch(for: share, recipient: user, account: account) { additions.append(request) }
         }
         return additions
     }
@@ -1131,6 +1154,7 @@ extension CloudKitSessionSharing {
                   let share = try? Self.privateShare(record) else { continue }
             owned.invitationStatuses[guest.id] = Self.authorizedParticipant(guest, share: share)?.status
         }
+        if !additions.isEmpty { Task { await deliver(Array(saved.values), account: account) } }
         return owned
     }
 
@@ -1138,7 +1162,7 @@ extension CloudKitSessionSharing {
                                draft: SessionShareDraft, records: [String: CKRecord], additions: [CKRecord],
                                staging: URL) async throws -> (saving: [CKRecord], deleting: [CKRecord.ID]) {
         guard let group = stamp.group else { throw JournalCloudError.invalidRecord }
-        var saving = additions.filter { $0 is CKShare }
+        var saving = additions.filter { $0 is CKShare || $0.recordType == Self.dispatchType }
         var deleting: [CKRecord.ID] = []
         for guest in group.guests {
             let id = Self.guestRoot(guest, canonical: canonical)

@@ -99,18 +99,26 @@ enum UITestJournal {
         }
         if let mode = environment["TABLETOP_LEDGER_TEST_CONNECTIONS"],
            let saved = journal.data.sessions.first, saved.entries.count > 1 {
-            let entry = saved.entries[1]
-            let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: entry.id, playerID: entry.playerID,
-                                                         recipient: "synthetic-viewer")
-            let state: OwnerConnection.State = mode == "ask" ? .available : .connected
-            let link = OwnerConnection(id: saved.id, nomination: nomination,
-                                       recipient: CKRecord.ID(recordName: "synthetic-guest"), state: state)
-            sharing.simulateOwner(saved.id, photoCount: nil, connection: link)
+            let states: [OwnerConnection.State] = mode == "requests" ? [.available, .pending, .connected]
+                : [mode == "ask" ? .available : .connected]
+            for (session, state) in zip(journal.data.sessions, states) {
+                let entry = session.entries[1]
+                let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: entry.id, playerID: entry.playerID,
+                                                             recipient: "synthetic-viewer")
+                let link = OwnerConnection(sessionID: session.id, nomination: nomination,
+                                           recipient: CKRecord.ID(recordName: "synthetic-\(entry.playerID)"), state: state)
+                sharing.simulateOwner(session.id, photoCount: nil, connections: [link])
+            }
             if mode != "ask" {
                 var another = saved
                 another.game = "Birch Isles"
                 another.date = Calendar.current.date(byAdding: .day, value: -3, to: saved.date)!
-                var recap = SharedSessionRecap(session: another, playerName: journal.name)
+                let owner = mode == "requests" ? "Hazel Brooke" : nil
+                var recap = SharedSessionRecap(session: another) { id in
+                    if let owner, id == saved.entries[0].playerID { return owner }
+                    if owner != nil, id == saved.entries[1].playerID { return "Rowan" }
+                    return journal.name(id)
+                }
                 let proposal = SharedSessionRecap.Proposal(id: UUID(), row: 1, recipient: "synthetic-viewer")
                 let offer = SharedSessionRecap.ConnectionOffer(id: UUID(), url: URL(string: "https://example.invalid")!)
                 recap.proposal = proposal
@@ -121,7 +129,8 @@ enum UITestJournal {
                                                recipientKey: proposal.recipient, rootID: root)
                 received.connection = GuestConnection(id: received.id, root: root,
                     share: CKRecord.ID(recordName: "synthetic-link", zoneID: zone), offer: offer, proposal: proposal,
-                    player: recap.players[1], game: recap.game, day: recap.day, accepted: mode == "connected")
+                    player: recap.players[1], game: recap.game, day: recap.day, accepted: mode == "connected",
+                    ownerName: owner)
                 sharing.simulateRefresh([received])
             }
             return sharing

@@ -18,6 +18,14 @@ struct InvitationGroup: Codable, Equatable {
         fileprivate(set) var suggestion: SessionShareDraft.Nomination?
         fileprivate(set) var binding: Binding?
 
+        // The private share binding identifies the invitee, even when two
+        // suggestions have identical names. View-only guests have no nomination.
+        var nomination: SessionShareDraft.Nomination? {
+            guard let binding, var nomination = suggestion else { return nil }
+            nomination.recipient = binding.recipientKey
+            return nomination
+        }
+
         func row(in session: GameSession) -> Int? {
             guard let suggestion else { return nil }
             return session.entries.firstIndex {
@@ -28,8 +36,10 @@ struct InvitationGroup: Codable, Equatable {
         func recap(from preview: SharedSessionRecap, session: GameSession) -> SharedSessionRecap {
             var recap = preview
             recap.proposal = nil
+            recap.connectionOffer = nil
             if let binding, let suggestion, let row = row(in: session) {
                 recap.proposal = .init(id: suggestion.id, row: row, recipient: binding.recipientKey)
+                recap.connectionOffer = suggestion.connection?.offer
             }
             return recap
         }
@@ -89,6 +99,13 @@ struct InvitationGroup: Codable, Equatable {
             throw JournalCloudError.conflict
         }
         guests[index].binding = binding
+    }
+
+    mutating func setConnection(_ connection: ConnectionBinding?, for guest: Guest) throws {
+        guard let index = guests.firstIndex(of: guest), guest.nomination != nil else {
+            throw JournalCloudError.conflict
+        }
+        guests[index].suggestion?.connection = connection
     }
 
     func reservation(for entry: Entry, except guest: Guest) -> Guest? {

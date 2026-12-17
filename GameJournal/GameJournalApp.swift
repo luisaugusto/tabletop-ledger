@@ -238,6 +238,7 @@ struct JournalTabs: View {
                         showAllSessions: selection == nil ? nil : showAllSessions) { selectedTab = .players }
                 .postHogScreenView("Me")
                 .tabItem { Label("Me", systemImage: "person.crop.circle") }
+                .badge(sharing.incomingConnections.count)
                 .tag(Tab.profile)
         }
         .environment(\.openSavedSession) { showSession(.session($0)) }

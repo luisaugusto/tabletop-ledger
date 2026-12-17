@@ -429,12 +429,24 @@ import Foundation
         let sync = JournalSync(store: store, cloud: cloud)
         var session = GameSession(game: "Synthetic journal A", entries: [Entry(playerID: store.me.id)])
         try store.save(session, players: [])
+        cloud.accountError = .offline
+        await sync.refresh(checkAccount: true)
+        try check(sync.status == .off && sync.accountCheck == .failure(.offline) && cloud.dataRequests.isEmpty,
+                  "Setup explains offline verification without activating sync or reading cloud data")
+        cloud.accountError = nil
         cloud.account = nil
         await sync.refresh(checkAccount: true)
         try check(!sync.canChange && sync.status == .signedOut && !store.syncEnabled, "Signed-out devices stay local")
+        do {
+            try await sync.turnOn(expectedAccount: accountA)
+            throw Failure(errorDescription: "A confirmation after sign-out must report the reason")
+        } catch JournalCloudError.signedOut {}
+        try check(!store.syncEnabled && store.data.sessions == [session], "Sign-out during setup preserves the save")
 
         cloud.account = accountA
         await sync.accountChanged()
+        try check(sync.verifiedAccount == accountA && cloud.dataRequests.isEmpty,
+                  "A recovered account check can be confirmed without sending journal data")
         cloud.account = accountB
         do {
             try await sync.turnOn(expectedAccount: accountA)

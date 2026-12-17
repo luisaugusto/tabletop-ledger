@@ -148,7 +148,9 @@ enum JournalSyncStatus: Equatable {
 @MainActor @Observable final class JournalSync {
     private(set) var status: JournalSyncStatus
     private(set) var isConfirmingAccount = false
-    private(set) var verifiedAccount: String?
+    // Settings stays off after a failed check. Keep the reason for the first-save recovery message.
+    private(set) var accountCheck: Result<String, JournalCloudError>?
+    var verifiedAccount: String? { try? accountCheck?.get() }
     private var lastDiagnostic: JournalSyncDiagnostic?
 
     var previewDiagnostic: JournalSyncDiagnostic? {
@@ -191,13 +193,18 @@ enum JournalSyncStatus: Equatable {
 
     func accountChanged() async {
         stopWork()
-        verifiedAccount = nil
+        accountCheck = nil
         status = store.syncEnabled ? .syncing : .off
         await refresh()
     }
 
     func turnOn(expectedAccount: String?) async throws {
-        guard canChange, !store.syncEnabled else { return }
+        guard !store.syncEnabled else { return }
+        guard canChange else {
+            // The account can become unavailable while a confirmation is on screen.
+            if case .failure(let error) = accountCheck { throw error }
+            return
+        }
         stopWork()
         checksAccount = true
         isConfirmingAccount = true
@@ -208,7 +215,7 @@ enum JournalSyncStatus: Equatable {
             let account = try await verifyAccount()
             try Task.checkCancellation()
             guard generation == attempt else { throw JournalCloudError.accountChanged }
-            verifiedAccount = account
+            accountCheck = .success(account)
             if let expectedAccount, expectedAccount != account { throw JournalCloudError.accountChanged }
             step = .enableSync
             try store.enableSync(account: account)
@@ -245,7 +252,7 @@ enum JournalSyncStatus: Equatable {
         var step = JournalSyncStep.verifyAccount
         do {
             let account = try await verifyAccount()
-            verifiedAccount = account
+            accountCheck = .success(account)
             guard store.syncEnabled else { status = .off; return }
             if status != .upToDate || syncedRevision != store.localRevision { status = .syncing }
             repeat {
@@ -334,7 +341,7 @@ enum JournalSyncStatus: Equatable {
     }
 
     private func report(_ error: Error, step: JournalSyncStep) {
-        verifiedAccount = nil
+        accountCheck = .failure(error as? JournalCloudError ?? .unavailable)
         if case SessionPhotoError.limit = error {
             lastDiagnostic = nil
             status = .photoLimit

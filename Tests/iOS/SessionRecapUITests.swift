@@ -830,6 +830,37 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(game.label.contains("No games played yet"))
     }
 
+    func testSharedStatsActionsAtAccessibilityTextSize() throws {
+        let app = try launch(journalWith: [], invitation: true, proposePlayer: true,
+                             textSize: .accessibilityExtraExtraExtraLarge)
+        defer { app.terminate() }
+        let accept = app.alerts["Session invitation"].buttons["Accept invitation"]
+        XCTAssertTrue(accept.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        accept.tap()
+        let count = app.buttons["count-shared-session"]
+        XCTAssertTrue(count.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.revealBySwipingUp(count, maxSwipes: 4))
+        count.tap()
+
+        func tapAction(_ identifier: String, label: String) {
+            let button = app.buttons[identifier]
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.revealBySwipingUp(button, maxSwipes: 4))
+            XCTAssertEqual(button.label, label)
+            XCTAssertGreaterThan(button.frame.height, 50, "The button should grow with the text")
+            XCTAssertLessThanOrEqual(button.frame.width, app.frame.width)
+            capture(identifier)
+            button.tap()
+        }
+
+        tapAction("stop-counting", label: "Stop counting in my stats")
+        tapAction("review-player", label: "Review suggested player")
+        let decline = app.buttons["decline-participation"]
+        XCTAssertTrue(app.revealBySwipingUp(decline, maxSwipes: 4))
+        decline.tap()
+        XCTAssertTrue(app.buttons["review-player"].waitForExistence(timeout: 5))
+    }
+
     func testParticipationRequiresConfirmationAndDuplicateReview() throws {
         let logged = makeSession(game: "Lantern Grove", scores: ["51", "43"], winners: [0], daysEarlier: 1)
         let app = try launch(journalWith: [logged], invitation: true, proposePlayer: true)
@@ -852,6 +883,7 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Games played"].value as? String, "1")
         recent.tap()
         XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(review.frame.height, 44)
         review.tap()
         let count = app.buttons["count-shared-session"]
         XCTAssertTrue(app.revealBySwipingUp(count, maxSwipes: 2))
@@ -860,7 +892,9 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(warning.waitForExistence(timeout: 5))
         capture("review-duplicate")
         warning.buttons["Count both"].tap()
-        XCTAssertTrue(app.buttons["stop-counting"].waitForExistence(timeout: 5))
+        let stop = app.buttons["stop-counting"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
         capture("counted-play")
         detail.buttons["Back"].tap()
         let games = app.buttons["Games played"]
@@ -877,8 +911,9 @@ final class SessionRecapUITests: XCTestCase {
         capture("game-results")
         shared.tap()
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
-        app.buttons["stop-counting"].tap()
+        stop.tap()
         XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["shared-game"].label, logged.game)
         detail.buttons["BackButton"].tap()
         XCTAssertTrue(app.staticTexts["1 session, 100% win rate"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["game-session"].exists)
@@ -943,10 +978,12 @@ final class SessionRecapUITests: XCTestCase {
 
     private func launch(journalWith sessions: [GameSession], analytics: String? = nil,
                         invitation: Bool = false, proposePlayer: Bool = false, gallery: String? = nil,
-                        groupRoster: [Player]? = nil, groupInvitation: JournalData? = nil) throws -> XCUIApplication {
+                        groupRoster: [Player]? = nil, groupInvitation: JournalData? = nil,
+                        textSize: UIContentSizeCategory? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         let fixture = JournalData(players: groupRoster ?? players, sessions: sessions)
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize.rawValue] }
         app.launchEnvironment = [
             "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(fixture).base64EncodedString(),
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString

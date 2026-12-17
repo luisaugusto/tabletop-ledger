@@ -236,7 +236,7 @@ struct JournalTabs: View {
                 .tag(Tab.players)
             InboxView(sharing: sharing)
                 .tabItem { Label("Inbox", systemImage: "tray") }
-                .badge(sharing.inbox.unreadCount)
+                .badge(sharing.unreadCount)
                 .tag(Tab.inbox)
             ProfileView(sync: sync, navigationID: profileNavigationID,
                         showAllSessions: selection == nil ? nil : showAllSessions) { selectedTab = .players }
@@ -907,6 +907,7 @@ struct SessionDetail: View {
     @State private var savedSessionID: UUID?
     let sessionID: UUID
     var keepsNavigationAfterEdit = false
+    var playerRequestID: String?
     private var session: GameSession? { store.data.sessions.first { $0.id == sessionID } }
     var body: some View {
         Group {
@@ -926,6 +927,7 @@ struct SessionDetail: View {
                            let problem = syncOffer.problem {
                             SyncOfferProblem(status: problem) { syncOffer.problem = nil }
                         }
+                        HostPlayerRequests(sessionID: sessionID, requestID: playerRequestID)
                         OwnerSessionSharingRow(session: session) { requestPreview(.invite) }
                         if !session.expansions.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {

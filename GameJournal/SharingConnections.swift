@@ -164,6 +164,7 @@ extension CloudKitSessionSharing {
         let draft = SessionShareDraft(session: session, journal: journal, keepingDay: recap.day, nomination: nomination)
         var published = recap
         published.photoIDs = nil
+        published.matches = nil
         guard journal.syncAccount == nil || journal.syncAccount == Self.opaqueKey([account.recordName]),
               journal.data.players.contains(where: { $0.id == nomination.playerID && !$0.isMe }),
               published == (published.rowIDs == nil ? draft.recap : draft.recap(for: share.recordID)),

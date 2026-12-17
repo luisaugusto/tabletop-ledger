@@ -4,6 +4,11 @@ struct InboxView: View {
     let sharing: SessionSharing
     @State private var review: InboxInvitation?
     @State private var detail: String?
+    private struct RequestDestination: Hashable {
+        let sessionID: UUID
+        let requestID: String
+    }
+    @State private var reviewSession: RequestDestination?
     @State private var checking = false
     @Environment(\.calendar) private var calendar
     @ScaledMetric private var headerHeight: CGFloat = 147
@@ -25,6 +30,20 @@ struct InboxView: View {
                     header
                     VStack(alignment: .leading, spacing: 24) {
                         status
+                        if !sharing.playerRequests.isEmpty {
+                            section("Player requests", items: sharing.playerRequests) { request in
+                                Button {
+                                    inbox.markRead(request.id)
+                                    reviewSession = RequestDestination(sessionID: request.sessionID, requestID: request.id)
+                                } label: {
+                                    let day = request.date.formatted(.dateTime.month(.abbreviated).day())
+                                    InboxRow(title: Text(verbatim: request.game),
+                                             subtitle: Text("\(request.guestName) · \(day)"),
+                                             unread: inbox.isUnread(request), icon: "person.crop.circle.badge.questionmark")
+                                }
+                                .accessibilityIdentifier("player-request")
+                            }
+                        }
                         if !inbox.pending.isEmpty {
                             section("Pending invitations", items: inbox.pending) { item in
                                 Button { open(item) } label: {
@@ -68,6 +87,10 @@ struct InboxView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $detail) { id in ReceivedSessionView(id: id) }
+            .navigationDestination(item: $reviewSession) { target in
+                SessionDetail(sessionID: target.sessionID, playerRequestID: target.requestID)
+                    .toolbar(.hidden, for: .tabBar)
+            }
             .sheet(item: $review) { item in
                 InboxInvitationReview(item: item, sharing: sharing) { id in
                     review = nil
@@ -85,7 +108,7 @@ struct InboxView: View {
             ForestArtwork()
             VStack(alignment: .leading, spacing: 4) {
                 Text("Inbox").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                Text("\(inbox.unreadCount) unread").font(.subheadline)
+                Text("\(sharing.unreadCount) unread").font(.subheadline)
             }
             .foregroundStyle(Theme.ink)
             .padding(.horizontal, 20)
@@ -108,7 +131,7 @@ struct InboxView: View {
             case .withdrawn:
                 notice("Invitation unavailable", "The sender may have removed your access.", "envelope.badge")
             case .ready:
-                if inbox.pending.isEmpty && sharing.received.isEmpty {
+                if inbox.pending.isEmpty && sharing.received.isEmpty && sharing.playerRequests.isEmpty {
                     notice("No invitations yet", "You can review invitations addressed to your iCloud account here.", "tray")
                 }
             }

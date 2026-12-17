@@ -102,8 +102,8 @@ struct GroupInvitationView: View {
         let connections = sharing.connectionsByPlayer.filter { $0.value.invitation(in: session) != nil }
         let statuses = sharing.invitationStatuses(for: sessionID)
         let group = existing?.group ?? InvitationGroup()
-        var reserved = Set(group.guests.compactMap { $0.suggestion?.entryID })
-        if let originalEntry = original?.reservedEntryID { reserved.insert(originalEntry) }
+        let originalEntries = original?.reservedEntryIDs ?? []
+        let reserved = originalEntries.union(group.guests.compactMap { $0.suggestion?.entryID })
         let rows = session.entries.indices.filter {
             let entry = session.entries[$0]
             return entry.playerID != journal.me.id && !reserved.contains(entry.id)
@@ -228,6 +228,11 @@ struct GroupInvitationView: View {
             }
         }
         .disabled(saving)
+        .onChange(of: originalEntries) { _, reserved in
+            draft.players = draft.players.filter { !reserved.contains($0.key) }
+            review = nil
+            editing = nil
+        }
         .onChange(of: session.entries) { _, _ in
             draft.players = [:]
             review = nil
@@ -245,7 +250,7 @@ struct GroupInvitationView: View {
         }
         .sheet(item: $editing) { guest in
             PlayerSuggestionSheet(guest: guest, group: group, session: session, recap: recap,
-                                  ownerID: journal.me.id, originalEntry: original?.reservedEntryID) { updated in
+                                  ownerID: journal.me.id, originalEntries: originalEntries) { updated in
                 editing = nil
                 save(updated, session: session, previous: existing)
             }
@@ -943,17 +948,17 @@ private struct PlayerSuggestionSheet: View {
     let session: GameSession
     let recap: SharedSessionRecap
     let ownerID: UUID
-    let originalEntry: UUID?
+    let originalEntries: Set<UUID>
     let apply: (InvitationGroup) -> Void
 
     init(guest: InvitationGroup.Guest, group: InvitationGroup, session: GameSession, recap: SharedSessionRecap,
-         ownerID: UUID, originalEntry: UUID?, apply: @escaping (InvitationGroup) -> Void) {
+         ownerID: UUID, originalEntries: Set<UUID>, apply: @escaping (InvitationGroup) -> Void) {
         self.guest = guest
         self.group = group
         self.session = session
         self.recap = recap
         self.ownerID = ownerID
-        self.originalEntry = originalEntry
+        self.originalEntries = originalEntries
         self.apply = apply
         _selection = State(initialValue: guest.suggestion?.entryID)
     }
@@ -1024,7 +1029,7 @@ private struct PlayerSuggestionSheet: View {
     private func option(row: Int?) -> some View {
         let entry = row.map { session.entries[$0] }
         let reserved = entry.flatMap { group.reservation(for: $0, except: guest) }
-        let original = entry != nil && entry?.id == originalEntry
+        let original = entry.map { originalEntries.contains($0.id) } ?? false
         let unavailable = reserved != nil || original
         let selected = selection == entry?.id
         return Button { selection = entry?.id } label: {

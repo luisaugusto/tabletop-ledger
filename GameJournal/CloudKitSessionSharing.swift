@@ -10,9 +10,23 @@ struct ReceivedSession: Identifiable, Equatable {
     var connection: GuestConnection?
     var shareID: CKRecord.ID?
     var senderName: String?
+    let matchRoute: PlayerMatchRoute?
+    let matchApproved: Bool
+    var requestChecked = false
+    var pendingRequest: PlayerRequestIntent?
+
+    var canRequest: Bool {
+        matchRoute != nil && requestChecked && pendingRequest == nil &&
+            recap.proposal == nil && !recap.requestRows.isEmpty
+    }
+
+    var requestDeclined: Bool {
+        guard let matchRoute, requestChecked, pendingRequest == nil, recap.proposal == nil else { return false }
+        return recap.matches?.answers[matchRoute.answerKey] != nil
+    }
 
     init(id: String, zone: CKRecordZone.ID, recap: SharedSessionRecap, recipientKey: String? = nil,
-         rootID: CKRecord.ID? = nil) {
+         rootID: CKRecord.ID? = nil, route: PlayerMatchRoute? = nil) {
         self.id = id
         self.zone = zone
         self.rootID = rootID
@@ -20,6 +34,15 @@ struct ReceivedSession: Identifiable, Equatable {
         if recipientKey == nil || recipientKey != recap.proposal?.recipient {
             visible.proposal = nil
             visible.connectionOffer = nil
+        }
+        matchRoute = route?.recipient == recipientKey ? route : nil
+        if let matchRoute {
+            let answers = visible.matches?.answers.filter { $0.key == matchRoute.answerKey }
+            visible.matches?.answers = answers ?? [:]
+            matchApproved = visible.applyMatch(for: matchRoute)
+        } else {
+            visible.matches = nil
+            matchApproved = false
         }
         self.recap = visible
     }
@@ -80,6 +103,7 @@ struct SessionShareDraft {
     let sessionID: UUID
     let recap: SharedSessionRecap
     let source: Source
+    let requestableRows: Set<Int>
     let gallery: SessionGallerySnapshot?
     private let rowSeeds: [String]
 
@@ -94,6 +118,7 @@ struct SessionShareDraft {
         gallery = includePhotos && !session.photos.isEmpty ? SessionGallerySnapshot(session: session, journal: journal) : nil
         sessionID = session.id
         let profileID = journal.me.id
+        let players = Set(journal.data.players.filter { !$0.isMe }.map(\.id))
         // An owner’s Me ID is local to each device. Use the same canonical ID
         // as journal sync so corrections from another device retain the link.
         rowSeeds = session.entries.map { entry in
@@ -115,6 +140,10 @@ struct SessionShareDraft {
                 recap.connectionOffer = nomination.connection?.offer
             }
         }
+        requestableRows = Set(session.entries.indices.filter {
+            let entry = session.entries[$0]
+            return players.contains(entry.playerID) && entry.id != selection?.entryID
+        })
         source = Source(version: journal.version(for: .session(session.id)), date: session.date,
                         playerVersions: playerVersions, nomination: selection)
         self.recap = recap
@@ -333,7 +362,8 @@ struct SessionShareDraft {
             guard let root = records[canonical.recordName] else { continue }
             if let share = root.share {
                 roots.append((session.id, root, share.recordID))
-            } else if var recap = try? Self.recap(from: root), recap.photoIDs != nil || recap.connectionOffer != nil,
+            } else if var recap = try? Self.recap(from: root),
+                      recap.photoIDs != nil || recap.connectionOffer != nil || recap.matches != nil,
                       let stamp = records[sourceID(for: root.recordID).recordName] {
                 // Stopping a CKShare revokes access but leaves private records in the zone.
                 try validateOwner(of: root, account: account)
@@ -342,6 +372,7 @@ struct SessionShareDraft {
                 previous.gallery = nil
                 previous.nomination?.connection = nil
                 recap.connectionOffer = nil
+                recap.matches = nil
                 _ = try await saveHierarchy(root: root, source: stamp, recap: recap, stamp: previous, photos: [],
                                             records: records, account: account)
             }
@@ -370,7 +401,7 @@ struct SessionShareDraft {
             try validateOwner(of: root, account: account)
             if Self.hasInvitees(share) {
                 owned.legacy[id] = OwnedSessionShare(id: shareID, photoCount: recap.photoIDs?.count)
-            } else if recap.connectionOffer == nil {
+            } else if recap.connectionOffer == nil && recap.matches == nil {
                 continue
             }
             guard let session = journal.data.sessions.first(where: { $0.id == id }),
@@ -389,7 +420,6 @@ struct SessionShareDraft {
             let draft = SessionShareDraft(session: session, journal: journal,
                                           keepingDay: previous.date == session.date ? recap.day : nil,
                                           nomination: nomination)
-            owned.legacy[id]?.reservedEntryID = draft.source.nomination?.entryID
             if draft.source.nomination == previous.nomination, previous.date == session.date, let connection {
                 owned.legacy[id]?.connections = [connection]
             }
@@ -397,8 +427,20 @@ struct SessionShareDraft {
             // Backfill legacy shares only from the matching owner snapshot.
             var preview = recap
             preview.photoIDs = nil
+            preview.matches = nil
             let needsRows = recap.rowIDs == nil && draft.source.canReplace(previous) && preview == draft.recap
-            let updateRecap = newer || needsRows
+            var published = newer || needsRows ? draft.recap(for: shareID) : recap
+            if !Self.hasInvitees(share) {
+                published.matches = nil
+            } else if draft.source.canReplace(previous), published.rowIDs == draft.recap(for: shareID).rowIDs {
+                let active = matchRoutes(share, account: account).map { $0.route.answerKey }
+                let eligible = draft.eligibleRows(in: session, group: owned.groups[id]?.group)
+                published.updateMatches(from: recap.matches, eligible: eligible, active: Set(active))
+            }
+            owned.legacy[id]?.reservedEntryIDs = try LegacyPlayerReservations(
+                session: session, draft: draft, shareID: shareID, published: published, nomination: draft.source.nomination
+            ).entryIDs
+            let updateRecap = newer || needsRows || published.matches != recap.matches
             var next = newer ? draft.source : previous
             next.gallery = nil
             if var grant = previous.gallery, grant.shareName == shareID.recordName, grant.tokens == recap.photoIDs {
@@ -410,7 +452,6 @@ struct SessionShareDraft {
             guard updateRecap || next.gallery != previous.gallery || recap.photoIDs != next.gallery?.tokens ||
                     Set(children) != Set(expected) else { continue }
             do {
-                let published = updateRecap ? draft.recap(for: shareID) : recap
                 _ = try await saveHierarchy(root: root, source: stamp, recap: published, stamp: next,
                                             photos: session.photos, records: records, account: account)
                 if Self.hasInvitees(share) {
@@ -486,6 +527,7 @@ struct SessionShareDraft {
             }
         }
         try await requireAccount(account)
+        try await loadRequests(in: &received, account: account)
         return received
     }
 
@@ -527,8 +569,10 @@ struct SessionShareDraft {
         try await requireAccount(account)
         var session = try receivedSession(from: root, share: share, account: account)
         session.connection = try? await guestConnection(for: session, recapShare: share as? CKShare, account: account)
+        var accepted = [session]
+        try await loadRequests(in: &accepted, account: account)
         try await requireAccount(account)
-        return session
+        return accepted[0]
     }
 
     private static let guestSuffix = "-guest-"
@@ -562,8 +606,13 @@ struct SessionShareDraft {
             throw JournalCloudError.accountChanged
         }
         let key = Self.recipientKey(shareID: shareID, participantID: viewer.participantID)
+        let owner = shareID.zoneID.ownerName
+        let route = PlayerMatchRoute.verified(container: containerID, owner: owner, share: shareID,
+                                              guest: account.recordName, participant: viewer.participantID,
+                                              role: viewer.role, permission: viewer.permission,
+                                              status: viewer.acceptanceStatus)
         var session = ReceivedSession(id: id, zone: root.recordID.zoneID, recap: recap,
-                                      recipientKey: key, rootID: root.recordID)
+                                      recipientKey: key, rootID: root.recordID, route: route)
         session.shareID = shareID
         session.senderName = Self.displayName(share.owner.userIdentity)
         return session
@@ -795,6 +844,17 @@ extension CloudKitSessionSharing {
         if let stamp = records[original.recordName], try source(from: stamp).group != nil { return original }
         let additional = additionalSourceID(for: root)
         return records[root.recordName] != nil || records[additional.recordName] != nil ? additional : original
+    }
+
+    func legacyReservations(for canonical: CKRecord.ID, records: [String: CKRecord], session: GameSession,
+                            draft: SessionShareDraft, account: CKRecord.ID) throws -> LegacyPlayerReservations? {
+        guard let root = records[canonical.recordName], let share = root.share?.recordID else { return nil }
+        try validateOwner(of: root, account: account)
+        let original = records[sourceID(for: canonical).recordName]
+        if let original { try validateOwner(of: original, account: account) }
+        let nomination = try original.map(source(from:))?.nomination
+        return try LegacyPlayerReservations(session: session, draft: draft, shareID: share,
+                                            published: Self.recap(from: root), nomination: nomination)
     }
 
     func saveGroup(_ group: InvitationGroup, replacing previous: OwnedSessionShare?, session: GameSession,
@@ -1098,9 +1158,33 @@ extension CloudKitSessionSharing {
         stamp.gallery?.reconcile(SessionGallerySnapshot(session: session, journal: journal))
         let staging = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: staging) }
-        let (saving, removed) = try await groupHierarchyChanges(canonical: canonical, stamp: stamp, session: session,
-                                                                draft: draft, records: records,
-                                                                additions: additions, staging: staging)
+        // Only verified original guests get offers. New addressed participants
+        // have already been resolved by addressNewGuests.
+        var matchKeys: [UUID: Set<String>] = [:]
+        for guest in group.guests {
+            guard let binding = guest.binding else { continue }
+            if let participant = active[guest.id] {
+                let id = CKRecord.ID(recordName: binding.shareName, zoneID: canonical.zoneID)
+                let route = matchRoute(participant, share: id, account: account)
+                matchKeys[guest.id] = Set([route?.answerKey].compactMap { $0 })
+            } else if !prior.guests.contains(where: { $0.id == guest.id }) {
+                matchKeys[guest.id] = []
+            }
+        }
+        let original = try legacyReservations(for: canonical, records: records, session: session,
+                                              draft: draft, account: account)
+        var (saving, removed) = try await groupHierarchyChanges(
+            canonical: canonical, stamp: stamp, session: session, draft: draft, records: records,
+            additions: additions, staging: staging, matchKeys: matchKeys, excluding: original?.entryIDs ?? []
+        )
+        if let original, let root = records[canonical.recordName] {
+            let newlyReserved = Set(group.guests.compactMap { $0.suggestion?.entryID })
+                .subtracting(prior.guests.compactMap { $0.suggestion?.entryID })
+            if !newlyReserved.isEmpty {
+                try original.reserve(newlyReserved, on: root)
+                saving.append(root)
+            }
+        }
         deleting += removed
         var owned = OwnedSessionShare(id: sourceID, photoCount: stamp.gallery?.items.count,
                                       connections: connections, group: group)
@@ -1127,8 +1211,11 @@ extension CloudKitSessionSharing {
 
     func groupHierarchyChanges(canonical: CKRecord.ID, stamp: SessionShareDraft.Source, session: GameSession,
                                draft: SessionShareDraft, records: [String: CKRecord], additions: [CKRecord],
-                               staging: URL) async throws -> (saving: [CKRecord], deleting: [CKRecord.ID]) {
+                               staging: URL, matchKeys: [UUID: Set<String>] = [:],
+                               excluding reserved: Set<UUID> = []) async throws
+        -> (saving: [CKRecord], deleting: [CKRecord.ID]) {
         guard let group = stamp.group else { throw JournalCloudError.invalidRecord }
+        let eligible = draft.eligibleRows(in: session, group: group, excluding: reserved)
         var saving = additions.filter { $0 is CKShare || $0.recordType == Self.dispatchType }
         var deleting: [CKRecord.ID] = []
         for guest in group.guests {
@@ -1140,7 +1227,11 @@ extension CloudKitSessionSharing {
             let shareID = CKRecord.ID(recordName: binding.shareName, zoneID: id.zoneID)
             var recap = guest.recap(from: draft.recap(for: shareID), session: session)
             recap.photoIDs = stamp.gallery?.tokens
-            if try records[id.recordName].map(Self.recap(from:)) != recap {
+            let old = try records[id.recordName].map(Self.recap(from:))
+            if let active = matchKeys[guest.id] {
+                recap.updateMatches(from: old?.matches, eligible: eligible, active: active, group: true)
+            }
+            if old != recap {
                 try Self.encode(recap, into: root)
                 saving.append(root)
             }

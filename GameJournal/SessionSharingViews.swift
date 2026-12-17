@@ -544,7 +544,7 @@ struct ReceivedSessionView: View {
                         ) { row in
                             editingLink = .init(session: session, row: row, previous: links.players[row])
                         })
-                        if let link = sharing.guestConnections[id], !link.accepted, !sharing.offline {
+                        if let link = sharing.incomingConnections.first(where: { $0.id == id }) {
                             GuestConnectionPrompt(sharing: sharing, link: link)
                         }
                         if let participation {

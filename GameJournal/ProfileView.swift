@@ -32,6 +32,8 @@ struct ProfileView: View {
                                     .font(.caption)
                                     .foregroundStyle(profileSecondary)
                                     .padding(.horizontal, 4)
+                                ProfileConnectionsLink(count: sharing?.incomingConnections.count ?? 0)
+                                    .padding(.top, 4)
                             }
                             .frame(maxWidth: .infinity)
                             WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
@@ -193,6 +195,52 @@ struct AnalyticsConsentPrompt: View {
                 Text(detail)
             }
         }
+    }
+}
+
+private struct ProfileConnectionsLink: View {
+    let count: Int
+
+    var body: some View {
+        let requests = count == 1 ? Text("1 request") : Text("\(count) requests")
+        NavigationLink {
+            SharingConnectionsView()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "link")
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Text("Sharing connections")
+                        Spacer(minLength: 8)
+                        if count > 0 { badge(requests) }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Sharing connections")
+                        if count > 0 { badge(requests) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+            }
+            .font(.headline)
+            .foregroundStyle(Theme.forest)
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(Theme.sage.opacity(0.8), in: .rect(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Sharing connections")
+        .accessibilityValue(count > 0 ? Text("\(requests) awaiting your reply") : Text(""))
+        .accessibilityIdentifier("profile-sharing-connections")
+    }
+
+    private func badge(_ requests: Text) -> some View {
+        requests.font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11).padding(.vertical, 4)
+            .background(Color(red: 0.64, green: 0.26, blue: 0.14), in: Capsule())
     }
 }
 

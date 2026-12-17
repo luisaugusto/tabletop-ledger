@@ -299,7 +299,7 @@ struct JournalTabs: View {
 }
 enum SessionRoute: Hashable {
     case session(UUID, keepsNavigationAfterEdit: Bool = false)
-    case inviteToSession(UUID, suggestedConnectionID: UUID? = nil)
+    case inviteToSession(UUID, suggestion: OwnerConnection.Invitation? = nil)
     case sharedSession(String)
     case allSessions
     case gamesPlayed(window: Range<Date>? = nil)
@@ -311,8 +311,8 @@ enum SessionRoute: Hashable {
         switch self {
         case .session(let id, let keepsNavigationAfterEdit):
             SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit).postHogScreenView("Session Detail")
-        case .inviteToSession(let id, let requestID):
-            InviteToSessionView(sessionID: id, suggestedConnectionID: requestID)
+        case .inviteToSession(let id, let suggestion):
+            InviteToSessionView(sessionID: id, suggestion: suggestion)
         case .sharedSession(let id):
             ReceivedSessionView(id: id)
         case .allSessions:
@@ -1081,25 +1081,25 @@ private struct PlayersList: View {
         let logged = window.map { _ in PlayerStats.companionSessionCounts(store.me.id, sessions: sessions) }
         let shared = sharing?.confirmedPlays(calendar: .current, in: window) ?? []
         let linked = PlayerStats.sharedCompanionCounts(store.me.id, shared: shared)
+        let connectedPlayerIDs = window == nil ? (sharing?.connectedPlayerIDs ?? []) : []
         let players = store.data.players
             .filter { !$0.isMe && (logged == nil || logged?[$0.id] != nil || linked[$0.id] != nil) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
         List(players) { player in
             let local = logged.map { $0[player.id, default: 0] } ?? PlayerStats.calculate(player.id, sessions: sessions).played
+            let name = player.displayName(in: store.data.players)
+            let count = linked[player.id].map { Text("\(local) logged · \($0) shared") } ?? Text("\(local) games together")
             NavigationLink(value: SessionRoute.player(player, window: window)) {
-                HStack {
-                    Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(Theme.forest)
-                    VStack(alignment: .leading) {
-                        Text(player.displayName(in: store.data.players)).font(.headline)
-                        Group {
-                            if let received = linked[player.id] {
-                                Text("\(local) logged · \(received) shared")
-                            } else {
-                                Text("\(local) games together")
-                            }
+                if connectedPlayerIDs.contains(player.id) {
+                    ConnectedPlayerRow(name: name, count: count)
+                } else {
+                    HStack {
+                        Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(Theme.forest)
+                        VStack(alignment: .leading) {
+                            Text(name).font(.headline)
+                            count.font(.caption).foregroundStyle(.secondary)
                         }
-                        .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -1116,6 +1116,66 @@ private struct PlayersList: View {
         .navigationTitle("Players")
         .navigationBarTitleDisplayMode(.inline)
         .historyStatsSubtitle(for: window)
+    }
+}
+
+private struct ConnectedPlayerRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var iconSize: CGFloat = 34
+    let name: String
+    let count: Text
+
+    var body: some View {
+        let title = Text(name).font(.headline)
+        let connection = Text("Connected for sharing")
+        let status = connection.fontWeight(.semibold).foregroundStyle(Theme.forest)
+        let games = count.foregroundStyle(.secondary)
+        let stacked = VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? 6 : 2) {
+            status
+            games
+        }
+
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        linkIcon
+                        title
+                    }
+                    stacked
+                }
+            } else {
+                HStack {
+                    linkIcon.padding(3)
+                    VStack(alignment: .leading) {
+                        title
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 4) {
+                                status
+                                Text("·").foregroundStyle(.secondary)
+                                games
+                            }
+                            stacked
+                        }
+                    }
+                }
+            }
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(name))
+        .accessibilityValue(Text("\(connection), \(count)"))
+    }
+
+    private var linkIcon: some View {
+        let size = min(iconSize, 50)
+        return Image(systemName: "link")
+            .font(.body.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .foregroundStyle(Theme.forest)
+            .frame(width: size, height: size)
+            .background(Theme.sage, in: Circle())
     }
 }
 

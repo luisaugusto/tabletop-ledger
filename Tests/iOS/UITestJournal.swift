@@ -16,6 +16,36 @@ enum UITestJournal {
             environment["TABLETOP_LEDGER_TEST_GROUP"] == "1"
     }
 
+    private static func simulateInvitations(in sharing: SessionSharing, journal: JournalStore,
+                                            session: GameSession, longAddress: Bool) throws {
+        var group = InvitationGroup()
+        let addresses = [longAddress ? "elm.game.night@example.com" : "elm@example.com", "oak@example.com", "ivy@example.com"]
+        for (index, address) in addresses.enumerated() {
+            try group.add(address)
+            if index < 2 {
+                try group.suggest(session.entries[index + 1], to: group.guests[index],
+                                  session: session, ownerID: journal.me.id)
+            }
+            let share = CKRecord.ID(recordName: "share-\(index)")
+            let key = CloudKitSessionSharing.recipientKey(shareID: share, participantID: "guest-\(index)")
+            try group.bind(.init(shareName: share.recordName, recipientKey: key), to: group.guests[index])
+        }
+        sharing.simulateOwner(session.id, photoCount: nil, group: group)
+        var refresh = 0
+        sharing.simulatedOwnerRefresh = { [weak sharing] in
+            refresh += 1
+            var statuses: [UUID: InvitationStatus] = [:]
+            for (index, guest) in group.guests.enumerated() {
+                let participant = refresh == 3 && index == 0 ? "replacement" : "guest-\(index)"
+                statuses[guest.id] = CloudKitSessionSharing.invitationStatus(
+                    for: guest, shareID: CKRecord.ID(recordName: "share-\(index)"), participantID: participant,
+                    role: .privateUser, permission: .readOnly, acceptance: index == 1 && refresh == 1 ? .pending : .accepted
+                )
+            }
+            sharing?.simulateOwner(session.id, photoCount: nil, group: group, statuses: statuses)
+        }
+    }
+
     // Exercise the real activity controller's completion handler without sending a link.
     private static var invitationActivities = (ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_ACTIVITIES"] ?? "")
         .split(separator: ",")
@@ -121,12 +151,20 @@ enum UITestJournal {
               let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)),
               environment["TABLETOP_LEDGER_TEST_INBOX"] == "1" ||
               environment["TABLETOP_LEDGER_TEST_INVITATION"] == "1" || environment["TABLETOP_LEDGER_TEST_GALLERY"] != nil ||
-                environment["TABLETOP_LEDGER_TEST_CONNECTIONS"] != nil else {
+                environment["TABLETOP_LEDGER_TEST_CONNECTIONS"] != nil ||
+                environment["TABLETOP_LEDGER_TEST_GROUP_STATUSES"] != nil else {
             return SessionSharing(journal: journal, containerID: nil)
         }
         let url = URL.temporaryDirectory.appending(path: "ui-test-removals-\(id.uuidString).json")
         if environment["TABLETOP_LEDGER_TEST_INBOX"] == "1" { return inboxFixture(journal: journal, url: url) }
         let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: url)
+        if let mode = environment["TABLETOP_LEDGER_TEST_GROUP_STATUSES"],
+           let saved = journal.data.sessions.first, saved.entries.count >= 3 {
+            do {
+                try simulateInvitations(in: sharing, journal: journal, session: saved, longAddress: mode == "large")
+            } catch { preconditionFailure("Invalid UI test group invitation fixture") }
+            return sharing
+        }
         if let mode = environment["TABLETOP_LEDGER_TEST_CONNECTIONS"],
            let saved = journal.data.sessions.first, saved.entries.count > 1 {
             let entry = saved.entries[1]

@@ -3,7 +3,7 @@ import SwiftUI
 struct RecapLinkControls {
     let links: SharedPlayerLinks
     let roster: [Player]
-    let counted: Bool
+    let showsYou: Bool
     let edit: (Int) -> Void
 
     @ViewBuilder func control(row: Int, player: SharedSessionRecap.PlayerScore) -> some View {
@@ -30,7 +30,7 @@ struct RecapLinkControls {
             .accessibilityLabel("Link for \(player.displayName), player \(row + 1)")
             .accessibilityValue(name ?? (id == nil ? String(localized: "Unlinked") : String(localized: "Unavailable")))
             .accessibilityIdentifier("shared-link-\(row)")
-        } else if counted && row == links.proposedRow {
+        } else if showsYou && row == links.proposedRow {
             Label("You", systemImage: "checkmark.circle.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.forest)

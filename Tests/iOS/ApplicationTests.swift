@@ -826,6 +826,59 @@ final class ApplicationTests: XCTestCase {
         }
     }
 
+    func testInvitationStatusRequiresTheOriginalPrivateParticipant() throws {
+        var (_, _, group) = try groupFixture()
+        func status(_ guest: InvitationGroup.Guest, share: String = "share-0", participant: String = "guest-0",
+                    role: CKShare.ParticipantRole = .privateUser, permission: CKShare.ParticipantPermission = .readOnly,
+                    acceptance: CKShare.ParticipantAcceptanceStatus = .accepted) -> InvitationStatus? {
+            CloudKitSessionSharing.invitationStatus(for: guest, shareID: CKRecord.ID(recordName: share),
+                                                     participantID: participant, role: role, permission: permission,
+                                                     acceptance: acceptance)
+        }
+
+        XCTAssertNil(status(group.guests[0]), "A suggestion alone does not address a share")
+        try bindGuests(&group)
+        let guest = group.guests[0]
+        XCTAssertEqual(status(guest, acceptance: .pending), .pending)
+        XCTAssertEqual(status(guest), .accepted)
+        XCTAssertNil(status(guest, share: "share-1"))
+        XCTAssertNil(status(guest, participant: "guest-1"))
+        XCTAssertNil(status(guest, participant: ""))
+        XCTAssertNil(status(guest, role: .owner))
+        XCTAssertNil(status(guest, role: .publicUser))
+        XCTAssertNil(status(guest, permission: .readWrite))
+        XCTAssertNil(status(guest, acceptance: .unknown))
+        XCTAssertNil(status(guest, acceptance: .removed))
+        let viewer = group.guests[2]
+        XCTAssertNil(viewer.suggestion)
+        XCTAssertEqual(status(viewer, share: "share-2", participant: "guest-2"), .accepted)
+    }
+
+    func testInvitationStatusDoesNotChangeSettingsAndExpiresWithVerification() async throws {
+        var (owner, session, group) = try groupFixture()
+        try bindGuests(&group)
+        let sharing = SessionSharing(journal: owner, containerID: nil)
+        let guest = group.guests[0]
+        sharing.simulateOwner(session.id, photoCount: 1, group: group, statuses: [guest.id: .pending])
+        let pending = try XCTUnwrap(sharing.owned[session.id])
+        sharing.simulateOwner(session.id, photoCount: 1, group: group, statuses: [guest.id: .accepted])
+        let accepted = try XCTUnwrap(sharing.owned[session.id])
+        XCTAssertNotEqual(pending, accepted)
+        XCTAssertEqual(pending.settings, accepted.settings)
+        try await sharing.setPhotoSharing(for: session.id, expected: pending, photos: nil)
+        XCTAssertNil(sharing.owned[session.id]?.photoCount)
+        XCTAssertNotEqual(pending.settings, sharing.owned[session.id]?.settings)
+        XCTAssertEqual(sharing.invitationStatuses(for: session.id), [guest.id: .accepted])
+        XCTAssertTrue(sharing.confirmedPlays(calendar: .current).isEmpty)
+        await sharing.connectivityChanged(connected: false)
+        XCTAssertTrue(sharing.invitationStatuses(for: session.id).isEmpty)
+        await sharing.connectivityChanged(connected: true)
+        XCTAssertTrue(sharing.invitationStatuses(for: session.id).isEmpty)
+        sharing.simulateOwner(session.id, photoCount: nil, group: group, statuses: [guest.id: .accepted])
+        sharing.accountChanged()
+        XCTAssertTrue(sharing.invitationStatuses(for: session.id).isEmpty)
+    }
+
     func testGroupReservationsAndPrivatePayloads() throws {
         var (owner, session, group) = try groupFixture()
         let viewer = group.guests[2]

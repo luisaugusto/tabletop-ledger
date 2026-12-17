@@ -23,6 +23,12 @@ enum SessionInvitation: Identifiable {
     var invitation: SessionInvitation?
 
     func receive(_ metadata: CKShare.Metadata) {
+        #if LEDGER_PREVIEW_FEED || (DEBUG && targetEnvironment(simulator))
+        if metadata.share.recordID.zoneID.zoneName.hasPrefix(PreviewFeed.prefix) {
+            PreviewFeeds.current?.receive(metadata)
+            return
+        }
+        #endif
         let next = SessionInvitation.cloud(metadata)
         if invitation?.id != next.id { invitation = next }
     }

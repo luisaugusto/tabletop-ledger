@@ -12,6 +12,9 @@ Screen name. The production app and its journal use a separate app container.
 The workflow marks the build for internal TestFlight only, which excludes
 external testing and App Store submission.
 
+For the synthetic one-guest feed experiment, see the
+[Ledger Preview setup and signed-device checklist](ongoing-session-sharing.md).
+
 ## One-time maintainer setup
 
 Set up the dedicated preview CloudKit container and distribution profile before signing a build with iCloud Sync. [Private iCloud Sync checklist](icloud-sync.md#production-and-testflight-checklist)

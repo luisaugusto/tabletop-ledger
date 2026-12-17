@@ -227,6 +227,9 @@ struct JournalTabs: View {
                 .tabItem { Label("Me", systemImage: "person.crop.circle") }
                 .tag(Tab.profile)
         }
+        #if LEDGER_PREVIEW_FEED || (DEBUG && targetEnvironment(simulator))
+        .modifier(PreviewFeedPresentation())
+        #endif
         .environment(\.openSavedSession) { showSession(.session($0)) }
         .alert("Session invitation", isPresented: Binding(
             get: { inbox.invitation != nil && accepting == nil },

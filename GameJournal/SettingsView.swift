@@ -38,6 +38,14 @@ struct SettingsView: View {
                     Label("Sharing connections", systemImage: "link")
                 }
                 .accessibilityIdentifier("sharing-connections")
+                #if LEDGER_PREVIEW_FEED || (DEBUG && targetEnvironment(simulator))
+                if let feeds = PreviewFeeds.current {
+                    Button { feeds.presented = true } label: {
+                        Label("Preview recap feeds", systemImage: "tray.full")
+                    }
+                    .accessibilityIdentifier("preview-recap-feeds")
+                }
+                #endif
             }
 
             Section {

@@ -9,6 +9,87 @@ final class ProfileUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testPreviewRecapFeed() throws {
+        let app = try makeApp(journal: JournalData(players: [me]))
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_FEED"] = "1"
+        app.launch()
+        openMe(in: app)
+        openSettings(in: app)
+        app.buttons["preview-recap-feeds"].tap()
+
+        func capture(_ name: String) {
+            let image = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+
+        let inbox = app.segmentedControls.buttons["Inbox"]
+        let hosting = app.segmentedControls.buttons["Hosting"]
+        let future = app.staticTexts["Harbor Lights"]
+        XCTAssertTrue(app.staticTexts["Lantern Grove"].waitForExistence(timeout: 8))
+        XCTAssertFalse(future.exists)
+        XCTAssertFalse(app.buttons["Remove"].exists)
+
+        hosting.tap()
+        app.buttons["Share Harbor Lights"].tap()
+        XCTAssertTrue(future.waitForExistence(timeout: 5))
+        app.buttons["Add 5 to Fern"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Undo correction"].waitForExistence(timeout: 5))
+        capture("feed-host")
+
+        inbox.tap()
+        XCTAssertTrue(future.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Remove"].exists)
+        app.buttons["Record fields"].firstMatch.tap()
+        let fields = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "fern = 41")).firstMatch
+        XCTAssertTrue(fields.waitForExistence(timeout: 5))
+        capture("feed-inbox")
+
+        hosting.tap()
+        app.buttons["Remove"].firstMatch.tap()
+        XCTAssertTrue(future.waitForNonExistence(timeout: 5))
+        inbox.tap()
+        XCTAssertTrue(app.staticTexts["Lantern Grove"].waitForExistence(timeout: 5))
+        XCTAssertFalse(future.exists)
+
+        hosting.tap()
+        let revoke = app.buttons["Revoke feed"]
+        reveal(revoke, in: app)
+        revoke.tap()
+        app.alerts.buttons["Revoke"].tap()
+        inbox.tap()
+        XCTAssertTrue(app.staticTexts["Inbox is empty"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Lantern Grove"].exists)
+
+        hosting.tap()
+        app.buttons["New private feed"].tap()
+        let address = app.alerts.textFields["Apple Account email"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.typeText("guest@example.invalid")
+        app.alerts.buttons["Authorize guest"].tap()
+        let open = app.buttons["Open sample link"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Share Lantern Grove"].exists)
+        open.tap()
+        app.buttons["Not now"].tap()
+        XCTAssertTrue(app.staticTexts["Inbox is empty"].waitForExistence(timeout: 5))
+
+        hosting.tap()
+        open.tap()
+        XCTAssertTrue(app.buttons["Accept feed"].waitForExistence(timeout: 5))
+        capture("feed-consent")
+        app.buttons["Accept feed"].tap()
+        XCTAssertTrue(app.staticTexts["No recaps shared yet."].waitForExistence(timeout: 5))
+        hosting.tap()
+        app.buttons["Share Lantern Grove"].tap()
+        inbox.tap()
+        XCTAssertTrue(app.staticTexts["Lantern Grove"].waitForExistence(timeout: 5))
+        app.buttons["Leave feed"].tap()
+        app.alerts.buttons["Leave"].tap()
+        XCTAssertTrue(app.staticTexts["Inbox is empty"].waitForExistence(timeout: 5))
+    }
+
     func testMeShowsActivityAndOpensUnfilteredSessions() throws {
         let app = try launch(journal: populatedJournal())
         let profile = app.navigationBars[me.name]

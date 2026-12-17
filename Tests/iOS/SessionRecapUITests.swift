@@ -444,6 +444,89 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["review-player"].waitForExistence(timeout: 5))
     }
 
+    func testInlineRecipientContactsFillOnlyTheChosenEmail() throws {
+        let journal = groupJournal()
+        let game = try XCTUnwrap(journal.sessions.first)
+        let app = try launch(journalWith: [game], groupRoster: journal.players, limitedContacts: true)
+        defer { app.terminate() }
+        func tap(_ element: XCUIElement, line: UInt = #line) {
+            XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 8), line: line)
+            element.tap()
+        }
+
+        openSavedSession(game, in: app)
+        let invite = app.buttons["invite-to-session"]
+        XCTAssertTrue(app.revealBySwipingUp(invite, maxSwipes: 3))
+        tap(invite)
+        let group = app.buttons["invite-group"]
+        XCTAssertTrue(group.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.revealBySwipingUp(group, maxSwipes: 2))
+        tap(group)
+        let open = app.buttons["add-group-guest"]
+        let field = app.textFields["group-email"]
+        let save = app.buttons["save-group-guest"]
+        let suggestions = app.buttons.matching(identifier: "group-email-suggestion")
+        tap(open)
+        tap(field)
+        XCTAssertEqual(app.textFields.count, 1)
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(suggestions.firstMatch.exists)
+        field.typeText("guest+games@example.net")
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertFalse(suggestions.firstMatch.exists)
+        capture("issue-203-manual")
+        tap(app.buttons["Clear recipient email"])
+        field.typeText("mira.patel@")
+        XCTAssertTrue(suggestions.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(suggestions.count, 1)
+        XCTAssertTrue(suggestions.firstMatch.label.contains("mira.patel@example.net"))
+        XCTAssertFalse(save.isEnabled)
+        capture("issue-203-email-match")
+
+        // A complete manual address can be submitted even with a matching suggestion.
+        field.typeText("example.net")
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertTrue(suggestions.firstMatch.exists)
+        tap(save)
+        let first = app.buttons["group-guest-0"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.label.contains("mira.patel@example.net"))
+        XCTAssertTrue(first.label.contains("View only"))
+        tap(app.buttons["group-invitations"])
+        tap(app.alerts["Create private invitations?"].buttons["Create invitations"])
+        let delivery = app.navigationBars["Invitations"]
+        tap(delivery.buttons["Done"])
+
+        // Editing an existing group uses the same field. Selection never grants access.
+        tap(open)
+        tap(field)
+        field.typeText("Mira")
+        XCTAssertTrue(suggestions.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(suggestions.count, 3)
+        XCTAssertFalse(save.isEnabled)
+        let home = suggestions.element(boundBy: 0)
+        let work = suggestions.element(boundBy: 1)
+        XCTAssertTrue(home.label.contains("Mira Chen") && home.label.contains("Home"))
+        XCTAssertTrue(home.label.contains("mira.chen@example.com"))
+        XCTAssertTrue(work.label.contains("Mira Chen") && work.label.contains("Work"))
+        XCTAssertTrue(work.label.contains("mchen@example.org"))
+        capture("issue-203-addresses")
+        tap(work)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "mchen@example.org")
+        XCTAssertFalse(suggestions.firstMatch.exists)
+        XCTAssertTrue(save.isEnabled)
+        capture("issue-203-filled")
+        tap(save)
+        let added = app.buttons["group-guest-1"]
+        XCTAssertTrue(added.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(added.label.contains("mchen@example.org") && added.label.contains("View only"))
+        XCTAssertFalse(added.label.contains("Mira"))
+        XCTAssertFalse(delivery.exists)
+        XCTAssertTrue(app.buttons["group-invitations"].isEnabled)
+        capture("issue-203-view-only")
+    }
+
     func testRecipientFirstGroupInvitationsAndCorrection() throws {
         let journal = groupJournal()
         let game = try XCTUnwrap(journal.sessions.first)
@@ -830,7 +913,8 @@ final class SessionRecapUITests: XCTestCase {
 
     private func launch(journalWith sessions: [GameSession], analytics: String? = nil,
                         invitation: Bool = false, proposePlayer: Bool = false, gallery: String? = nil,
-                        groupRoster: [Player]? = nil, groupInvitation: JournalData? = nil) throws -> XCUIApplication {
+                        groupRoster: [Player]? = nil, groupInvitation: JournalData? = nil,
+                        limitedContacts: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         let fixture = JournalData(players: groupRoster ?? players, sessions: sessions)
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -840,6 +924,7 @@ final class SessionRecapUITests: XCTestCase {
         ]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = analytics
         if groupRoster != nil { app.launchEnvironment["TABLETOP_LEDGER_TEST_GROUP"] = "1" }
+        if limitedContacts { app.launchEnvironment["TABLETOP_LEDGER_TEST_RECIPIENTS"] = "limited" }
         if let groupInvitation {
             app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITED_GROUP"] = try JSONEncoder().encode(groupInvitation).base64EncodedString()
         }

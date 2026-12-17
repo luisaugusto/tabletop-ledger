@@ -51,11 +51,31 @@ struct InvitationGroup: Codable, Equatable {
 
     private(set) var guests: [Guest] = []
 
-    mutating func add(_ address: String) throws {
+    // Use the same syntax check for typing, contact addresses and the final Add.
+    // Only the existing invitation flow verifies the account with iCloud.
+    static func validatedEmail(_ address: String) -> String? {
         let email = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard email.utf8.count <= 254 else { return nil }
         let parts = email.split(separator: "@", omittingEmptySubsequences: false)
-        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty, email.utf8.count <= 254,
-              !email.contains(where: \.isWhitespace) else { throw Problem.invalidAddress }
+        guard parts.count == 2 else { return nil }
+
+        let local = parts[0]
+        let domain = parts[1].split(separator: ".", omittingEmptySubsequences: false)
+        guard !local.isEmpty, local.utf8.count <= 64, !local.hasPrefix("."), !local.hasSuffix("."),
+              !local.contains(".."), local.unicodeScalars.allSatisfy(localCharacters.contains),
+              domain.count >= 2, domain.last?.contains(where: \.isLetter) == true,
+              domain.allSatisfy({ label in
+                  !label.isEmpty && label.utf8.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
+                      && label.unicodeScalars.allSatisfy(domainCharacters.contains)
+              }) else { return nil }
+        return email
+    }
+
+    private static let domainCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-"))
+    private static let localCharacters = domainCharacters.union(CharacterSet(charactersIn: ".!#$%&'*+/=?^_`{|}~"))
+
+    mutating func add(_ address: String) throws {
+        guard let email = Self.validatedEmail(address) else { throw Problem.invalidAddress }
         guard !guests.contains(where: { $0.email.caseInsensitiveCompare(email) == .orderedSame }) else {
             throw Problem.duplicate
         }

@@ -1,39 +1,102 @@
 import Contacts
 
+/// Transient suggestions for the recipient field. A contact never becomes a player
+/// or part of an invitation by appearing in this list.
+struct ContactEmail: Equatable, Sendable {
+    let name: String?
+    let label: String?
+    let email: String
+
+    static func matches(_ contacts: [Self], query: String) -> [Self] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        var seen = Set<String>()
+        return contacts.filter { contact in
+            (contact.name?.localizedStandardContains(query) == true || contact.email.localizedStandardContains(query))
+                && seen.insert(contact.email.lowercased()).inserted
+        }
+    }
+}
+
 struct PlayerContacts: Sendable {
-    let needsPermission: @Sendable () -> Bool
+    let authorization: @Sendable () -> CNAuthorizationStatus
     let requestPermission: @Sendable () async -> Void
-    let loadNames: @Sendable () async -> [PlayerSearch.Contact]
+    let fetchNames: @Sendable () -> [PlayerSearch.Contact]
+    let fetchEmails: @Sendable () -> [ContactEmail]
 
     static let device = PlayerContacts(
-        needsPermission: { CNContactStore.authorizationStatus(for: .contacts) == .notDetermined },
+        authorization: { CNContactStore.authorizationStatus(for: .contacts) },
         requestPermission: { _ = try? await CNContactStore().requestAccess(for: .contacts) },
-        loadNames: {
-            await Task.detached(priority: .userInitiated) { readNames() }.value
+        fetchNames: {
+            read { contact in
+                guard let name = name(from: contact) else { return [] }
+                return [name]
+            }
+        },
+        fetchEmails: {
+            read(additionalKeys: [CNContactEmailAddressesKey, CNContactOrganizationNameKey], values: emails(from:))
         }
     )
 
-    static func canReadNames(_ status: CNAuthorizationStatus) -> Bool {
+    func needsPermission() -> Bool { authorization() == .notDetermined }
+
+    func loadNames() async -> [PlayerSearch.Contact] { await load(fetchNames) }
+
+    func loadEmails() async -> [ContactEmail] { await load(fetchEmails) }
+
+    private func load<Value: Sendable>(_ fetch: @escaping @Sendable () -> [Value]) async -> [Value] {
+        let task = Task.detached(priority: .userInitiated) { () -> [Value] in
+            guard !Task.isCancelled, Self.canReadContacts(authorization()) else { return [] }
+            return fetch()
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    static func canReadContacts(_ status: CNAuthorizationStatus) -> Bool {
         if #available(iOS 18.0, *), status == .limited { return true }
         return status == .authorized
     }
 
-    private static func readNames() -> [PlayerSearch.Contact] {
-        guard canReadNames(CNContactStore.authorizationStatus(for: .contacts)) else { return [] }
-
+    private static func read<Value>(additionalKeys: [String] = [],
+                                    values: @escaping (CNContact) -> [Value]) -> [Value] {
         let keys = [CNContactIdentifierKey, CNContactGivenNameKey, CNContactMiddleNameKey,
                     CNContactFamilyNameKey, CNContactNicknameKey, CNContactNamePrefixKey, CNContactNameSuffixKey]
-        let request = CNContactFetchRequest(keysToFetch: keys.map { $0 as CNKeyDescriptor })
+        let request = CNContactFetchRequest(keysToFetch: (keys + additionalKeys).map { $0 as CNKeyDescriptor })
         request.sortOrder = .userDefault
-        var names: [PlayerSearch.Contact] = []
+        var results: [Value] = []
         do {
-            try CNContactStore().enumerateContacts(with: request) { contact, _ in
-                if let name = name(from: contact) { names.append(name) }
+            try CNContactStore().enumerateContacts(with: request) { contact, stop in
+                guard !Task.isCancelled else {
+                    stop.pointee = true
+                    return
+                }
+                results.append(contentsOf: values(contact))
             }
         } catch {
             return []
         }
-        return names
+        return results
+    }
+
+    static func emails(from contact: CNContact) -> [ContactEmail] {
+        guard contact.isKeyAvailable(CNContactEmailAddressesKey), !contact.emailAddresses.isEmpty else { return [] }
+        var displayName = name(from: contact)?.name
+        if displayName == nil, contact.isKeyAvailable(CNContactOrganizationNameKey) {
+            let organization = PlayerSearch.trimmedName(contact.organizationName)
+            if !organization.isEmpty { displayName = organization }
+        }
+        return contact.emailAddresses.compactMap { address in
+            guard let email = InvitationGroup.validatedEmail(address.value as String) else { return nil }
+            let label = address.label.map { raw in
+                let localized = CNLabeledValue<NSString>.localizedString(forLabel: raw)
+                return localized == raw ? raw : localized.localizedCapitalized
+            }
+            return ContactEmail(name: displayName, label: label, email: email)
+        }
     }
 
     static func name(from contact: CNContact) -> PlayerSearch.Contact? {

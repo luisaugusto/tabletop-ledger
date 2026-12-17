@@ -221,7 +221,7 @@ enum UITestJournal {
             recap.proposal = .init(id: id, row: 2, recipient: "synthetic-viewer")
             let zone = CKRecordZone.ID(zoneName: "synthetic-zone", ownerName: "synthetic-owner")
             let invitation = ReceivedSession(id: "synthetic-group", zone: zone, recap: recap, recipientKey: "synthetic-viewer")
-            SessionSharingAppDelegate.incomingLink.invitation = .fixture(invitation)
+            SessionSharingAppDelegate.inbox.invitation = .fixture(invitation)
             return sharing
         }
         let date = Calendar.current.date(byAdding: .day, value: -1, to: historyReferenceDate ?? .now)!
@@ -239,7 +239,7 @@ enum UITestJournal {
         }
         let zone = CKRecordZone.ID(zoneName: "synthetic-zone", ownerName: "synthetic-owner")
         let received = ReceivedSession(id: "synthetic-share", zone: zone, recap: recap, recipientKey: "synthetic-viewer")
-        SessionSharingAppDelegate.incomingLink.invitation = .fixture(received)
+        SessionSharingAppDelegate.inbox.invitation = .fixture(received)
         return sharing
     }
 

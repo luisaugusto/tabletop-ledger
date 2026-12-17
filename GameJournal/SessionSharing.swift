@@ -30,28 +30,28 @@ enum SessionInvitation: Identifiable {
 }
 
 @MainActor final class SessionSharingAppDelegate: NSObject, UIApplicationDelegate {
-    static let incomingLink = IncomingShareLink()
+    static let inbox = IncomingShareLink()
 
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
-        if let metadata = options.cloudKitShareMetadata { Self.incomingLink.receive(metadata) }
+        if let metadata = options.cloudKitShareMetadata { Self.inbox.receive(metadata) }
         let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
         configuration.delegateClass = SessionSharingSceneDelegate.self
         return configuration
     }
 
     func application(_ application: UIApplication, userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
-        Self.incomingLink.receive(metadata)
+        Self.inbox.receive(metadata)
     }
 }
 
 @MainActor final class SessionSharingSceneDelegate: NSObject, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-        if let metadata = options.cloudKitShareMetadata { SessionSharingAppDelegate.incomingLink.receive(metadata) }
+        if let metadata = options.cloudKitShareMetadata { SessionSharingAppDelegate.inbox.receive(metadata) }
     }
 
     func windowScene(_ windowScene: UIWindowScene, userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
-        SessionSharingAppDelegate.incomingLink.receive(metadata)
+        SessionSharingAppDelegate.inbox.receive(metadata)
     }
 }
 

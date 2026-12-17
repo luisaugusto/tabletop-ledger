@@ -217,7 +217,7 @@ struct JournalTabs: View {
     let sharing: SessionSharing
 
     var body: some View {
-        let link = SessionSharingAppDelegate.incomingLink
+        let link = SessionSharingAppDelegate.inbox
         let canPrompt = link.invitation == nil && accepting == nil && !invitationFailed
         TabView(selection: $selectedTab) {
             HistoryView(path: $historyPath, isSelected: selectedTab == .history && canPrompt && !syncOffer.isPresenting) {

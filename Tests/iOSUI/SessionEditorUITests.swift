@@ -525,6 +525,19 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(app.buttons["count-shared-session"].exists)
         XCTAssertFalse(app.buttons["stop-counting"].exists)
         app.navigationBars["Shared session"].buttons.firstMatch.tap()
+
+        let players = app.tabBars.buttons["Players"]
+        XCTAssertTrue(players.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        players.tap()
+        let connected = app.buttons["Cora Moss (2)"]
+        XCTAssertTrue(connected.waitForExistence(timeout: 8))
+        XCTAssertTrue(connected.images["link"].exists)
+        XCTAssertTrue(connected.staticTexts["Connected for sharing"].exists)
+        let count = connected.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '1 '")).firstMatch.label
+        XCTAssertEqual(connected.value as? String, "Connected for sharing, \(count)")
+        XCTAssertTrue(app.buttons["Cora Moss (1), 0 games together"].exists)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Connected for sharing").count, 1)
+
         let profile = app.tabBars.buttons["Me"]
         XCTAssertTrue(profile.wait(for: \.isHittable, toEqual: true, timeout: 8))
         profile.tap()
@@ -540,6 +553,15 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(owner.exists)
         owner.tap()
         XCTAssertTrue(app.staticTexts["No sharing connections yet."].waitForExistence(timeout: 5))
+
+        app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
+        XCTAssertTrue(players.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        players.tap()
+        let disconnected = app.buttons["Cora Moss (2), \(count)"]
+        XCTAssertTrue(disconnected.waitForExistence(timeout: 8))
+        XCTAssertFalse(disconnected.staticTexts["Connected for sharing"].exists)
+        XCTAssertFalse(disconnected.images["link"].exists)
     }
 
     func testPlayerSearchAddsContactAndJournalPlayer() throws {

@@ -272,6 +272,9 @@ enum SessionInvitation: Identifiable {
     }
 
     func refresh() async {
+        #if DEBUG && targetEnvironment(simulator)
+        if cloud == nil { simulatedOwnerRefresh?(); return }
+        #endif
         guard let cloud else { return }
         if let worker { await worker.value; return }
         let generation = accountGeneration
@@ -351,19 +354,26 @@ enum SessionInvitation: Identifiable {
         setReceived(sessions)
     }
 
+    @ObservationIgnored var simulatedOwnerRefresh: (() -> Void)?
+
     func simulateOwner(_ sessionID: UUID, photoCount: Int?, connection: OwnerConnection? = nil,
-                       group: InvitationGroup? = nil) {
+                       group: InvitationGroup? = nil, statuses: [UUID: InvitationStatus] = [:]) {
         precondition(cloud == nil)
         if connection != nil { setAccount(CKRecord.ID(recordName: "synthetic-viewer")) }
         owned[sessionID] = OwnedSessionShare(id: CKRecord.ID(recordName: "synthetic"), photoCount: photoCount,
-                                             connection: connection, group: group)
+                                             connection: connection, group: group, invitationStatuses: statuses)
         checkedOwned = true
     }
     #endif
 
+    func invitationStatuses(for sessionID: UUID) -> [UUID: InvitationStatus] {
+        guard checkedOwned, !offline else { return [:] }
+        return owned[sessionID]?.invitationStatuses ?? [:]
+    }
+
     func saveGroup(_ group: InvitationGroup, replacing previous: OwnedSessionShare?, session: GameSession,
                    includePhotos: Bool) async throws {
-        guard journal.data.sessions.contains(session), owned[session.id] == previous else {
+        guard journal.data.sessions.contains(session), owned[session.id]?.settings == previous?.settings else {
             throw JournalCloudError.conflict
         }
         try group.validate(session: session, ownerID: journal.me.id)
@@ -380,7 +390,7 @@ enum SessionInvitation: Identifiable {
         guard let cloud else { throw JournalCloudError.signedOut }
         let generation = accountGeneration
         let account = try await verifiedAccount(cloud, generation: generation)
-        guard owned[session.id] == previous else { throw JournalCloudError.conflict }
+        guard owned[session.id]?.settings == previous?.settings else { throw JournalCloudError.conflict }
         do {
             let result = try await cloud.saveGroup(group, replacing: previous, session: session,
                                                    includePhotos: includePhotos, journal: journal, account: account)
@@ -411,11 +421,12 @@ enum SessionInvitation: Identifiable {
     }
 
     func setPhotoSharing(for id: UUID, expected: OwnedSessionShare, photos: [SessionPhoto]?) async throws {
-        guard owned[id] == expected else { throw JournalCloudError.conflict }
+        guard let current = owned[id], current.settings == expected.settings else { throw JournalCloudError.conflict }
         #if DEBUG && targetEnvironment(simulator)
         if cloud == nil {
             owned[id] = OwnedSessionShare(id: expected.id, photoCount: photos?.count,
-                                          connection: expected.connection, group: expected.group)
+                                          connection: expected.connection, group: expected.group,
+                                          invitationStatuses: current.invitationStatuses)
             return
         }
         #endif
@@ -578,9 +589,13 @@ enum SessionInvitation: Identifiable {
             guard matches(account, generation: generation), isCurrent(draft),
                   OwnerConnection.confirmed(latest.values.compactMap(\.connection))[recipient.playerID] == recipient,
                   connectionsByPlayer[recipient.playerID] == recipient,
-                  journal.data.sessions.contains(where: {
-                      $0.id == sessionID && $0.entries.contains { $0.playerID == recipient.playerID }
-                  }) else { throw JournalCloudError.conflict }
+                  let session = journal.data.sessions.first(where: { $0.id == sessionID }),
+                  let invitation = recipient.invitation(in: session) else { throw JournalCloudError.conflict }
+            if let nomination = draft.source.nomination {
+                guard nomination.playerID == invitation.playerID, nomination.entryID == invitation.entryID else {
+                    throw JournalCloudError.conflict
+                }
+            }
             let share = try await cloud.prepare(draft, account: account, recipient: recipient.recipient)
             guard matches(account, generation: generation), let url = share.url else {
                 throw JournalCloudError.unavailable

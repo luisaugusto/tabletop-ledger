@@ -13,6 +13,7 @@ struct GroupInvitationView: View {
     @Environment(JournalStore.self) private var journal
     @Environment(SessionSharing.self) private var sharing
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var draft = InvitationGroup()
     @State private var adding = false
     @State private var editing: InvitationGroup.Guest?
@@ -21,6 +22,7 @@ struct GroupInvitationView: View {
     // Keep sender actions across sheet presentations, separate from the saved group.
     @State private var linkActions: [UUID: InvitationLinkAction] = [:]
     @State private var saving = false
+    @State private var refreshing = false
     @State private var errorMessage: String?
 
     let sessionID: UUID
@@ -44,7 +46,23 @@ struct GroupInvitationView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(Theme.cream, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .onChange(of: existing) { previous, current in
+        .toolbar {
+            if existing?.group != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await refresh() }
+                    } label: {
+                        if refreshing { ProgressView() }
+                        else { Image(systemName: "arrow.clockwise") }
+                    }
+                    .accessibilityLabel("Refresh invitation statuses")
+                    .accessibilityIdentifier("refresh-invitation-statuses")
+                    .disabled(refreshing || saving)
+                }
+            }
+        }
+        .task { await refresh() }
+        .onChange(of: existing?.settings) { previous, current in
             editing = nil
             adding = false
             confirming = false
@@ -57,8 +75,16 @@ struct GroupInvitationView: View {
         )) { Button("OK") {} } message: { Text(errorMessage ?? "") }
     }
 
+    private func refresh() async {
+        guard existing?.group != nil, !saving, !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        await sharing.refresh()
+    }
+
     private func content(_ session: GameSession, recap: SharedSessionRecap) -> some View {
-        ScrollView {
+        let statuses = sharing.invitationStatuses(for: sessionID)
+        let recipients = ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 GroupSessionHeader(recap: recap)
                 VStack(alignment: .leading, spacing: 14) {
@@ -78,6 +104,11 @@ struct GroupInvitationView: View {
                     if existing == nil {
                         Text("Guests start as viewers. Tap one to suggest a player.")
                             .font(.subheadline).foregroundStyle(Theme.ink.opacity(0.72))
+                    } else if group.guests.contains(where: { statuses[$0.id] == nil }) {
+                        Label("Couldn’t verify every invitation status.", systemImage: "info.circle")
+                            .font(.subheadline).foregroundStyle(Theme.ink.opacity(0.76))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("invitation-status-unavailable")
                     }
                     if group.guests.isEmpty {
                         Button { adding = true } label: {
@@ -88,9 +119,12 @@ struct GroupInvitationView: View {
                     } else {
                         VStack(spacing: 0) {
                             ForEach(Array(group.guests.enumerated()), id: \.element.id) { index, guest in
-                                if guest.id != group.guests.first?.id { Divider().padding(.leading, 70) }
+                                if index > 0 {
+                                    Divider().padding(.leading, typeSize.isAccessibilitySize ? 16 : 70)
+                                }
                                 Button { editing = guest } label: {
-                                    GuestRow(guest: guest, row: guest.row(in: session), recap: recap)
+                                    GuestRow(guest: guest, row: guest.row(in: session), recap: recap,
+                                             status: statuses[guest.id])
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("group-guest-\(index)")
@@ -100,7 +134,9 @@ struct GroupInvitationView: View {
                     }
                 }
                 GroupNotice(icon: "lock", title: "Private, read-only access",
-                            message: "Guests see only their own suggestion and decide if the play counts.")
+                            message: existing == nil
+                                ? "Guests see only their own suggestion and decide if the play counts."
+                                : "Guests see only their own suggestion. Accepting an invitation doesn’t count the play in their stats.")
                 if existing?.includesPhotos ?? includePhotos {
                     Label("Guests can see all current and future session photos.", systemImage: "photo.stack")
                         .font(.subheadline)
@@ -109,9 +145,18 @@ struct GroupInvitationView: View {
             .foregroundStyle(Theme.forest)
             .padding(.horizontal, 20).padding(.vertical, 14)
         }
+        return Group {
+            if existing?.group != nil {
+                recipients
+                    .scrollBounceBehavior(.always, axes: .vertical)
+                    .refreshable { await refresh() }
+            } else {
+                recipients
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 12) {
-                Text("You’ll send a separate invitation to each guest.")
+                Text(existing == nil ? "You’ll send a separate invitation to each guest." : "Send each guest their own private link.")
                     .font(.footnote).foregroundStyle(Theme.ink.opacity(0.72))
                 Button {
                     if existing == nil { confirming = true } else { delivering = true }
@@ -157,7 +202,7 @@ struct GroupInvitationView: View {
                 apply(updated, session: session)
             }
         }
-        .sheet(isPresented: $delivering) {
+        .sheet(isPresented: $delivering, onDismiss: { Task { await refresh() } }) {
             InvitationDelivery(sessionID: sessionID, linkActions: $linkActions)
         }
     }
@@ -242,30 +287,81 @@ private struct GroupNotice: View {
     }
 }
 
+private struct InvitationBadge: View {
+    let status: InvitationStatus
+
+    var body: some View {
+        let accepted = status == .accepted
+        // Reserve the wider label at the current text size so acceptance
+        // never pushes the address or the badge onto a different line.
+        ZStack {
+            label(accepted ? .pending : .accepted).hidden()
+            label(status)
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(accepted ? Theme.forest : Color(red: 0.45, green: 0.30, blue: 0.10))
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(accepted ? Theme.sage.opacity(0.76) : Theme.gold.opacity(0.16), in: Capsule())
+    }
+
+    private func label(_ value: InvitationStatus) -> some View {
+        let accepted = value == .accepted
+        return HStack(spacing: 4) {
+            Image(systemName: accepted ? "checkmark.circle.fill" : "clock")
+                .accessibilityHidden(true)
+            Text(accepted ? "Accepted" : "Pending")
+        }
+    }
+}
+
 private struct GuestRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let guest: InvitationGroup.Guest
     let row: Int?
     let recap: SharedSessionRecap
+    let status: InvitationStatus?
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            // Prefer breaking a long address before the domain. VoiceOver
+            // should read the original address without the soft break.
+            Text(verbatim: guest.email.replacingOccurrences(of: "@", with: "\u{200B}@"))
+                .font(.headline).foregroundStyle(Theme.ink)
+                .accessibilityLabel(Text(verbatim: guest.email))
+            Text(row.map(recap.playerLabel(at:)) ?? String(localized: "View only"))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(row == nil ? Theme.ink.opacity(0.72) : Theme.forest)
+        }
+    }
 
     var body: some View {
         let winner = row.map { recap.players[$0].isWinner } == true
-        HStack(spacing: 12) {
-            Image(systemName: winner ? "trophy.fill" : row == nil ? "eye" : "person.crop.circle")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(winner ? Color(red: 0.45, green: 0.30, blue: 0.10) : Theme.forest)
-                .frame(width: 42, height: 42)
-                .background(winner ? Theme.gold.opacity(0.18) : Theme.sage.opacity(row == nil ? 0.5 : 0.9),
-                            in: .rect(cornerRadius: 13))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(verbatim: guest.email).font(.headline).foregroundStyle(Theme.ink)
-                Text(row.map(recap.playerLabel(at:)) ?? String(localized: "View only"))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(row == nil ? Theme.ink.opacity(0.72) : Theme.forest)
+        HStack(spacing: 8) {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: winner ? "trophy.fill" : row == nil ? "eye" : "person.crop.circle")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(winner ? Color(red: 0.45, green: 0.30, blue: 0.10) : Theme.forest)
+                    .frame(width: 42, height: 42)
+                    .background(winner ? Theme.gold.opacity(0.18) : Theme.sage.opacity(row == nil ? 0.5 : 0.9),
+                                in: .rect(cornerRadius: 13))
+                    .padding(.trailing, 4)
+                    .accessibilityHidden(true)
+            }
+            ViewThatFits(in: .horizontal) {
+                if let status, typeSize < .xxLarge {
+                    HStack(spacing: 8) {
+                        details.fixedSize().frame(maxWidth: .infinity, alignment: .leading)
+                        InvitationBadge(status: status).fixedSize()
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    details
+                    if let status { InvitationBadge(status: status) }
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
-            Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.caption.bold()).opacity(0.65).accessibilityHidden(true)
         }
         .padding(16)

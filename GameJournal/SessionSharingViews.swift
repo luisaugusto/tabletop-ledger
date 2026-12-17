@@ -5,12 +5,12 @@ struct OwnerSessionSharingRow: View {
     @Environment(JournalStore.self) private var journal
     @State private var managingPhotos = false
     let session: GameSession
-    let invite: (_ suggestedConnectionID: UUID?) -> Void
+    let invite: (_ suggestion: OwnerConnection.Invitation?) -> Void
 
     var body: some View {
         let sessionID = session.id
         let connected = sharing?.connectionsByPlayer ?? [:]
-        let suggestions = session.entries.compactMap { connected[$0.playerID] }
+        let suggestions = session.entries.compactMap { connected[$0.playerID]?.invitation(in: session) }
         if let share = sharing?.owned[sessionID] {
             VStack(spacing: share.group == nil ? 16 : 10) {
                 if share.group != nil {
@@ -42,9 +42,9 @@ struct OwnerSessionSharingRow: View {
             }
         } else if !suggestions.isEmpty {
             VStack(spacing: 10) {
-                ForEach(suggestions) { link in
-                    Button { invite(link.requestID) } label: {
-                        SessionSharingRow(title: Text("Invite \(journal.playerLabel(link.playerID))"),
+                ForEach(suggestions, id: \.playerID) { suggestion in
+                    Button { invite(suggestion) } label: {
+                        SessionSharingRow(title: Text("Invite \(journal.playerLabel(suggestion.playerID))"),
                                           detail: Text("Review a read-only invitation"), icon: "person.badge.plus")
                     }
                     .buttonStyle(.plain)
@@ -197,11 +197,18 @@ struct InviteToSessionView: View {
     @State private var choosingAnother = false
     @State private var invitingGroup = false
     let sessionID: UUID
-    var suggestedConnectionID: UUID?
+    let suggestion: OwnerConnection.Invitation?
+
+    init(sessionID: UUID, suggestion: OwnerConnection.Invitation? = nil) {
+        self.sessionID = sessionID
+        self.suggestion = suggestion
+        // Seed only once so View only stays selected across preview updates.
+        _nomination = State(initialValue: suggestion?.newNomination())
+    }
 
     private var recipient: OwnerConnection? {
-        guard !choosingAnother, let suggestedConnectionID else { return nil }
-        return sharing?.connectionsByPlayer.values.first { $0.requestID == suggestedConnectionID }
+        guard !choosingAnother, let suggestion else { return nil }
+        return sharing?.connectionsByPlayer[suggestion.playerID]
     }
 
     @ViewBuilder var body: some View {
@@ -228,8 +235,7 @@ struct InviteToSessionView: View {
             if let session = journal.data.sessions.first(where: { $0.id == sessionID }) {
                 let draft = SessionShareDraft(session: session, journal: journal, nomination: nomination,
                                               includePhotos: includePhotos)
-                if suggestedConnectionID != nil, !choosingAnother,
-                   recipient == nil || !session.entries.contains(where: { $0.playerID == recipient?.playerID }) {
+                if let suggestion, !choosingAnother, recipient?.invitation(in: session) != suggestion {
                     ContentUnavailableView("Connection unavailable", systemImage: "link.badge.plus",
                                            description: Text("Go back and review the latest players and connections."))
                 } else {
@@ -313,7 +319,7 @@ struct InviteToSessionView: View {
     }
 
     private func playerSelection(_ session: GameSession, draft: SessionShareDraft) -> some View {
-        let selection = session.entries.firstIndex { $0.id == draft.source.nomination?.entryID }
+        let selection = draft.nominatedRow
         return VStack(alignment: .leading, spacing: 8) {
             Text("Player suggestions").font(.headline).foregroundStyle(Theme.forest)
             Menu {

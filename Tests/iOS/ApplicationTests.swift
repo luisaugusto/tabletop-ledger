@@ -910,6 +910,44 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(group.guests[1], b)
     }
 
+    func testPendingDeclineSavesPrivateDismissalAndOnlyDisconnectDeletesShare() async throws {
+        let zone = CKRecordZone.ID(zoneName: "recaps", ownerName: "synthetic-owner")
+        var request = GuestConnection(
+            id: "account-scoped-session", root: CKRecord.ID(recordName: "recap", zoneID: zone),
+            share: CKRecord.ID(recordName: "consent", zoneID: zone),
+            offer: .init(id: UUID(), url: URL(string: "https://example.invalid")!),
+            proposal: .init(id: UUID(), row: 0, recipient: "guest"),
+            player: .init(displayName: "Rowan", score: nil, isWinner: false),
+            game: "Birch Isles", day: .now, accepted: false
+        )
+        var saved: [CKRecord] = []
+        var deleted: [CKRecord.ID] = []
+        func respond() async throws {
+            try await CloudKitSessionSharing.declineOrDisconnect(request, savePrivate: { record in
+                saved.append(record)
+                return record
+            }, deleteShared: { id in
+                deleted.append(id)
+                return id
+            })
+        }
+
+        try await respond()
+        XCTAssertTrue(deleted.isEmpty)
+        let dismissal = try XCTUnwrap(saved.first)
+        let key = CloudKitSessionSharing.opaqueKey([request.id, request.offer.id.uuidString])
+        XCTAssertEqual(dismissal.recordID, CKRecord.ID(recordName: "declined-" + key))
+        XCTAssertEqual(dismissal.recordType, CloudKitSessionSharing.markerType)
+        XCTAssertNil(dismissal.parent)
+        XCTAssertNil(dismissal.share)
+        XCTAssertTrue(dismissal.allKeys().isEmpty)
+
+        request.accepted = true
+        try await respond()
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(deleted, [request.share])
+    }
+
     func testVerifiedRequestsRefreshAndResolveIndependentlyOfParticipation() async throws {
         var (journal, session, group) = try groupFixture()
         try bindGuests(&group)

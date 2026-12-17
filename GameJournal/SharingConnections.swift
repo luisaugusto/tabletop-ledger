@@ -284,7 +284,7 @@ extension CloudKitSessionSharing {
         try await requireAccount(account)
     }
 
-    private func declineID(session: String, offer: UUID) -> CKRecord.ID {
+    private static func declineID(session: String, offer: UUID) -> CKRecord.ID {
         CKRecord.ID(recordName: "declined-" + Self.opaqueKey([session, offer.uuidString]))
     }
 
@@ -317,8 +317,7 @@ extension CloudKitSessionSharing {
                   $0 == account || $0.recordName == CKCurrentUserDefaultName
               }) ?? true else { throw JournalCloudError.invalidRecord }
         if metadata.participantStatus == .pending {
-            // Respect private dismissals written by earlier versions.
-            let id = declineID(session: session.id, offer: offer.id)
+            let id = Self.declineID(session: session.id, offer: offer.id)
             guard try await recordIfPresent(id, in: container.privateCloudDatabase) == nil else { return nil }
         }
         try await requireAccount(account)
@@ -352,12 +351,23 @@ extension CloudKitSessionSharing {
             try await requireAccount(account)
             _ = try await container.accept(metadata)
         } else {
-            // Decline and Disconnect both remove only our participation in
-            // the verified, separate consent share. The owner sees the request
-            // end on refresh. Never accept a pending share to decline it.
             try await requireAccount(account)
-            _ = try await database.deleteRecord(withID: expected.share)
+            try await Self.declineOrDisconnect(expected, savePrivate: container.privateCloudDatabase.save,
+                                               deleteShared: database.deleteRecord(withID:))
         }
         try await requireAccount(account)
+    }
+
+    static func declineOrDisconnect(_ connection: GuestConnection,
+                                    savePrivate: (CKRecord) async throws -> CKRecord,
+                                    deleteShared: (CKRecord.ID) async throws -> CKRecord.ID) async throws {
+        if connection.accepted {
+            _ = try await deleteShared(connection.share)
+        } else {
+            // A pending consent share is absent from the guest's shared database.
+            // Dismiss just this offer privately so a new request can still appear.
+            let id = declineID(session: connection.id, offer: connection.offer.id)
+            _ = try await savePrivate(CKRecord(recordType: markerType, recordID: id))
+        }
     }
 }

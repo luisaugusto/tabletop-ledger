@@ -351,11 +351,12 @@ enum SessionInvitation: Identifiable {
         setReceived(sessions)
     }
 
-    func simulateOwner(_ sessionID: UUID, photoCount: Int?, connection: OwnerConnection? = nil) {
+    func simulateOwner(_ sessionID: UUID, photoCount: Int?, connection: OwnerConnection? = nil,
+                       group: InvitationGroup? = nil) {
         precondition(cloud == nil)
         if connection != nil { setAccount(CKRecord.ID(recordName: "synthetic-viewer")) }
         owned[sessionID] = OwnedSessionShare(id: CKRecord.ID(recordName: "synthetic"), photoCount: photoCount,
-                                             connection: connection)
+                                             connection: connection, group: group)
         checkedOwned = true
     }
     #endif
@@ -393,6 +394,12 @@ enum SessionInvitation: Identifiable {
     }
 
     func invitationURL(for guest: InvitationGroup.Guest, sessionID: UUID) async throws -> URL {
+        #if DEBUG && targetEnvironment(simulator)
+        if cloud == nil, UITestJournal.simulatesGroupInvitations,
+           owned[sessionID]?.group?.guests.contains(guest) == true {
+            return URL(string: "https://example.invalid/invite/\(guest.id)")!
+        }
+        #endif
         guard let cloud else { throw JournalCloudError.signedOut }
         let generation = accountGeneration
         let account = try await verifiedAccount(cloud, generation: generation)

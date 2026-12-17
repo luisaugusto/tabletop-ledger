@@ -236,7 +236,7 @@ struct JournalTabs: View {
                 .tag(Tab.players)
             InboxView(sharing: sharing)
                 .tabItem { Label("Inbox", systemImage: "tray") }
-                .badge(sharing.inbox.unreadCount)
+                .badge(sharing.inboxBadge)
                 .tag(Tab.inbox)
             ProfileView(sync: sync, navigationID: profileNavigationID,
                         showAllSessions: selection == nil ? nil : showAllSessions) { selectedTab = .players }

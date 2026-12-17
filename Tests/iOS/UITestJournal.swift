@@ -126,6 +126,38 @@ enum UITestJournal {
         }
     }
 
+    private static func requestFixture(journal: JournalStore, url: URL, owner: Bool) -> SessionSharing {
+        let transport = SyntheticInbox()
+        let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: url, inboxTransport: transport)
+        let earlier = transport.add("Azure Tiles", from: "Leo Brooks", daysAgo: 7)
+        let oldest = transport.add("Meadow Wings", from: "Ivy Wu", daysAgo: 11)
+        var sessions = [earlier, oldest].compactMap { transport.sessions[$0.recapID] }
+        let session = journal.data.sessions[0]
+        let entry = session.entries[1]
+        let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: entry.id, playerID: entry.playerID,
+                                                     recipient: "synthetic-participant")
+        let recap = SessionShareDraft(session: session, journal: journal, nomination: nomination).recap
+        if owner {
+            sharing.inbox.markRead(transport.add("Amber Trail", from: "June Park", daysAgo: 2).id)
+            let request = OwnerConnection(sessionID: session.id, nomination: nomination,
+                recipient: CKRecord.ID(recordName: "synthetic-guest"), state: .requested,
+                context: ConnectionContext(recap), guestName: "Sam Rivera", guestRequest: UUID())
+            sharing.simulateOwner(session.id, photoCount: nil, connections: [request])
+        } else {
+            let zone = CKRecordZone.ID(zoneName: "fixture", ownerName: "fixture-owner")
+            var received = ReceivedSession(id: "synthetic-guest-play", zone: zone, recap: recap,
+                                           recipientKey: nomination.recipient, rootID: .init(recordName: "recap-test", zoneID: zone))
+            received.shareID = .init(recordName: "share-test", zoneID: zone)
+            received.senderName = "Mira Patel"
+            received.guestRequest = GuestRequest(session: received, container: "fixture", account: transport.user,
+                                                 intent: GuestIntent())
+            sessions.append(received)
+            transport.sessions[received.id] = received
+        }
+        sharing.simulateRefresh(sessions, confirmed: ["synthetic-guest-play"])
+        return sharing
+    }
+
     private static func inboxFixture(journal: JournalStore, url: URL) -> SessionSharing {
         let transport = SyntheticInbox()
         let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: url, inboxTransport: transport)
@@ -143,14 +175,15 @@ enum UITestJournal {
         let environment = ProcessInfo.processInfo.environment
         if simulatesGroupInvitations, let mode = environment["TABLETOP_LEDGER_TEST_CONNECTIONS"],
            let source = journal.data.sessions.last, source.entries.count > 1 {
-            let sharing = SessionSharing(journal: journal, containerID: nil)
+            let incoming = mode == "guest-request"
+            let sharing = SessionSharing(journal: journal, containerID: nil, inboxTransport: incoming ? SyntheticInbox() : nil)
             let entry = source.entries[1]
             let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: entry.id, playerID: entry.playerID,
                                                          recipient: "synthetic-connected")
             let link = OwnerConnection(sessionID: source.id, nomination: nomination,
                                        recipient: CKRecord.ID(recordName: "synthetic-connected"), state: .connected)
             sharing.simulateOwner(source.id, photoCount: nil, connections: [link])
-            if mode == "accepted", let game = journal.data.sessions.first, game.entries.count == 3 {
+            if mode == "accepted" || incoming, let game = journal.data.sessions.first, game.entries.count == 3 {
                 var group = InvitationGroup()
                 var links: [OwnerConnection] = []
                 do {
@@ -161,9 +194,13 @@ enum UITestJournal {
                         try group.bind(.init(shareName: "share-\(index)", recipientKey: "account-\(index)"),
                                        to: group.guests[index])
                         guard let nomination = group.guests[index].boundNomination else { preconditionFailure() }
+                        let requested = incoming && index == 1
+                        let recap = SessionShareDraft(session: game, journal: journal, nomination: nomination).recap
                         links.append(OwnerConnection(sessionID: game.id, nomination: nomination,
                             recipient: index == 0 ? link.recipient : CKRecord.ID(recordName: "synthetic-new"),
-                            state: .available, guestID: guest.id))
+                            state: requested ? .requested : .available, context: ConnectionContext(recap),
+                            guestName: requested ? "Iris Reed" : nil, guestRequest: requested ? UUID() : nil,
+                            guestID: guest.id))
                     }
                 } catch { preconditionFailure("Invalid synthetic invitations") }
                 let statuses = Dictionary(uniqueKeysWithValues: group.guests.map { ($0.id, InvitationStatus.accepted) })
@@ -183,14 +220,19 @@ enum UITestJournal {
         }
         guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil,
               let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)),
-              environment["TABLETOP_LEDGER_TEST_INBOX"] == "1" ||
+              environment["TABLETOP_LEDGER_TEST_INBOX"] != nil ||
               environment["TABLETOP_LEDGER_TEST_INVITATION"] == "1" || environment["TABLETOP_LEDGER_TEST_GALLERY"] != nil ||
                 environment["TABLETOP_LEDGER_TEST_CONNECTIONS"] != nil ||
                 environment["TABLETOP_LEDGER_TEST_GROUP_STATUSES"] != nil else {
             return SessionSharing(journal: journal, containerID: nil)
         }
         let url = URL.temporaryDirectory.appending(path: "ui-test-removals-\(id.uuidString).json")
-        if environment["TABLETOP_LEDGER_TEST_INBOX"] == "1" { return inboxFixture(journal: journal, url: url) }
+        if let mode = environment["TABLETOP_LEDGER_TEST_INBOX"] {
+            if mode == "sender" || mode == "guest" {
+                return requestFixture(journal: journal, url: url, owner: mode == "sender")
+            }
+            return inboxFixture(journal: journal, url: url)
+        }
         let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: url)
         if let mode = environment["TABLETOP_LEDGER_TEST_GROUP_STATUSES"],
            let saved = journal.data.sessions.first, saved.entries.count >= 3 {

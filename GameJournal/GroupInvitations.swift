@@ -39,9 +39,11 @@ struct InvitationGroup: Codable, Equatable {
             var recap = preview
             recap.proposal = nil
             recap.connectionOffer = nil
+            recap.connectionReceipt = nil
             if let binding, let suggestion = boundNomination, let row = row(in: session) {
-                recap.connectionOffer = suggestion.connection?.offer
                 recap.proposal = .init(id: suggestion.id, row: row, recipient: binding.recipientKey)
+                recap.connectionOffer = suggestion.connection?.offer
+                recap.connectionReceipt = suggestion.receipt
             }
             return recap
         }
@@ -114,6 +116,16 @@ struct InvitationGroup: Codable, Equatable {
             throw JournalCloudError.conflict
         }
         guests[index].binding = binding
+    }
+
+    mutating func setConnection(_ nomination: SessionShareDraft.Nomination, for guest: Guest) throws {
+        guard let index = guests.firstIndex(of: guest), let current = guest.boundNomination,
+              current.id == nomination.id, current.recipient == nomination.recipient,
+              current.entryID == nomination.entryID, current.playerID == nomination.playerID else {
+            throw JournalCloudError.conflict
+        }
+        guests[index].suggestion?.connection = nomination.connection
+        guests[index].suggestion?.receipt = nomination.receipt
     }
 
     func reservation(for entry: Entry, except guest: Guest) -> Guest? {

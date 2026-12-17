@@ -593,7 +593,9 @@ private struct CurrentInvitation: View {
                     }
                 }
                 .font(.subheadline)
-                if let link, link.state == .pending {
+                if let link, link.state == .requested {
+                    OwnerRequestCard(sharing: sharing, link: link)
+                } else if let link, link.state == .pending {
                     EndConnectionButton(title: Text(verbatim: guest.label), pending: true) { update(link) }
                 }
             }

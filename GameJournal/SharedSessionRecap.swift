@@ -26,6 +26,9 @@ struct SharedSessionRecap: Codable, Equatable {
 
     var proposal: Proposal?
     var connectionOffer: ConnectionOffer?
+    // Opaque acknowledgment of one guest request. Only the addressed
+    // participant can match it to a request and tell which answer it carries.
+    var connectionReceipt: String?
     let game: String
     let day: Date
     let players: [PlayerScore]

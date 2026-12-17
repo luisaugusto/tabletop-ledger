@@ -26,11 +26,19 @@ Earlier individually addressed invitations keep their roster, links and photo se
 
 ## Inbox
 
-The **Inbox** tab shows pending invitations and accepted recaps separately. Its badge counts unread invitations and guest connection requests that need your reply. Opening a row checks access and marks just that invitation read on this device. **Not now** leaves it pending. **Accept invitation** opens the read-only recap. Only a separate participation confirmation counts a play. You can also open accepted recaps from History.
+The **Inbox** tab shows connection requests, player requests, pending invitations and accepted recaps separately. Its badge counts unread player requests and invitations, plus guest connection requests that need your reply. Opening an invitation checks access and marks it read on this device. **Not now** leaves it pending. **Accept invitation** opens the read-only recap. Only a separate participation confirmation counts a play. You can also open accepted recaps from History.
 
 Inbox works with private journal sync off. The app checks on launch, in the foreground, while active, on reconnect and when you pull down to refresh. While offline, pending invitations are hidden and Inbox actions are disabled. Previously downloaded recaps remain available in History. Switching iCloud accounts clears the previous account’s items.
 
 Creating an invitation for a player or a view-only guest can make it visible in their Inbox immediately, even if you cancel the link sheet. Both people need an updated build in the same CloudKit environment. The recipient must have opened Ledger online with the invited account. If setup finishes after creation, the sender’s next refresh retries delivery. For older builds, a missing account identifier, an ordinary Apple sharing sheet or a missing invitation, send the private link with **Messages** or **Mail**. Open it there to review it. Ledger never guesses an account from a name or address book entry.
+
+## Player requests
+
+On an accepted view-only recap, tap **I played in this session**. Choose the player by name, position, score and result, then tap **Send request**. The host’s row and reserved rows are unavailable. Closing the sheet sends nothing. Private **Link** controls stay separate. **Withdraw request** cancels a pending request without giving up access.
+
+On the host’s device, **Inbox → Player requests** opens the saved session for review. Check the guest and player, then choose **Approve** or **Decline**. Either choice keeps the recap read-only. Approval identifies the guest as **You** on that row in their recap. Only the guest can choose **Count in my stats** or **Don’t count**. The existing duplicate review still applies. A match applies to this session alone and creates no sharing connection.
+
+Both people need an updated app and access to iCloud. For older recaps the host must refresh first to publish eligible rows and register their Inbox key. Ledger checks for requests during the existing refresh cycle. It doesn’t send push alerts.
 
 ## Sharing connections
 
@@ -98,7 +106,7 @@ The owner’s answer is an opaque `connectionReceipt` digest for that request, s
 
 For new invitations Ledger resolves each email or verifies the selected connection and uses its CloudKit account ID to create a separate private, read-only share. Each guest root has a common opaque session prefix and a random suffix. The guest’s proposal is bound to the share and participant before delivery. No one-time links are used. The single owner-only source contains the roster, email addresses or connected player labels and IDs, share bindings, optional row selections, consent bindings and photo grant. A shared root never contains the roster or other guests’ proposals. If photos are enabled, each root has its own photo children. The group limit keeps changes to all eight photos per guest, roots and private source in one atomic operation. Updates check the source change tag so concurrent hosts cannot reserve the same row twice. Score, name and order edits retain the proposal ID for a surviving entry and player. Changing the assignment generates a new ID.
 
-The original Apple-managed hierarchy and an addressed group cannot safely share a private source. When an Apple-managed root exists, new invitations use an independent owner-only `invitations-recap-…` source of the same record type. An existing addressed group continues using its own source. Adding a guest leaves the original root, source, share and photo grant intact. Revocation, connection changes and gallery edits use the corresponding source. Session deletion removes both hierarchies and their connection markers.
+The original Apple-managed hierarchy and an addressed group cannot safely share a private source. When an Apple-managed root exists, new invitations use an independent owner-only `invitations-recap-…` source of the same record type. An existing addressed group continues using its own source. Adding a guest preserves the original share, source and photo grant. When a new guest gets a player row, Ledger removes the offer for that row from the original recap in the same transaction. Revocation, connection changes and gallery edits use the corresponding source. Session deletion removes both hierarchies and their connection markers.
 
 The recipient's private iCloud database holds one unshared `LedgerSharedParticipation` record per account-scoped share ID (or logical session for an addressed group), independent of journal sync. The `choice` bytes contain the proposal ID, the decision and share-specific hashes of reviewed local matches. No journal entries or outcomes are copied into that record. Every device derives stats from the current accessible recap and a matching decision. Saving the choice requires a connection.
 
@@ -111,6 +119,16 @@ An unaccepted private share needs a URL for CloudKit metadata lookup. The sender
 The recipient registers an encryption key in the matching CloudKit container. Other authenticated users can fetch the public key by an already known CloudKit user ID. The sender checks the server-provided writer of that key. The dispatch encrypts only the iCloud URL using CryptoKit HPKE (X25519, SHA-256 and ChaChaPoly), bound to the two accounts, container and envelope ID. CloudKit's public database contains ciphertext, a routing bucket that can match multiple recipients and CloudKit system metadata including the creator and timestamps. The bucket is the first byte of the public key digest. It only narrows a query. Never put plaintext links, account addresses, session data or private keys in those records.
 
 The recipient checks the record creator and writer, decrypts locally, and passes iCloud URLs only to CloudKit. Fresh metadata must agree with the signed-in account, sender, container, owner zone, share, recap root and private read-only permission. The app checks again before review, acceptance and reopening. A public record alone cannot make a row visible. Repeated deliveries converge on one invitation. Only opaque read markers persist on the viewer's device. When the sender sees acceptance or removal, it cleans up the encrypted reference and private dispatch. A delayed cleanup cannot restore revoked access.
+
+### Player request delivery
+
+For view-only recipients the root’s optional `matches` field maps eligible row tokens to random offers. Correction and reordering retain an offer. Removing, replacing or reserving a row retires it. An addressed group uses each guest’s own root and the shared owner-only reservation list. A system share can serve several viewers. Its responses use separate opaque keys derived from the container, both accounts, share and participant. Only the matching viewer projects the approval into a participation proposal. The proposal ID changes with each approval.
+
+When both kinds of invitations coexist, Inbox checks each root against its own source. Approving either kind of request removes competing offers for that entry. Both use the original root’s change tag to prevent concurrent assignments.
+
+A guest writes one change-tagged `match-` record per participant in the existing `LedgerInboxEnvelope` type. For this prefix, `sealedURL` holds two separately encrypted copies of a request ID, opaque root name and offer ID, one for the host and one for the guest’s devices. These records never go through invitation URL handling. Withdrawal clears the ciphertext and bucket with a conditional write. The guest’s app also clears them when it sees the exact answered request. A stale or inaccessible request can remain encrypted but cannot authorize a match.
+
+The host checks the CloudKit writer against the currently accepted private read-only participant and verifies the local session, private source, published row and offer. At approval or decline the host fetches the request again, then saves the share, source and affected roots together with change-tag checks. Concurrent assignments must refresh after a conflict. The public request and the owner’s private transaction are in separate databases. Test simultaneous withdrawal and approval with two signed accounts.
 
 ### CloudKit setup and signed checks
 
@@ -146,6 +164,13 @@ Use synthetic games, names, scores, notes, and photos. Record the build, CloudKi
 7. Send a fresh invitation from A to B with a proposed player, using two same-name rows with different scores. On B, verify the row, decline and reopen. Check that stats change only after confirmation. Reaccept on B and on a second device using B's account. Expect one play. Check that a viewer added later cannot claim B's row and that A cannot see B's decision.
 8. Correct the score, change the winner from B to another player, then clear all winners. Verify B sees a win, loss and undecided result in sequence. Check weekly and game totals, filter results and unchanged companion stats. Reorder the rows, then remove B's row and verify the contribution disappears.
 9. Repeat with B's own matching entry. Try both choices in the duplicate prompt. Verify the original remains after stopping, removing, accepting again and revoking. Repeat with two view-only recipients and verify neither receives a participation prompt.
+
+## Player request checks with signed accounts
+
+1. Have two viewers accept the same private recap. Include two players with the same name. Send one request, reopen it on a second guest device and verify one unread host item. Withdraw it during review and verify a stale approval fails after refresh.
+2. Decline another request. Confirm continued access, private links and unchanged stats. Request the same remaining row from both viewers and approve concurrently from two host devices. Verify a single assignment, **You** on the intended account only, and no credit until the guest explicitly chooses to count.
+3. Repeat with individually addressed group invitations, then with one original Apple-managed viewer and one individually addressed viewer of the same session. Try a host suggestion for an already approved row. Check that revocation, removal and replacing a player invalidate pending requests, while score corrections and reordering retain the correct entry. Check that neither account gains a saved connection or future access.
+4. Check simultaneous withdrawal and approval around the final request read. After refresh both accounts should agree on the outcome. Inspect only synthetic records and verify that the shared roots contain no journal IDs or stats choices and that the public envelopes contain no plaintext session or player details.
 
 ## Two-account player link checks
 

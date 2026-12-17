@@ -578,6 +578,416 @@ final class ApplicationTests: XCTestCase {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    func testPlayerRequestExchangeBindsTheVerifiedViewerAndHost() throws {
+        let share = CKRecord.ID(recordName: "share")
+        func route(_ guest: String? = "viewer", role: CKShare.ParticipantRole = .privateUser,
+                   permission: CKShare.ParticipantPermission = .readOnly,
+                   status: CKShare.ParticipantAcceptanceStatus = .accepted) -> PlayerMatchRoute? {
+            PlayerMatchRoute.verified(container: "test", owner: "owner", share: share, guest: guest,
+                                      participant: "p", role: role, permission: permission, status: status)
+        }
+        XCTAssertNil(route(nil))
+        XCTAssertNil(route("owner"))
+        XCTAssertNil(route(role: .publicUser))
+        XCTAssertNil(route(permission: .readWrite))
+        XCTAssertNil(route(status: .pending))
+        XCTAssertNil(route(status: .removed))
+        let address = try XCTUnwrap(route()?.address)
+        let other = try XCTUnwrap(route("other")?.address)
+        XCTAssertNotEqual(other.id, address.id)
+        let host = Curve25519.KeyAgreement.PrivateKey()
+        let guest = Curve25519.KeyAgreement.PrivateKey()
+        let intent = PlayerRequestIntent(id: UUID(), root: "recap-synthetic", offer: UUID())
+        let bytes = try PlayerRequestEnvelope.seal(intent, address: address, hostKey: host.publicKey.rawRepresentation,
+                                                   guestKey: guest.publicKey.rawRepresentation)
+        XCTAssertNil(bytes.range(of: Data(intent.root.utf8)))
+        XCTAssertEqual(try PlayerRequestEnvelope.open(bytes, address: address, key: host), intent)
+        XCTAssertEqual(try PlayerRequestEnvelope.open(bytes, address: address, key: guest, copy: true), intent)
+        XCTAssertThrowsError(try PlayerRequestEnvelope.open(bytes, address: address, key: guest))
+        XCTAssertThrowsError(try PlayerRequestEnvelope.open(bytes, address: other, key: host))
+        XCTAssertThrowsError(try PlayerRequestEnvelope.open(bytes.dropLast(), address: address, key: host))
+        XCTAssertThrowsError(try address.open(bytes, using: host))
+    }
+
+    func testPlayerRequestRoundTripDoesNotGrantStatsOrConnections() async throws {
+        let (owner, session, _) = try groupFixture()
+        let viewer = JournalStore(url: try scratch().appending(path: "guest.json"))
+        let match = UITestJournal.SyntheticMatch(owner: owner, session: session)
+        let sender = UITestJournal.SyntheticInbox()
+        sender.match = match
+        let answers = SyntheticParticipationStore()
+        let guest = SessionSharing(journal: viewer, containerID: nil, choiceStore: answers, inboxTransport: sender)
+        let host = UITestJournal.SyntheticInbox()
+        host.user = CKRecord.ID(recordName: match.route.address.recipient)
+        host.match = match
+        let sharing = SessionSharing(journal: owner, containerID: nil, inboxTransport: host)
+        sharing.simulateRefresh([], account: host.user)
+        sharing.simulateOwner(session.id, photoCount: nil)
+        let original = match.received()
+        let id = try await guest.accept(.fixture(original))
+        XCTAssertTrue(original.canRequest)
+        XCTAssertNil(original.recap.requestRows[0])
+        let offer = try XCTUnwrap(original.recap.requestRows[2])
+        try await guest.changeRequest(in: original, offer: offer)
+        let pending = try XCTUnwrap(guest.received.first)
+        XCTAssertFalse(pending.canRequest)
+        XCTAssertEqual(pending.pendingRequest?.offer, offer)
+        do {
+            try await guest.changeRequest(in: original, offer: offer)
+            XCTFail("A repeated send must not create another request")
+        } catch JournalCloudError.conflict {}
+        XCTAssertThrowsError(try match.post(offer))
+        XCTAssertNil(guest.participation(for: pending, calendar: .current))
+        XCTAssertTrue(answers.saved.isEmpty)
+        await sharing.refresh()
+        await sharing.refresh()
+        XCTAssertEqual(sharing.unreadCount, 1)
+        let withdrawn = try XCTUnwrap(sharing.playerRequests.first)
+        sharing.inbox.markRead(withdrawn.id)
+        XCTAssertEqual(sharing.unreadCount, 0)
+        try await guest.changeRequest(in: pending, offer: nil)
+        XCTAssertEqual(guest.received, [original])
+        do {
+            try await sharing.answerRequest(withdrawn, approve: true)
+            XCTFail("A stale host card cannot approve a withdrawn request")
+        } catch JournalCloudError.conflict {}
+        XCTAssertTrue(sharing.playerRequests.isEmpty)
+        try await guest.changeRequest(in: original, offer: offer)
+        await sharing.refresh()
+        XCTAssertEqual(sharing.unreadCount, 1)
+        let decline = try XCTUnwrap(sharing.playerRequests.first)
+        XCTAssertNotEqual(decline.id, withdrawn.id)
+        try await sharing.answerRequest(decline, approve: false)
+        guest.simulateRefresh([match.received()])
+        let declined = try XCTUnwrap(guest.received.first)
+        XCTAssertTrue(declined.requestDeclined)
+        XCTAssertTrue(declined.canRequest)
+        XCTAssertEqual(declined.id, id)
+        XCTAssertNil(declined.recap.proposal)
+        XCTAssertTrue(sharing.playerRequests.isEmpty)
+        try await guest.changeRequest(in: declined, offer: offer)
+        await sharing.refresh()
+        let approve = try XCTUnwrap(sharing.playerRequests.first)
+        XCTAssertEqual(approve.playerID, session.entries[2].playerID)
+        try await sharing.answerRequest(approve, approve: true)
+        guest.simulateRefresh([match.received()])
+        let approved = try XCTUnwrap(guest.received.first)
+        XCTAssertTrue(approved.matchApproved)
+        XCTAssertEqual(approved.recap.proposal?.row, 2)
+        var sessionOnly = approved
+        sessionOnly.shareID = CKRecord.ID(recordName: match.share.recordName, zoneID: approved.zone)
+        XCTAssertNil(GuestRequest(session: sessionOnly, container: "synthetic", account: sender.user, intent: GuestIntent()))
+        XCTAssertFalse(approved.canRequest)
+        XCTAssertTrue(guest.confirmedPlays(calendar: .current).isEmpty)
+        XCTAssertTrue(answers.saved.isEmpty)
+        XCTAssertTrue(guest.incomingConnections.isEmpty)
+        XCTAssertTrue(sharing.ownerConnections.isEmpty)
+        XCTAssertTrue(viewer.data.sessions.isEmpty)
+        XCTAssertEqual(owner.data.sessions, [session])
+        let choice = try XCTUnwrap(guest.participation(for: approved, calendar: .current))
+        try await guest.decide(choice, include: true, calendar: .current)
+        XCTAssertEqual(guest.confirmedPlays(calendar: .current).map(\.id), [id])
+        guest.simulateRefresh([])
+        XCTAssertTrue(guest.confirmedPlays(calendar: .current).isEmpty)
+        sharing.accountChanged()
+        XCTAssertEqual(sharing.unreadCount, 0)
+    }
+
+    func testPlayerRequestWithdrawRevocationAndReplacedSeatRejectStaleReview() throws {
+        let (owner, session, _) = try groupFixture()
+        let match = UITestJournal.SyntheticMatch(owner: owner, session: session)
+        let offer = try XCTUnwrap(match.recap.requestRows[1])
+        try match.post(offer)
+        let request = try XCTUnwrap(match.review())
+        match.revoked = true
+        XCTAssertNil(match.review())
+        XCTAssertThrowsError(try match.answer(request, approve: true))
+        match.revoked = false
+        var edited = session
+        edited.entries.swapAt(1, 2)
+        edited.entries[2].score = "100"
+        func refresh() throws {
+            try owner.save(edited, players: [])
+            let draft = SessionShareDraft(session: edited, journal: owner)
+            var next = draft.recap(for: match.share)
+            next.updateMatches(from: match.recap.matches, eligible: draft.requestableRows, active: [match.route.answerKey])
+            match.recap = next
+            match.stamp = draft.source
+        }
+        try refresh()
+        XCTAssertThrowsError(try match.answer(request, approve: true))
+        let current = try XCTUnwrap(match.review())
+        XCTAssertEqual(current.row, 2)
+        XCTAssertEqual(current.entryID, request.entryID)
+        XCTAssertEqual(current.player.score, "100")
+        edited.entries[2].playerID = edited.entries[1].playerID
+        try refresh()
+        XCTAssertNil(match.review())
+        XCTAssertThrowsError(try match.answer(current, approve: true))
+        XCTAssertNotEqual(match.recap.requestRows[2], offer)
+        edited.entries.remove(at: 2)
+        try refresh()
+        XCTAssertNil(match.review())
+        edited = session
+        try refresh()
+        XCTAssertNotEqual(match.recap.requestRows[1], offer, "Reinsertion must issue a fresh offer")
+        XCTAssertNil(match.review())
+        XCTAssertNil(match.received().recap.proposal)
+    }
+
+    func testPlayerRequestCompetingViewersAndAccountIsolation() throws {
+        let (owner, session, _) = try groupFixture()
+        let match = UITestJournal.SyntheticMatch(owner: owner, session: session)
+        let draft = SessionShareDraft(session: session, journal: owner)
+        let route = PlayerMatchRoute(container: "synthetic", owner: "synthetic-owner", guest: "second",
+                                     share: match.share.recordName, recipient: "second-key")
+        let offer = try XCTUnwrap(match.recap.requestRows[1])
+        try match.post(offer)
+        let delivery = PlayerRequestDelivery(address: route.address, intent: .init(id: UUID(), root: match.root.recordName, offer: offer))
+        func review(_ viewer: PlayerMatchRoute) -> PlayerRequest? {
+            draft.review(delivery, route: viewer, name: "Another guest", session: session,
+                         published: match.recap, shareID: match.share, stamp: match.stamp, guest: nil)
+        }
+        XCTAssertNil(review(match.route), "Only the matching writer can claim the offer")
+        let other = try XCTUnwrap(review(route))
+        try match.answer(XCTUnwrap(match.review()), approve: true)
+        XCTAssertNil(review(route))
+        XCTAssertThrowsError(try match.stamp.answer(other, approve: true, route: route, session: session,
+                                                    ownerID: owner.me.id, guest: nil, recap: &match.recap))
+        let stranger = ReceivedSession(id: "other", zone: match.root.zoneID, recap: match.recap,
+                                       recipientKey: route.recipient, route: route)
+        XCTAssertFalse(stranger.matchApproved)
+        XCTAssertNil(stranger.recap.proposal)
+        XCTAssertTrue(match.received().matchApproved)
+        let newOffer = try XCTUnwrap(stranger.recap.requestRows[2])
+        let second = PlayerRequestDelivery(address: route.address, intent: .init(id: UUID(), root: match.root.recordName, offer: newOffer))
+        let next = try XCTUnwrap(draft.review(second, route: route, name: "Another guest", session: session,
+                                              published: match.recap, shareID: match.share, stamp: match.stamp, guest: nil))
+        try match.stamp.answer(next, approve: true, route: route, session: session, ownerID: owner.me.id,
+                               guest: nil, recap: &match.recap)
+        XCTAssertEqual(match.received().recap.proposal?.row, 1)
+        var refreshed = draft.recap(for: match.share)
+        refreshed.updateMatches(from: match.recap.matches, eligible: draft.requestableRows, active: [route.answerKey])
+        XCTAssertFalse(refreshed.applyMatch(for: match.route))
+        XCTAssertTrue(refreshed.applyMatch(for: route))
+        XCTAssertEqual(refreshed.proposal?.row, 2)
+        XCTAssertNotEqual(refreshed.requestRows[1], offer)
+    }
+
+    func testPlayerRequestGroupApprovalsUseTheSameReservationAsHostSuggestions() throws {
+        var (owner, session, group) = try groupFixture()
+        try group.suggest(nil, to: group.guests[1], session: session, ownerID: owner.me.id)
+        try bindGuests(&group)
+        let draft = SessionShareDraft(session: session, journal: owner)
+        var stamp = draft.source
+        stamp.group = group
+        var candidates: [(PlayerRequest, PlayerMatchRoute, InvitationGroup.Guest, SharedSessionRecap)] = []
+        for guest in group.guests.dropFirst() {
+            let binding = try XCTUnwrap(guest.binding)
+            let share = CKRecord.ID(recordName: binding.shareName)
+            let route = PlayerMatchRoute(container: "test", owner: "host", guest: guest.id.uuidString,
+                                         share: binding.shareName, recipient: binding.recipientKey)
+            var recap = draft.recap(for: share)
+            recap.updateMatches(from: nil, eligible: draft.eligibleRows(in: session, group: group),
+                                active: [route.answerKey], group: true)
+            XCTAssertNil(recap.requestRows[0])
+            XCTAssertNil(recap.requestRows[1], "Already suggested to another guest")
+            let offer = try XCTUnwrap(recap.requestRows[3])
+            let delivery = PlayerRequestDelivery(address: route.address, intent: .init(id: UUID(), root: "test", offer: offer))
+            let request = try XCTUnwrap(draft.review(delivery, route: route, name: "Guest", session: session,
+                                                     published: recap, shareID: share, stamp: stamp, guest: guest))
+            candidates.append((request, route, guest, recap))
+        }
+        let (one, route, guest, original) = candidates[0]
+        let originalShare = OwnedSessionShare(id: CKRecord.ID(recordName: "legacy"))
+        let addressed = OwnedSessionShare(id: CKRecord.ID(recordName: "group"), group: group,
+                                          invitationStatuses: [guest.id: .accepted])
+        var shares = CloudKitSessionSharing.OwnerInvitations(legacy: [session.id: originalShare],
+                                                            groups: [session.id: addressed])
+        XCTAssertTrue(one.isAvailable(in: shares))
+        shares.legacy[session.id]?.reservedEntryIDs = [one.entryID]
+        XCTAssertFalse(one.isAvailable(in: shares))
+        shares.legacy[session.id] = originalShare
+        shares.groups[session.id]?.invitationStatuses = [:]
+        XCTAssertFalse(one.isAvailable(in: shares))
+        shares.groups[session.id] = nil
+        XCTAssertFalse(one.isAvailable(in: shares))
+        var recap = original
+        try stamp.answer(one, approve: true, route: route, session: session, ownerID: owner.me.id,
+                         guest: guest, recap: &recap)
+        XCTAssertEqual(stamp.group?.guests[1].suggestion?.entryID, session.entries[3].id)
+        XCTAssertTrue(recap.applyMatch(for: route))
+        XCTAssertEqual(recap.proposal?.row, 3)
+        XCTAssertNil(recap.connectionOffer)
+        let (two, competitor, other, competing) = candidates[1]
+        var stale = competing
+        XCTAssertThrowsError(try stamp.answer(two, approve: true, route: competitor, session: session,
+                                              ownerID: owner.me.id, guest: other, recap: &stale))
+        XCTAssertNil(stale.proposal)
+        XCTAssertNil(stamp.group?.guests[2].suggestion)
+    }
+
+    func testPlayerRequestGroupPublishesOnlyOpenRowsAndRetiresReplacedOffers() async throws {
+        var (owner, session, group) = try groupFixture()
+        try bindGuests(&group)
+        let cloud = CloudKitSessionSharing(containerID: "test")
+        let account = CKRecord.ID(recordName: "host")
+        let root = cloud.rootID(session.id, account: account)
+        let draft = SessionShareDraft(session: session, journal: owner)
+        let roots = group.guests.map {
+            CKRecord(recordType: CloudKitSessionSharing.recapType,
+                     recordID: CloudKitSessionSharing.guestRoot($0, canonical: root))
+        }
+        let viewer = group.guests[2]
+        let binding = try XCTUnwrap(viewer.binding)
+        let route = PlayerMatchRoute(container: "test", owner: "host", guest: "viewer",
+                                     share: binding.shareName, recipient: binding.recipientKey)
+        let active: [UUID: Set<String>] = [viewer.id: [route.answerKey]]
+        var stamp = draft.source
+        stamp.group = group
+        let records = Dictionary(uniqueKeysWithValues: roots.map { ($0.recordID.recordName, $0) })
+        func publish(first: Bool = false) async throws -> SharedSessionRecap {
+            _ = try await cloud.groupHierarchyChanges(canonical: root, stamp: stamp, session: session, draft: draft,
+                                                       records: first ? [:] : records, additions: first ? roots : [],
+                                                       staging: scratch(), matchKeys: active)
+            return try CloudKitSessionSharing.recap(from: roots[2])
+        }
+        var recap = try await publish(first: true)
+        let open = try XCTUnwrap(recap.requestRows[3])
+        XCTAssertEqual(recap.requestRows.count, 1)
+        let share = CKRecord.ID(recordName: binding.shareName, zoneID: root.zoneID)
+        let intent = PlayerRequestIntent(id: UUID(), root: roots[2].recordID.recordName, offer: open)
+        let request = try XCTUnwrap(draft.review(.init(address: route.address, intent: intent), route: route,
+                                                 name: "Guest", session: session, published: recap, shareID: share,
+                                                 stamp: stamp, guest: viewer))
+        try stamp.answer(request, approve: true, route: route, session: session, ownerID: owner.me.id,
+                         guest: viewer, recap: &recap)
+        try CloudKitSessionSharing.encode(recap, into: roots[2])
+        let approved = try await publish()
+        let received = ReceivedSession(id: "viewer", zone: root.zoneID, recap: approved,
+                                       recipientKey: route.recipient, route: route)
+        XCTAssertTrue(received.matchApproved)
+        XCTAssertEqual(received.recap.proposal?.row, 3)
+        XCTAssertEqual(received.recap.proposal?.id, recap.proposal?.id)
+        XCTAssertEqual(received.connectionProposal?.id, try XCTUnwrap(stamp.group?.guests[2].boundNomination?.id))
+        XCTAssertTrue(approved.requestRows.isEmpty)
+        for record in roots.prefix(2) {
+            let other = try CloudKitSessionSharing.recap(from: record)
+            XCTAssertNil(other.matches?.answers[route.answerKey])
+            XCTAssertNotEqual(other.proposal?.id, received.recap.proposal?.id)
+        }
+        let updated = try XCTUnwrap(stamp.group?.guests[2])
+        try stamp.group?.suggest(nil, to: updated, session: session, ownerID: owner.me.id)
+        let cleared = try await publish()
+        XCTAssertNil(cleared.proposal)
+        XCTAssertNil(cleared.matches?.answers[route.answerKey])
+        XCTAssertNotNil(cleared.requestRows[3])
+        XCTAssertNotEqual(cleared.requestRows[3], open)
+        XCTAssertNil(cleared.pendingRow(intent, route: route))
+    }
+
+    func testPlayerRequestInboxRoutesBothInvitationSourcesForOneSession() throws {
+        var (owner, session, group) = try groupFixture()
+        try bindGuests(&group)
+        let cloud = CloudKitSessionSharing(containerID: "synthetic")
+        let account = CKRecord.ID(recordName: "host")
+        let canonical = cloud.rootID(session.id, account: account)
+        let original = cloud.sourceID(for: canonical)
+        let sibling = cloud.additionalSourceID(for: canonical)
+        let viewer = group.guests[2]
+        let guestRoot = CloudKitSessionSharing.guestRoot(viewer, canonical: canonical)
+        let pending = CloudKitSessionSharing.guestRoot(group.guests[0], canonical: canonical)
+        let legacy = OwnedSessionShare(id: CKRecord.ID(recordName: "legacy"))
+        let addressed = OwnedSessionShare(id: sibling, group: group,
+                                          invitationStatuses: [viewer.id: .accepted, group.guests[0].id: .pending])
+        let owned = CloudKitSessionSharing.OwnerInvitations(legacy: [session.id: legacy], groups: [session.id: addressed])
+        let routes = cloud.requestSessions(in: owned, account: account)
+        XCTAssertEqual(routes, [canonical.recordName: session.id, guestRoot.recordName: session.id])
+        XCTAssertNil(routes[pending.recordName])
+
+        let draft = SessionShareDraft(session: session, journal: owner)
+        var invitation = draft.source
+        invitation.group = group
+        let first = CKRecord(recordType: "LedgerSharedRecapSource", recordID: original)
+        let second = CKRecord(recordType: "LedgerSharedRecapSource", recordID: sibling)
+        try cloud.encode(draft.source, into: first)
+        try cloud.encode(invitation, into: second)
+        let records = [original.recordName: first, sibling.recordName: second]
+        let main = try XCTUnwrap(cloud.requestSource(for: canonical.recordName, canonical: canonical, records: records))
+        XCTAssertEqual(main.record.recordID, original)
+        XCTAssertNil(main.guest)
+        XCTAssertEqual(main.otherGroup, group)
+        let separate = try XCTUnwrap(cloud.requestSource(for: guestRoot.recordName, canonical: canonical, records: records))
+        XCTAssertEqual(separate.record.recordID, sibling)
+        XCTAssertEqual(separate.guest, viewer)
+        try invitation.group?.remove(viewer)
+        try cloud.encode(invitation, into: second)
+        XCTAssertNil(try cloud.requestSource(for: guestRoot.recordName, canonical: canonical, records: records))
+
+        // An older addressed group can also occupy the original source by itself.
+        invitation.group = group
+        try cloud.encode(invitation, into: first)
+        let single = [original.recordName: first]
+        XCTAssertEqual(try cloud.requestSource(for: guestRoot.recordName, canonical: canonical, records: single)?.guest, viewer)
+        XCTAssertNil(try cloud.requestSource(for: canonical.recordName, canonical: canonical, records: single))
+    }
+
+    func testPlayerRequestReservationsSpanOriginalAndAddressedInvitations() throws {
+        var (owner, session, group) = try groupFixture()
+        let cloud = CloudKitSessionSharing(containerID: "synthetic")
+        let canonical = cloud.rootID(session.id, account: CKRecord.ID(recordName: "host"))
+        let root = CKRecord(recordType: CloudKitSessionSharing.recapType, recordID: canonical)
+        let share = CKRecord.ID(recordName: "legacy", zoneID: canonical.zoneID)
+        let nominated = session.entries[1]
+        let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: nominated.id,
+                                                       playerID: nominated.playerID, recipient: "first")
+        let draft = SessionShareDraft(session: session, journal: owner, nomination: nomination)
+        var recap = draft.recap(for: share)
+        recap.updateMatches(from: nil, eligible: draft.requestableRows, active: [])
+        XCTAssertNil(recap.requestRows[1])
+        let route = PlayerMatchRoute(container: "synthetic", owner: "host", guest: "second",
+                                     share: share.recordName, recipient: "second")
+        let intent = PlayerRequestIntent(id: UUID(), root: canonical.recordName, offer: try XCTUnwrap(recap.requestRows[2]))
+        let delivery = PlayerRequestDelivery(address: route.address, intent: intent)
+        var stamp = draft.source
+        let request = try XCTUnwrap(draft.review(delivery, route: route, name: "Guest", session: session,
+                                                 published: recap, shareID: share, stamp: stamp, guest: nil))
+        try stamp.answer(request, approve: true, route: route, session: session, ownerID: owner.me.id,
+                         guest: nil, recap: &recap)
+        try CloudKitSessionSharing.encode(recap, into: root)
+        let guestDraft = SessionShareDraft(session: session, journal: owner)
+        let original = try LegacyPlayerReservations(session: session, draft: guestDraft, shareID: share,
+                                                   published: recap, nomination: nomination)
+        XCTAssertEqual(original.entryIDs, [nominated.id, request.entryID])
+        XCTAssertThrowsError(try original.reserve([request.entryID], on: root))
+        try group.suggest(nil, to: group.guests[0], session: session, ownerID: owner.me.id)
+        try group.suggest(nil, to: group.guests[1], session: session, ownerID: owner.me.id)
+        XCTAssertEqual(guestDraft.eligibleRows(in: session, group: group, excluding: original.entryIDs), [3])
+
+        let oldOffer = try XCTUnwrap(recap.requestRows[3])
+        try group.suggest(session.entries[3], to: group.guests[0], session: session, ownerID: owner.me.id)
+        try original.reserve([session.entries[3].id], on: root)
+        let changed = try CloudKitSessionSharing.recap(from: root)
+        XCTAssertNil(changed.requestRows[3])
+        XCTAssertEqual(changed.proposal, recap.proposal)
+        XCTAssertEqual(changed.matches?.answers, recap.matches?.answers)
+        XCTAssertFalse(draft.eligibleRows(in: session, group: group).contains(3))
+        var released = draft.recap(for: share)
+        released.updateMatches(from: changed.matches, eligible: draft.requestableRows, active: [route.answerKey])
+        XCTAssertNotEqual(try XCTUnwrap(released.requestRows[3]), oldOffer)
+
+        // Positions and names cannot transfer an approval to a replacement.
+        session.entries.swapAt(2, 3)
+        func reserved() throws -> Set<UUID> {
+            let next = SessionShareDraft(session: session, journal: owner)
+            return try LegacyPlayerReservations(session: session, draft: next, shareID: share,
+                                                published: changed, nomination: nomination).entryIDs
+        }
+        XCTAssertEqual(try reserved(), [nominated.id, request.entryID])
+        session.entries[3] = Entry(playerID: request.playerID, score: "72")
+        XCTAssertEqual(try reserved(), [nominated.id])
+    }
+
     func testInboxExchangeBindsContainerAccountsAndShare() throws {
         let container = "iCloud.app.luis.GameJournal.preview"
         let sender = CKRecord.ID(recordName: "synthetic-owner")

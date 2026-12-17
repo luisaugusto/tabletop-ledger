@@ -104,6 +104,19 @@ enum SessionInvitation: Identifiable {
     private var verifiedChoices: Set<String> = []
     private(set) var updatingConnection = false
     var ownerError: String?
+    private(set) var updatingRequest = false
+    private var reviewedRequests: [PlayerRequest] = []
+
+    var playerRequests: [PlayerRequest] {
+        guard checkedOwned, connectionsAvailable else { return [] }
+        return reviewedRequests.filter { request in
+            inbox.deliveries[request.delivery.address.id] == request.delivery &&
+                request.isAvailable(in: invitations) && journal.data.sessions.contains(where: request.matches) &&
+                journal.name(request.playerID) == request.player.displayName
+        }.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
+    }
+
+    var unreadCount: Int { inbox.unreadCount + playerRequests.filter(inbox.isUnread).count }
 
     private let journal: JournalStore
     private let cloud: CloudKitSessionSharing?
@@ -230,7 +243,7 @@ enum SessionInvitation: Identifiable {
             .sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
-    var inboxBadge: Int { inbox.unreadCount + requestsToReview.count }
+    var inboxBadge: Int { unreadCount + requestsToReview.count }
 
     var guestRequests: [GuestRequest] {
         guard connectionsAvailable, !updatingConnection else { return [] }
@@ -427,12 +440,29 @@ enum SessionInvitation: Identifiable {
             }
             guard matches(account, generation: generation) else { return }
             try await inbox.refresh(using: transport, account: account) { receivedIDs }
-            guard let cloud, matches(account, generation: generation) else { return }
+            guard matches(account, generation: generation) else { return }
             let ownerRevision = ownerGeneration
-            let latestOwned = try await cloud.reconcileOwned(in: journal, account: account)
-            if matches(account, generation: generation), ownerRevision == ownerGeneration {
+            if let cloud {
+                let latestOwned = try await cloud.reconcileOwned(in: journal, account: account)
+                guard matches(account, generation: generation), ownerRevision == ownerGeneration else { return }
                 if invitations != latestOwned { invitations = latestOwned }
                 checkedOwned = true
+            }
+            if checkedOwned, connectionsAvailable {
+                let deliveries = inbox.deliveries
+                do {
+                    let latest = try await transport.playerRequests(deliveries, owned: invitations, journal: journal, account: account)
+                    if matches(account, generation: generation), ownerRevision == ownerGeneration,
+                       inbox.deliveries == deliveries, reviewedRequests != latest {
+                        reviewedRequests = latest
+                    }
+                } catch {
+                    if SessionInbox.accountLost(error) { throw error }
+                    if matches(account, generation: generation), ownerRevision == ownerGeneration {
+                        reviewedRequests = []
+                        inbox.failed(error)
+                    }
+                }
             }
         } catch {
             guard generation == accountGeneration, !Task.isCancelled else { return }
@@ -529,6 +559,54 @@ enum SessionInvitation: Identifiable {
         }
     }
 
+    func changeRequest(in session: ReceivedSession, offer: UUID?) async throws {
+        guard let transport = inboxTransport, let account = accountID,
+              !offline, !updatingRequest, received.contains(session), session.requestChecked,
+              session.matchRoute?.address.sender == account.recordName else { throw JournalCloudError.conflict }
+        if let offer {
+            guard session.canRequest, session.recap.requestRows.values.contains(offer) else { throw JournalCloudError.conflict }
+        } else if session.pendingRequest == nil { throw JournalCloudError.conflict }
+        updatingRequest = true
+        defer { updatingRequest = false }
+        let generation = accountGeneration
+        do {
+            let updated = try await transport.changeRequest(in: session, offer: offer, account: account)
+            guard matches(account, generation: generation), received.contains(session),
+                  updated.id == session.id, updated.matchRoute == session.matchRoute else {
+                throw JournalCloudError.conflict
+            }
+            setVerifiedSession(updated)
+        } catch {
+            if SessionInbox.accountLost(error), matches(account, generation: generation) { accountChanged() }
+            else {
+                await worker?.value
+                await refresh()
+            }
+            throw error
+        }
+    }
+
+    func answerRequest(_ request: PlayerRequest, approve: Bool) async throws {
+        guard let transport = inboxTransport, let account = accountID,
+              !updatingRequest, playerRequests.contains(request) else { throw JournalCloudError.conflict }
+        let generation = accountGeneration
+        updatingRequest = true
+        defer { updatingRequest = false }
+        var failure: Error?
+        do { try await transport.answerRequest(request, approve: approve, journal: journal, account: account) }
+        catch { failure = error }
+        guard matches(account, generation: generation) else { throw JournalCloudError.accountChanged }
+        if let failure, SessionInbox.accountLost(failure) {
+            accountChanged()
+            throw failure
+        }
+        ownerGeneration += 1
+        reviewedRequests = []
+        await worker?.value
+        await refresh()
+        if let failure { throw failure }
+    }
+
     func markOpenedLink(_ invitation: SessionInvitation) async {
         guard case .cloud(let metadata) = invitation, let cloud else { return }
         if inbox.status == .checking { await refresh() }
@@ -564,9 +642,10 @@ enum SessionInvitation: Identifiable {
     }
 
     #if DEBUG && targetEnvironment(simulator)
-    func simulateRefresh(_ sessions: [ReceivedSession], confirmed: Set<String> = []) {
+    func simulateRefresh(_ sessions: [ReceivedSession], account: CKRecord.ID = CKRecord.ID(recordName: "synthetic-viewer"),
+                         confirmed: Set<String> = []) {
         precondition(cloud == nil)
-        setAccount(CKRecord.ID(recordName: "synthetic-viewer"))
+        setAccount(account)
         setReceived(sessions)
         for session in sessions where confirmed.contains(session.id) {
             choices[session.id] = participation(for: session, calendar: .current)?.answer(including: true)
@@ -577,9 +656,10 @@ enum SessionInvitation: Identifiable {
     @ObservationIgnored var simulatedOwnerRefresh: (() -> Void)?
 
     func simulateOwner(_ sessionID: UUID, photoCount: Int?, connections: [OwnerConnection] = [],
-                       group: InvitationGroup? = nil, statuses: [UUID: InvitationStatus] = [:]) {
+                       group: InvitationGroup? = nil, statuses: [UUID: InvitationStatus] = [:],
+                       reservedEntryIDs: Set<UUID> = []) {
         precondition(cloud == nil)
-        setAccount(CKRecord.ID(recordName: "synthetic-viewer"))
+        if accountID == nil { setAccount(CKRecord.ID(recordName: "synthetic-viewer")) }
         if let group {
             invitations.groups[sessionID] = OwnedSessionShare(
                 id: CKRecord.ID(recordName: "synthetic-group"), photoCount: photoCount, connections: connections,
@@ -588,7 +668,7 @@ enum SessionInvitation: Identifiable {
         } else {
             invitations.legacy[sessionID] = OwnedSessionShare(
                 id: CKRecord.ID(recordName: "synthetic"), photoCount: photoCount, connections: connections,
-                reservedEntryID: connections.first?.nomination.entryID
+                reservedEntryIDs: reservedEntryIDs.union(connections.map { $0.nomination.entryID })
             )
         }
         checkedOwned = true
@@ -868,6 +948,7 @@ enum SessionInvitation: Identifiable {
         verifiedChoices = []
         ownerGeneration += 1
         invitations = .init()
+        reviewedRequests = []
         checkedOwned = false
         setReceived([])
     }

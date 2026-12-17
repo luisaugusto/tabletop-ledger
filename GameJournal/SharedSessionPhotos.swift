@@ -10,7 +10,7 @@ struct OwnedSessionShare: Equatable {
     let id: CKRecord.ID
     var photoCount: Int?
     var connections: [OwnerConnection] = []
-    var reservedEntryID: UUID?
+    var reservedEntryIDs: Set<UUID> = []
     var group: InvitationGroup?
 
     // A participant can accept while the owner is editing. Only the saved

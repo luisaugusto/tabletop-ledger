@@ -5,6 +5,11 @@ struct InboxView: View {
     @State private var review: InboxInvitation?
     @State private var approved: OwnerConnection?
     @State private var detail: String?
+    private struct RequestDestination: Hashable {
+        let sessionID: UUID
+        let requestID: String
+    }
+    @State private var reviewSession: RequestDestination?
     @State private var checking = false
     @Environment(\.calendar) private var calendar
     @ScaledMetric private var headerHeight: CGFloat = 147
@@ -34,6 +39,20 @@ struct InboxView: View {
                                 ForEach(sharing.requestsToReview) { request in
                                     OwnerRequestCard(sharing: sharing, link: request) { approved = request }
                                 }
+                            }
+                        }
+                        if !sharing.playerRequests.isEmpty {
+                            section("Player requests", items: sharing.playerRequests) { request in
+                                Button {
+                                    inbox.markRead(request.id)
+                                    reviewSession = RequestDestination(sessionID: request.sessionID, requestID: request.id)
+                                } label: {
+                                    let day = request.date.formatted(.dateTime.month(.abbreviated).day())
+                                    InboxRow(title: Text(verbatim: request.game),
+                                             subtitle: Text("\(request.guestName) · \(day)"),
+                                             unread: inbox.isUnread(request), icon: "person.crop.circle.badge.questionmark")
+                                }
+                                .accessibilityIdentifier("player-request")
                             }
                         }
                         if !inbox.pending.isEmpty {
@@ -84,6 +103,10 @@ struct InboxView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $detail) { id in ReceivedSessionView(id: id) }
+            .navigationDestination(item: $reviewSession) { target in
+                SessionDetail(sessionID: target.sessionID, playerRequestID: target.requestID)
+                    .toolbar(.hidden, for: .tabBar)
+            }
             .sheet(item: $review) { item in
                 InboxInvitationReview(item: item, sharing: sharing) { id in
                     review = nil
@@ -109,8 +132,8 @@ struct InboxView: View {
                 Text("Inbox").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 let count = sharing.requestsToReview.count
                 Group {
-                    if count == 0 { Text("\(inbox.unreadCount) unread") }
-                    else if inbox.unreadCount > 0 { Text("\(sharing.inboxBadge) to review") }
+                    if count == 0 { Text("\(sharing.unreadCount) unread") }
+                    else if sharing.unreadCount > 0 { Text("\(sharing.inboxBadge) to review") }
                     else if count == 1 { Text("1 request to review") }
                     else { Text("\(count) requests to review") }
                 }.font(.subheadline)
@@ -136,7 +159,8 @@ struct InboxView: View {
             case .withdrawn:
                 notice("Invitation unavailable", "The sender may have removed your access.", "envelope.badge")
             case .ready:
-                if inbox.pending.isEmpty && sharing.received.isEmpty && sharing.requestsToReview.isEmpty && notice == nil {
+                if inbox.pending.isEmpty, sharing.received.isEmpty, sharing.playerRequests.isEmpty,
+                   sharing.requestsToReview.isEmpty, notice == nil {
                     notice("No invitations yet", "You can review invitations addressed to your iCloud account here.", "tray")
                 }
             }

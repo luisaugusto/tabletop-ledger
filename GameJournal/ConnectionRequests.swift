@@ -96,7 +96,7 @@ struct GuestRequest: Identifiable, Equatable {
     init?(session: ReceivedSession, container: String, account: CKRecord.ID, intent: GuestIntent) {
         guard let root = session.rootID, let share = session.shareID, root.zoneID == session.zone,
               share.zoneID == session.zone, session.recap.connectionOffer == nil,
-              let proposal = session.recap.proposal, let context = ConnectionContext(session.recap),
+              let proposal = session.connectionProposal, let context = ConnectionContext(session.recap),
               let scope = ConnectionScope(container: container, owner: session.zone.ownerName, guest: account.recordName,
                                           proposal: proposal.id, recipient: proposal.recipient) else { return nil }
         self.id = session.id

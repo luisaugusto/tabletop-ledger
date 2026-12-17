@@ -144,10 +144,10 @@ struct SessionPhotoBaseline {
         var sync = next.sync ?? JournalSyncMetadata()
         sync.account = account
         sync.enabled = true
-        if !next.players.contains(where: \.isMe) { next.players.insert(Player(name: "Me", isMe: true), at: 0) }
+        if !next.players.contains(where: \.isMe) { next.players.insert(Player(name: Player.defaultSelfName, isMe: true), at: 0) }
         for player in next.players {
             // The placeholder on a fresh device must not overwrite a saved profile name.
-            if player.isMe && player.name == "Me" { continue }
+            if player.usesDefaultSelfName { continue }
             let key = player.isMe ? JournalRecordKey.profile : .player(player.id)
             if sync.versions[key.name] == nil { sync.versions[key.name] = .next(after: nil) }
         }

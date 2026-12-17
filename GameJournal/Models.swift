@@ -1,9 +1,13 @@
 import Foundation
 
 struct Player: Identifiable, Codable, Hashable {
+    static let defaultSelfName = "Me"
+
     var id = UUID()
     var name: String
     var isMe = false
+
+    var usesDefaultSelfName: Bool { isMe && name == Self.defaultSelfName }
 
     func displayName(in roster: [Player]) -> String {
         let name = self.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -453,7 +457,7 @@ struct SessionFilters {
 }
 
 struct JournalData: Codable {
-    var players: [Player] = [Player(name: "Me", isMe: true)]
+    var players: [Player] = [Player(name: Player.defaultSelfName, isMe: true)]
     var sessions: [GameSession] = []
     var sync: JournalSyncMetadata?
     // Only recipient-scoped row hashes and local, non-profile player IDs.

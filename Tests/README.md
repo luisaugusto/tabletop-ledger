@@ -10,8 +10,10 @@
   in-repository branch to run these required checks.
 - **Merge queue:** NoMac runs the complete suite against
   `merge_group.head_sha` (latest main plus queued changes). The full run
-  builds the app and test bundles and enforces the existing **70%** combined
-  app coverage gate. A missing, failed, or canceled full run cannot satisfy
+  builds the app and test bundles once, enumerates enabled XCTest cases, and
+  divides them into three NoMac jobs. Each runs its selection without rebuilding.
+  The required check waits for all three, then unions physical line hits with
+  Foundation coverage and enforces the existing **70%** combined app coverage gate. A missing, failed, or canceled full run cannot satisfy
   the required checks. The queue does not rebuild a separate downloadable
   preview. Keep **Require merge queue** active on the default branch.
 - **Manual Simulator download:** Actions → PR tests → Run workflow on
@@ -54,13 +56,25 @@ records. If you share a personal Simulator device set, use a disposable host or
 hosted CI for the full suite. You can also [compile the app and test bundles
 without launching a simulator](#compilation-without-launching-a-simulator).
 
-GitHub Actions puts iOS results in a fresh runner temporary directory for each
-run and retry, and publishes a separate `test-and-coverage-reports-attempt-N`
-artifact. A local repeat run still refuses to reuse the default
-`build/ci/TestResults.xcresult`; move that bundle aside or set
-`IOS_TEST_REPORT_DIR` to a new directory and point the coverage command at it.
-Any compiler or test failure exits nonzero. The workflow's coverage step also runs after test
-failure to report missing coverage; it cannot turn a failed test job green.
+GitHub Actions preserves `ledger-shard-N-attempt-M` artifacts with each
+shard's XCTest results and timings. A local repeat run still refuses to reuse
+`build/ci/TestResults.xcresult`; move it aside or set `IOS_TEST_REPORT_DIR` to
+a new directory and point the coverage command there.
+
+### Merge-queue sharding
+
+`Tests/IOSUITestDurations.tsv` seeds the partition with testcase timings from a
+successful NoMac run. New tests are discovered automatically and get conservative
+default weights. The planner gives the next longest test to the lightest shard,
+so the number of tests per shard does not need to be equal. Compare elapsed time
+from queue entry to the required check with the sum of NoMac runner minutes;
+include the bundle build, transfers, runner waits, and Simulator startup.
+
+All shards use the same queued commit, Xcode build, Simulator runtime and
+architecture. A missing shard, mismatched build, or unaccounted test fails
+the gate. Rerun all jobs if the shared inputs have expired or the toolchain
+changed between attempts. No signing, push, or TestFlight workflows use the
+test artifact.
 
 ### iPad Simulator
 

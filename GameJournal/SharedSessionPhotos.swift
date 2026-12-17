@@ -9,17 +9,19 @@ enum InvitationStatus: Equatable {
 struct OwnedSessionShare: Equatable {
     let id: CKRecord.ID
     var photoCount: Int?
-    var connection: OwnerConnection?
+    var connections: [OwnerConnection] = []
     var reservedEntryID: UUID?
     var group: InvitationGroup?
-    var guestConnections: [UUID: OwnerConnection] = [:]
+
     // A participant can accept while the owner is editing. Only the saved
     // settings participate in conflict checks and invalidate open editors.
     var invitationStatuses: [UUID: InvitationStatus] = [:]
     var settings: Self {
         var snapshot = self
         snapshot.invitationStatuses = [:]
-        snapshot.guestConnections = [:]
+        // A group stores the actual request bindings in its suggestions.
+        // Rechecking the participants can change the derived links alone.
+        if group != nil { snapshot.connections = [] }
         return snapshot
     }
 

@@ -6,7 +6,7 @@ Nobody starts selected. Pick the players you want to invite, using the row numbe
 
 Choose **View only** on a selected row to omit its suggestion. **Add a view-only guest** lets you enter an address without selecting a player. Use a separate Apple Account for each invitation. You can invite up to 20 people with individual links.
 
-Tap **Review** to check each new recipient, question, player number and score or view-only status. Go back to make changes. **Create** authorizes the listed accounts in iCloud. It sends no messages. Use **Copy link** or **Share link** separately for each person. Closing the sheet or canceling delivery leaves access in place.
+Tap **Review** to check each new recipient, question, player number and score or view-only status. Go back to make changes. **Create** authorizes the listed accounts in iCloud. Guests may see the invitation in Inbox right away. You can also use **Copy link** or **Share link** for each person. You decide whether to send a message. Closing the sheet or canceling delivery leaves access in place.
 
 **Link shared** and **Link copied** describe your last successful action for that person. They don’t confirm delivery or acceptance. Canceling or encountering an error leaves the previous label in place. The labels clear when you close **Invite to session**.
 
@@ -24,13 +24,23 @@ An original Apple-managed invitation still has **Manage access** inside **Invite
 
 Earlier individually addressed invitations keep their roster, links and photo setting. Tap the share icon beside a current recipient to retrieve their link again.
 
+## Inbox
+
+The **Inbox** tab shows pending invitations and accepted recaps separately. Its badge counts unread invitations. Opening a row checks access and marks just that invitation read on this device. **Not now** leaves it pending. **Accept invitation** opens the read-only recap. Only a separate participation confirmation counts a play. You can also open accepted recaps from History.
+
+Inbox works with private journal sync off. The app checks on launch, in the foreground, while active, on reconnect and when you pull down to refresh. While offline, pending invitations are hidden and Inbox actions are disabled. Previously downloaded recaps remain available in History. Switching iCloud accounts clears the previous account’s items.
+
+Creating an invitation for a player or a view-only guest can make it visible in their Inbox immediately, even if you cancel the link sheet. Both people need an updated build in the same CloudKit environment. The recipient must have opened Ledger online with the invited account. If setup finishes after creation, the sender’s next refresh retries delivery. For older builds, a missing account identifier, an ordinary Apple sharing sheet or a missing invitation, send the private link with **Messages** or **Mail**. Open it there to review it. Ledger never guesses an account from a name or address book entry.
+
 ## Sharing connections
 
-After an invited player accepts, open **Invite to session** and choose **Ask to connect** for that player. This works for one invitation or several. Acceptance alone never establishes a connection or counts a play. The guest chooses **Connect** or **Decline** on the read-only recap. A decline stays private and the sender can cancel an outstanding request.
+After a guest accepts a private invitation addressed to them with a suggested player, open **Me → Sharing connections** or **Invite to session** on the saved session. This works for a single invite or an individually addressed guest in a group. Check the game, date, player number, score and result, then choose **Ask to connect**. Choosing **Not now** on the session leaves the manual action available in Me. You can cancel a pending request in either place.
+
+Only incoming requests that need a reply count toward the **Me** badge. Open **Sharing connections** to see the owner and proposed player. Ledger uses the name provided by iCloud when available. Choose **Connect** or **Decline** here, or choose **View recap** to review the read-only session and reply there. Both choices clear the request from your **Me** tab and recap on refresh. Neither changes access to the recap, counts a play or sends another invitation. If you decline, the sender still sees **Pending** and can cancel the request.
 
 A link icon and **Connected for sharing** identify the confirmed player in recent results and search. The badge works without Contacts. Selecting a row and saving the session leave access unchanged. Ledger checks the connection again before creating an invitation. If it changed, reselect the player and review the recipient again.
 
-Either person can disconnect under **Me → Settings → Sharing connections**. This leaves recap access and stats choices alone. The sender can ask again on an eligible accepted invitation or select the player in a new session, enter their email and ask after acceptance. Reconnecting requires fresh consent. Revoking the original invitation or removing the proposed player ends the connection on refresh.
+Either person can disconnect in **Me → Sharing connections** or through Settings. This leaves recap access and stats choices alone. The sender can ask again on an eligible accepted invitation or select the player in a new session, enter their email and ask after acceptance. Reconnecting requires fresh consent. Revoking the original invitation or removing the proposed player ends the connection on refresh.
 
 ## Photos and accepted sessions
 
@@ -60,7 +70,7 @@ Once you confirm you played, each linked co-player counts once in **Most played 
 
 Links and newly created players save together in your local journal. Turn on private **iCloud Sync** to use them on another device with that account. Older recaps can be linked once the owner refreshes them with an updated app.
 
-If Ledger is absent, install the distributed build and reopen the original invitation in the app that delivered it. Opening Ledger after installation alone is insufficient to recover an invitation. Any install instructions should contain only generic installation and reopening steps.
+If Ledger is absent, install the distributed build and reopen the original invitation in the app that delivered it. For ordinary share links, opening Ledger alone cannot recover the invitation. Any install instructions should contain only generic installation and reopening steps.
 
 ## CloudKit data and access
 
@@ -76,7 +86,7 @@ For earlier Apple-managed invitations the private source also stores the selecte
 
 The owner's unshared nomination optionally stores a connection binding with a fresh random request ID, a digest scoped to both accounts and the request, and the identity of a separate private share. Only the original accepted private participant with read-only access can be nominated. The recap's optional `connectionOffer` contains the request ID and a restricted iCloud invitation URL. That URL grants no access to other participants. The corresponding `LedgerSharingConnection` marker is an independent, empty hierarchy with one specified read-only invitee. Its record name binds the request to the proposal. No saved player IDs or account digests enter either share.
 
-Only an explicit Connect accepts the marker. The guest checks the original recap, container, owner zone, marker ID and permissions before accepting. A decline writes a private dismissal keyed to the account, recap and request. The owner checks both shares on refresh and before creating an invitation for a connected player. Both devices use CloudKit's existing refresh cycle. Leaving the marker share or deleting its root disconnects the pair. No device address book is used to find an iCloud account.
+Only an explicit Connect accepts the marker. The guest checks the original recap, container, owner zone, marker ID and permissions before accepting. Decline saves a private dismissal keyed to the guest account, recap and request. It leaves the unaccepted share untouched. A new request has a different ID and can appear again. The owner checks both shares on refresh and before creating an invitation for a connected player. Both devices use CloudKit's existing refresh cycle. Leaving the marker share or deleting its root disconnects the pair. No device address book is used to find an iCloud account.
 
 For new invitations Ledger resolves each email or verifies the selected connection and uses its CloudKit account ID to create a separate private, read-only share. Each guest root has a common opaque session prefix and a random suffix. The guest’s proposal is bound to the share and participant before delivery. No one-time links are used. The single owner-only source contains the roster, email addresses or connected player labels and IDs, share bindings, optional row selections, consent bindings and photo grant. A shared root never contains the roster or other guests’ proposals. If photos are enabled, each root has its own photo children. The group limit keeps changes to all eight photos per guest, roots and private source in one atomic operation. Updates check the source change tag so concurrent hosts cannot reserve the same row twice. Score, name and order edits retain the proposal ID for a surviving entry and player. Changing the assignment generates a new ID.
 
@@ -85,6 +95,33 @@ The original Apple-managed hierarchy and an addressed group cannot safely share 
 The recipient's private iCloud database holds one unshared `LedgerSharedParticipation` record per account-scoped share ID (or logical session for an addressed group), independent of journal sync. The `choice` bytes contain the proposal ID, the decision and share-specific hashes of reviewed local matches. No journal entries or outcomes are copied into that record. Every device derives stats from the current accessible recap and a matching decision. Saving the choice requires a connection.
 
 Editing the saved session or changing a participating player’s display name refreshes the shared recap. Removing the local session deletes its shared root when iCloud is reachable. Recipients keep recaps in memory and recheck access in the foreground, on reconnect, and during active polling. When CloudKit confirms access has ended, Ledger removes the recap from the list and closes its detail. The viewer's removal list stores only opaque keys scoped to the viewer's iCloud account and share.
+
+## One-off invitation delivery
+
+An unaccepted private share needs a URL for CloudKit metadata lookup. The sender writes a private, unshared dispatch in the same transaction as each newly addressed share. Its ID binds the container, sender, recipient and exact share. The sender rechecks the original pending read-only participant before sending. A repeated refresh uses the same ID. No existing recaps are backfilled. This uses CloudKit without a separate server, push notifications, notification permission, subscriptions or an ongoing feed.
+
+The recipient registers an encryption key in the matching CloudKit container. Other authenticated users can fetch the public key by an already known CloudKit user ID. The sender checks the server-provided writer of that key. The dispatch encrypts only the iCloud URL using CryptoKit HPKE (X25519, SHA-256 and ChaChaPoly), bound to the two accounts, container and envelope ID. CloudKit's public database contains ciphertext, a routing bucket that can match multiple recipients and CloudKit system metadata including the creator and timestamps. The bucket is the first byte of the public key digest. It only narrows a query. Never put plaintext links, account addresses, session data or private keys in those records.
+
+The recipient checks the record creator and writer, decrypts locally, and passes iCloud URLs only to CloudKit. Fresh metadata must agree with the signed-in account, sender, container, owner zone, share, recap root and private read-only permission. The app checks again before review, acceptance and reopening. A public record alone cannot make a row visible. Repeated deliveries converge on one invitation. Only opaque read markers persist on the viewer's device. When the sender sees acceptance or removal, it cleans up the encrypted reference and private dispatch. A delayed cleanup cannot restore revoked access.
+
+### CloudKit setup and signed checks
+
+Prepare and verify these fields separately in the Preview and release containers. The app uses the existing `JournalCloudContainer` setting. Preview uses `iCloud.app.luis.GameJournal.preview` and the release uses `iCloud.app.luis.GameJournal`. Each needs its own schema, including the applicable Development or Production environment.
+
+| Database | Record type | Fields and access |
+| --- | --- | --- |
+| Private, default zone | `LedgerInboxKey` | `material` as encrypted bytes. Keep this record unshared. |
+| Private, session sharing zone | `LedgerInboxDispatch` | `shareName` as a string. No parent or share. |
+| Public | `Users` | `ledgerInboxKeyV1` as bytes. Authenticated read by user ID, only that user may write their key. |
+| Public | `LedgerInboxEnvelope` | `bucket` as a queryable string and `sealedURL` as bytes. Allow authenticated read and create, creator-only update and delete. |
+
+Signed verification remains separate from Simulator tests. Use synthetic data with owner A, recipient B and uninvited account C. Record the app build, container, environment and result of each check.
+
+1. Start with no notification permission and journal sync off. Open Ledger online as B. As A, select B’s connection and create an invitation. On another session, include B with several guests. Cancel link delivery. Launch or foreground B. Check both pending rows and the unread badge. Repeat refresh, launch and reconnection without duplicates or a permission prompt.
+2. Verify C sees neither item. Check that a copied encrypted envelope, a forwarded share link and a switch to C during review cannot grant access. Check the public fields above and confirm the dispatch, private key, roster and journal are inaccessible to C.
+3. Review one invitation on B, defer it and relaunch. Check the read state. Accept it, verify the exact read-only recap and unchanged statistics, then reopen from Inbox. Repeat with a second device on B. Open the same link from Messages and confirm just one accepted recap.
+4. Revoke another pending invitation during review. Remove an accepted share while B is disconnected. Reconnect B and check that the row, badge, detail and photo cache update. Leave A offline after creation, then verify retry and cleanup after A reconnects.
+5. Check an older Apple-managed invitation and an account without a registered key using a manual link. Repeat discovery in the other container. Confirm no keys, invitations, badges or accepted recaps cross between Preview and release builds.
 
 ## Signed-build verification
 
@@ -108,12 +145,13 @@ Use synthetic games, names, scores, notes, and photos. Record the build, CloudKi
 
 ## Two-account connection checks
 
-1. Invite B to a specific player. Verify that accepting the recap alone leaves the picker unchanged. Ask as A. Check the request only appears for B, including after adding a second viewer. Verify the saved player ID stays private.
-2. On B, keep the recap view only, decline the connection, and check another device signed into B. Cancel the pending request as A and ask again. Connect as B and verify neither stats nor session access changed.
+1. Invite B to a specific player. Before acceptance, check that A cannot ask to connect. After acceptance, confirm that the player picker is unchanged, then dismiss the suggestion under **Invite to session** on an earlier Apple-managed share. From **Me → Sharing connections** on A, check the player and choose **Ask to connect**. Verify a single pending request in both places, no badge for A, and one request on B’s **Me** tab. Verify that a second viewer sees no request and that the saved player ID stays private.
+2. Without reopening the recap, decline in **Me → Sharing connections** on B. Refresh both accounts and a second device signed into B. Verify that the badge and request clear on both of B’s devices, with no new connection. On A, verify the request is still **Pending**, cancel it and ask again. Confirm the new request appears on B, then choose **Connect** and verify that A sees the connection. Check the accepted recap and existing stats choice after both responses. Repeat from the recap using **View recap**. Also start a request in the session and cancel in Me, then reverse the entry points. Check that B cannot answer a withdrawn request.
 3. With two same-name players and Contacts disabled, check recent results and search on both of A's synced devices. Only the confirmed row should have the link and spoken value. Verify that saving a new session and canceling invitation review produce no invitation. Reopen **Invite to session**. Select the connected player and verify the suggested row and score, even when the namesake appears first.
 4. Create the private invitation and send the link. Verify only B can accept. On B, check **Did you play as [player]?** appears on first open and stats are unchanged. Tap **Count in my stats** and verify **You** appears on that row and one play counts.
 5. On another session, select the connected player and switch to **View only**. Go back from review and verify the choice persists. Create and send the invitation. Check that B receives a read-only recap without a participation prompt or a change in stats.
-6. Disconnect as B, including after hiding the recap. Refresh both of A's devices. Check that the badge disappears and existing shares remain available. Repeat with A disconnecting, revoking the source invitation, replacing the player, and switching iCloud accounts while a request is open.
+6. Repeat with a group and two individually addressed guests. Check each suggestion against its accepted invite, change one assignment and verify that the other request stays intact. Check that a view-only guest is ineligible.
+7. Disconnect as B, including after hiding the recap. Refresh both of A's devices. Check that the badge disappears and existing shares remain available. Repeat with A disconnecting, revoking the source invitation, replacing the player, and switching iCloud accounts while a request is open.
 
 ## Signed mixed and compatibility checks
 

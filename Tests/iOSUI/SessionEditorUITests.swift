@@ -388,7 +388,7 @@ final class SessionEditorUITests: XCTestCase {
         }
     }
 
-    private func connectionFixture(_ mode: String) throws -> (XCUIApplication, GameSession) {
+    private func connectionFixture(_ mode: String, largeText: Bool = false) throws -> (XCUIApplication, GameSession) {
         let host = Player(name: "Rowan Pine", isMe: true)
         let first = Player(name: "Cora Moss")
         let guest = Player(name: "Cora Moss")
@@ -397,9 +397,19 @@ final class SessionEditorUITests: XCTestCase {
             Entry(playerID: host.id, score: "42"), Entry(playerID: guest.id, score: "57", isWinner: true),
             Entry(playerID: third.id, score: "38")
         ], rating: 4)
-        let app = try launch(JournalData(players: [host, first, guest, third], sessions: [session]),
+        let fourth = Player(name: "Ember Lake")
+        var sessions = [session]
+        if mode == "requests" {
+            for (index, player) in [third, fourth].enumerated() {
+                sessions.append(GameSession(game: index == 0 ? "Pine Harbor" : "Wildflower Trail",
+                                            date: Calendar.current.date(byAdding: .day, value: -7 * (index + 1), to: session.date)!,
+                                            entries: [Entry(playerID: host.id, score: "52", isWinner: true),
+                                                      Entry(playerID: player.id, score: "39")]))
+            }
+        }
+        let app = try launch(JournalData(players: [host, first, guest, third, fourth], sessions: sessions),
                              environment: ["TABLETOP_LEDGER_TEST_CONNECTIONS": mode,
-                                           "TABLETOP_LEDGER_TEST_CONTACTS": #"["Cora Lake"]"#])
+                                           "TABLETOP_LEDGER_TEST_CONTACTS": #"["Cora Lake"]"#], largeText: largeText)
         return (app, session)
     }
 
@@ -529,8 +539,135 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Remember Cora Moss (2)?"].exists)
         attachScreenshot(of: app, named: "issue-118-ask")
         ask.tap()
-        XCTAssertTrue(app.staticTexts["Connection requested"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Pending"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Cancel request for Cora Moss (2)"].exists)
+        XCTAssertFalse(ask.exists)
+        attachScreenshot(of: app, named: "issue-220-session")
         XCTAssertTrue(app.buttons["manage-session-access"].exists)
+        app.navigationBars["Invite to session"].buttons.firstMatch.tap()
+        app.returnToHistoryFromSession()
+        openConnections(in: app, incoming: false)
+        XCTAssertFalse(ask.exists)
+        let cancel = app.buttons["Cancel request for Cora Moss (2)"]
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 6))
+    }
+
+    private func openConnections(in app: XCUIApplication, incoming: Bool) {
+        let me = app.tabBars.buttons["Me"]
+        XCTAssertTrue(me.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        me.tap()
+        let link = app.buttons["profile-sharing-connections"]
+        XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(link.value as? String ?? "", incoming ? "1 request awaiting your reply" : "")
+        if incoming { attachScreenshot(of: app, named: "issue-220-me") }
+        link.tap()
+        XCTAssertTrue(app.navigationBars["Sharing connections"].waitForExistence(timeout: 8))
+    }
+
+    func testManualRequestRemainsAfterDismissingSuggestionAndCancelsFromSession() throws {
+        let (app, session) = try connectionFixture("ask")
+        openSession(session, in: app)
+        app.buttons["invite-to-session"].tap()
+        let later = app.buttons["Not now"]
+        XCTAssertTrue(later.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        later.tap()
+        XCTAssertFalse(app.buttons["Ask to connect"].exists)
+        app.navigationBars["Invite to session"].buttons.firstMatch.tap()
+        app.returnToHistoryFromSession()
+        openConnections(in: app, incoming: false)
+        let ask = app.buttons["Ask to connect"]
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.staticTexts["Cora Moss (2)"].exists)
+        XCTAssertTrue(app.staticTexts["Player 2 · Score 57 · Winner"].exists)
+        ask.tap()
+        let cancel = app.buttons["Cancel request for Cora Moss (2)"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertFalse(ask.exists)
+        app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        XCTAssertEqual(app.buttons["profile-sharing-connections"].value as? String ?? "", "")
+        app.tabBars.buttons["History"].tap()
+        openSession(session, in: app)
+        app.buttons["invite-to-session"].tap()
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["manage-session-access"].exists)
+    }
+
+    func testReplyFromMeClearsBadgeWithoutChangingRecapParticipation() throws {
+        let (app, _) = try connectionFixture("requests")
+        openConnections(in: app, incoming: true)
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(connect.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertTrue(app.staticTexts["Hazel Brooke wants to remember you as Rowan for future invites."].exists)
+        XCTAssertTrue(app.buttons["View recap for Birch Isles"].exists)
+        XCTAssertTrue(app.buttons["Decline"].exists)
+        attachScreenshot(of: app, named: "issue-220-reply")
+        connect.tap()
+        XCTAssertTrue(connect.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Needs your reply"].exists)
+        XCTAssertTrue(app.buttons["Disconnect from Hazel Brooke"].exists)
+        app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        let profileLink = app.buttons["profile-sharing-connections"]
+        XCTAssertTrue(profileLink.waitForExistence(timeout: 6))
+        XCTAssertEqual(profileLink.value as? String ?? "", "")
+        attachScreenshot(of: app, named: "issue-220-resolved")
+        app.tabBars.buttons["History"].tap()
+        let row = app.buttons["history-shared-session"]
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        reveal(row, in: app)
+        row.tap()
+        XCTAssertTrue(app.buttons["count-shared-session"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["Decline"].exists)
+    }
+
+    func testDeclineInlineAtAccessibilitySize() throws {
+        let (app, _) = try connectionFixture("requests", largeText: true)
+        let me = app.tabBars.buttons["Me"]
+        XCTAssertTrue(me.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        me.tap()
+        let link = app.buttons["profile-sharing-connections"]
+        XCTAssertTrue(link.waitForExistence(timeout: 6))
+        reveal(link, in: app)
+        XCTAssertEqual(link.value as? String, "1 request awaiting your reply")
+        link.tap()
+        let decline = app.buttons["Decline"]
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(decline.waitForExistence(timeout: 8))
+        reveal(decline, in: app)
+        XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
+        XCTAssertLessThan(decline.frame.maxY, connect.frame.minY)
+        XCTAssertLessThanOrEqual(connect.frame.maxX, app.frame.maxX)
+        decline.tap()
+        XCTAssertTrue(decline.waitForNonExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["Needs your reply"].exists)
+        XCTAssertTrue(app.buttons["Ask to connect"].exists)
+        app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 6))
+        XCTAssertEqual(link.value as? String ?? "", "")
+    }
+
+    func testDeclineFromLinkedRecapClearsMeAndPreservesOutgoingRequests() throws {
+        let (app, _) = try connectionFixture("requests")
+        openConnections(in: app, incoming: true)
+        app.buttons["View recap for Birch Isles"].tap()
+        XCTAssertTrue(app.navigationBars["Shared session"].waitForExistence(timeout: 6))
+        app.buttons["Decline"].tap()
+        XCTAssertTrue(app.buttons["Decline"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["count-shared-session"].exists)
+        app.navigationBars["Shared session"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Players you can ask"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["Needs your reply"].exists)
+        XCTAssertTrue(app.buttons["Ask to connect"].exists)
+        let cancel = app.buttons["Cancel request for Finch Reed"]
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        attachScreenshot(of: app, named: "issue-220-ask")
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 6))
+        app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        XCTAssertEqual(app.buttons["profile-sharing-connections"].value as? String ?? "", "")
     }
 
     func testConnectAndDisconnectWithoutCounting() throws {
@@ -575,7 +712,12 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(guest.waitForNonExistence(timeout: 5))
         XCTAssertTrue(owner.exists)
         owner.tap()
-        XCTAssertTrue(app.staticTexts["No sharing connections yet."].waitForExistence(timeout: 5))
+        XCTAssertTrue(owner.waitForNonExistence(timeout: 5))
+        // The accepted invitation stays eligible for a fresh, explicit request from Me.
+        XCTAssertTrue(app.buttons["Ask to connect"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Players you invite"].exists)
+        XCTAssertFalse(app.staticTexts["People who invite you"].exists)
+        XCTAssertFalse(app.staticTexts["Sent requests"].exists)
 
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
         app.navigationBars["Settings"].buttons.firstMatch.tap()
@@ -644,10 +786,12 @@ final class SessionEditorUITests: XCTestCase {
         assertBlank(app.textFields["Score for Calla Moss"])
     }
 
-    private func launch(_ journal: JournalData, environment: [String: String] = [:]) throws -> XCUIApplication {
+    private func launch(_ journal: JournalData, environment: [String: String] = [:],
+                        largeText: Bool = false) throws -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        if largeText { app.launchArguments.append("--test-accessibility-text-size") }
         app.launchEnvironment = environment
         // Seed once so relaunches exercise the journal saved by the editor.
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"

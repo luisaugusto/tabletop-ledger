@@ -69,6 +69,76 @@ enum UITestJournal {
         return true
     }
 
+    final class SyntheticInbox: InboxTransport {
+        var user = CKRecord.ID(recordName: "synthetic-viewer")
+        var items: [InboxInvitation] = []
+        var sessions: [String: ReceivedSession] = [:]
+        var error: JournalCloudError?
+        var incomplete = false
+
+        func account() async throws -> CKRecord.ID {
+            if let error { throw error }
+            return user
+        }
+
+        func invitations(account: CKRecord.ID) async throws -> InboxSnapshot {
+            guard user == account else { throw JournalCloudError.accountChanged }
+            return InboxSnapshot(invitations: items, incomplete: incomplete)
+        }
+
+        func resolve(_ item: InboxInvitation, account: CKRecord.ID) async throws -> SessionInvitation {
+            if let error { throw error }
+            guard account == user else { throw JournalCloudError.accountChanged }
+            guard items.contains(item), let session = sessions[item.recapID] else {
+                throw JournalCloudError.invalidRecord
+            }
+            return .fixture(session)
+        }
+
+        func verifyRecap(_ item: ReceivedSession, account: CKRecord.ID) async throws -> ReceivedSession {
+            if let error { throw error }
+            guard account == user else { throw JournalCloudError.accountChanged }
+            guard let session = sessions[item.id] else { throw JournalCloudError.invalidRecord }
+            return session
+        }
+
+        func add(_ game: String, from sender: String?, daysAgo: Int, reference: Date = .now) -> InboxInvitation {
+            let names = ["Sage Ash", "Kit Grove", "Laurel Hill", "Piper Oak"]
+            let entries = ["48", "63", "51", "42"].enumerated().map { index, score in
+                Entry(playerID: UUID(), score: score, isWinner: index == 1)
+            }
+            let date = Calendar.current.date(byAdding: .day, value: -daysAgo, to: reference)!
+            let session = GameSession(game: game, date: date, entries: entries)
+            let roster = Dictionary(uniqueKeysWithValues: zip(entries.map(\.playerID), names))
+            var recap = SharedSessionRecap(session: session, playerName: { roster[$0]! })
+            recap.rowIDs = entries.map { _ in UUID().uuidString }
+            let zone = CKRecordZone.ID(zoneName: "fixture", ownerName: "synthetic-owner")
+            let id = CloudKitSessionSharing.opaqueKey([game, user.recordName])
+            var received = ReceivedSession(id: id, zone: zone, recap: recap)
+            received.senderName = sender
+            sessions[id] = received
+            let address = InvitationAddress(container: "synthetic", sender: zone.ownerName, recipient: user.recordName,
+                                            id: "invite-" + id)
+            let item = InboxInvitation(address: address, url: URL(string: "https://example.invalid/\(id)")!,
+                                       recapID: id, date: date, sender: sender)
+            items.append(item)
+            return item
+        }
+    }
+
+    private static func inboxFixture(journal: JournalStore, url: URL) -> SessionSharing {
+        let transport = SyntheticInbox()
+        let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: url, inboxTransport: transport)
+        let first = transport.add("Moonlit Harbor", from: "Sage Ash", daysAgo: 0)
+        transport.items.append(first)
+        _ = transport.add("Starling Ridge", from: "Piper Oak", daysAgo: 1)
+        sharing.inbox.markRead(transport.add("Cedar Trail", from: nil, daysAgo: 3).id)
+        let previous = transport.add("Willow Ferry", from: "Ember Moss", daysAgo: 4)
+        let older = transport.add("Clover Cove", from: "Bramble Lane", daysAgo: 8)
+        sharing.simulateRefresh([previous, older].compactMap { transport.sessions[$0.recapID] })
+        return sharing
+    }
+
     static func sessionSharing(journal: JournalStore) -> SessionSharing {
         let environment = ProcessInfo.processInfo.environment
         if simulatesGroupInvitations, let mode = environment["TABLETOP_LEDGER_TEST_CONNECTIONS"],
@@ -77,12 +147,12 @@ enum UITestJournal {
             let entry = source.entries[1]
             let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: entry.id, playerID: entry.playerID,
                                                          recipient: "synthetic-connected")
-            let link = OwnerConnection(id: source.id, nomination: nomination,
+            let link = OwnerConnection(sessionID: source.id, nomination: nomination,
                                        recipient: CKRecord.ID(recordName: "synthetic-connected"), state: .connected)
-            sharing.simulateOwner(source.id, photoCount: nil, connection: link)
+            sharing.simulateOwner(source.id, photoCount: nil, connections: [link])
             if mode == "accepted", let game = journal.data.sessions.first, game.entries.count == 3 {
                 var group = InvitationGroup()
-                var links: [UUID: OwnerConnection] = [:]
+                var links: [OwnerConnection] = []
                 do {
                     try group.addConnected(entry.playerID, label: journal.playerLabel(entry.playerID))
                     try group.add("iris@example.org")
@@ -91,13 +161,13 @@ enum UITestJournal {
                         try group.bind(.init(shareName: "share-\(index)", recipientKey: "account-\(index)"),
                                        to: group.guests[index])
                         guard let nomination = group.guests[index].boundNomination else { preconditionFailure() }
-                        links[guest.id] = OwnerConnection(id: game.id, nomination: nomination,
+                        links.append(OwnerConnection(sessionID: game.id, nomination: nomination,
                             recipient: index == 0 ? link.recipient : CKRecord.ID(recordName: "synthetic-new"),
-                            state: .available, guestID: guest.id)
+                            state: .available, guestID: guest.id))
                     }
                 } catch { preconditionFailure("Invalid synthetic invitations") }
-                sharing.simulateOwner(game.id, photoCount: nil, group: group,
-                                      statuses: links.mapValues { _ in .accepted }, guestConnections: links)
+                let statuses = Dictionary(uniqueKeysWithValues: group.guests.map { ($0.id, InvitationStatus.accepted) })
+                sharing.simulateOwner(game.id, photoCount: nil, connections: links, group: group, statuses: statuses)
             }
             return sharing
         }
@@ -113,12 +183,14 @@ enum UITestJournal {
         }
         guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil,
               let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)),
+              environment["TABLETOP_LEDGER_TEST_INBOX"] == "1" ||
               environment["TABLETOP_LEDGER_TEST_INVITATION"] == "1" || environment["TABLETOP_LEDGER_TEST_GALLERY"] != nil ||
                 environment["TABLETOP_LEDGER_TEST_CONNECTIONS"] != nil ||
                 environment["TABLETOP_LEDGER_TEST_GROUP_STATUSES"] != nil else {
             return SessionSharing(journal: journal, containerID: nil)
         }
         let url = URL.temporaryDirectory.appending(path: "ui-test-removals-\(id.uuidString).json")
+        if environment["TABLETOP_LEDGER_TEST_INBOX"] == "1" { return inboxFixture(journal: journal, url: url) }
         let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: url)
         if let mode = environment["TABLETOP_LEDGER_TEST_GROUP_STATUSES"],
            let saved = journal.data.sessions.first, saved.entries.count >= 3 {
@@ -129,18 +201,26 @@ enum UITestJournal {
         }
         if let mode = environment["TABLETOP_LEDGER_TEST_CONNECTIONS"],
            let saved = journal.data.sessions.first, saved.entries.count > 1 {
-            let entry = saved.entries[1]
-            let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: entry.id, playerID: entry.playerID,
-                                                         recipient: "synthetic-viewer")
-            let state: OwnerConnection.State = mode == "ask" ? .available : .connected
-            let link = OwnerConnection(id: saved.id, nomination: nomination,
-                                       recipient: CKRecord.ID(recordName: "synthetic-guest"), state: state)
-            sharing.simulateOwner(saved.id, photoCount: nil, connection: link)
+            let states: [OwnerConnection.State] = mode == "requests" ? [.available, .pending, .connected]
+                : [mode == "ask" ? .available : .connected]
+            for (session, state) in zip(journal.data.sessions, states) {
+                let entry = session.entries[1]
+                let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: entry.id, playerID: entry.playerID,
+                                                             recipient: "synthetic-viewer")
+                let link = OwnerConnection(sessionID: session.id, nomination: nomination,
+                                           recipient: CKRecord.ID(recordName: "synthetic-\(entry.playerID)"), state: state)
+                sharing.simulateOwner(session.id, photoCount: nil, connections: [link])
+            }
             if mode != "ask" {
                 var another = saved
                 another.game = "Birch Isles"
                 another.date = Calendar.current.date(byAdding: .day, value: -3, to: saved.date)!
-                var recap = SharedSessionRecap(session: another, playerName: journal.name)
+                let owner = mode == "requests" ? "Hazel Brooke" : nil
+                var recap = SharedSessionRecap(session: another) { id in
+                    if let owner, id == saved.entries[0].playerID { return owner }
+                    if owner != nil, id == saved.entries[1].playerID { return "Rowan" }
+                    return journal.name(id)
+                }
                 let proposal = SharedSessionRecap.Proposal(id: UUID(), row: 1, recipient: "synthetic-viewer")
                 let offer = SharedSessionRecap.ConnectionOffer(id: UUID(), url: URL(string: "https://example.invalid")!)
                 recap.proposal = proposal
@@ -151,7 +231,8 @@ enum UITestJournal {
                                                recipientKey: proposal.recipient, rootID: root)
                 received.connection = GuestConnection(id: received.id, root: root,
                     share: CKRecord.ID(recordName: "synthetic-link", zoneID: zone), offer: offer, proposal: proposal,
-                    player: recap.players[1], game: recap.game, day: recap.day, accepted: mode == "connected")
+                    player: recap.players[1], game: recap.game, day: recap.day, accepted: mode == "connected",
+                    ownerName: owner)
                 sharing.simulateRefresh([received])
             }
             return sharing

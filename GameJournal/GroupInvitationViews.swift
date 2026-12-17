@@ -542,7 +542,7 @@ private struct CurrentInvitation: View {
 
     var body: some View {
         let row = guest.row(in: session)
-        let link = sharing.ownerConnections.first { $0.id == session.id && $0.guestID == guest.id }
+        let link = sharing.ownerConnections.first { $0.sessionID == session.id && $0.guestID == guest.id }
         let layout = typeSize >= .xxLarge
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
         VStack(spacing: 9) {
@@ -593,6 +593,9 @@ private struct CurrentInvitation: View {
                     }
                 }
                 .font(.subheadline)
+                if let link, link.state == .pending {
+                    EndConnectionButton(title: Text(verbatim: guest.label), pending: true) { update(link) }
+                }
             }
         }
         .buttonStyle(.plain)
@@ -601,18 +604,20 @@ private struct CurrentInvitation: View {
             get: { asking != nil }, set: { if !$0 { asking = nil } }
         ), presenting: asking) { candidate in
             Button("Cancel", role: .cancel) {}
-            Button("Ask to connect") {
-                Task {
-                    do { try await sharing.updateConnection(candidate) }
-                    catch { failed = true }
-                }
-            }
+            Button("Ask to connect") { update(candidate) }
         } message: { _ in
             Text("Ask \(guest.label) to confirm \(guest.detail(session, recap)) for future invitations? This won’t change stats or share other sessions.")
         }
-        .alert("Couldn’t request a connection", isPresented: $failed) {
+        .alert("Couldn’t update the connection", isPresented: $failed) {
             Button("OK") {}
         } message: { Text("Check the latest invitation and try again.") }
+    }
+
+    private func update(_ link: OwnerConnection) {
+        Task {
+            do { try await sharing.updateConnection(link) }
+            catch { failed = true }
+        }
     }
 }
 
@@ -673,7 +678,7 @@ private struct InvitationReviewView: View {
             .padding(20)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            InvitationFooter(message: "Creating gives these accounts access. You choose how to send each link next.") {
+            InvitationFooter(message: "Creating grants access. Guests may see the invitation in their Inbox right away.") {
                 Button(action: create) {
                     HStack {
                         if saving { ProgressView().tint(.white) }
@@ -1141,7 +1146,7 @@ private struct InvitationDelivery: View {
                             if created {
                                 Text(guests.count == 1 ? "Invitation created" : "Invitations created").font(.title2.bold())
                             }
-                            Text("Share each link separately. Only the invited Apple Account can accept it.")
+                            Text("If an invitation hasn’t appeared in Inbox, share its private link. Only the invited Apple Account can accept it.")
                                 .font(.subheadline).foregroundStyle(Theme.ink.opacity(0.74))
                         }
                         ForEach(guests) { guest in

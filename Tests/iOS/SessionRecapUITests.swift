@@ -490,6 +490,99 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Share analytics?"].exists)
     }
 
+    private func launchInbox(textSize: UIContentSizeCategory = .large) throws -> XCUIApplication {
+        var recent = makeSession(game: "Fern Castle", scores: ["42", "30", "25", "31"], winners: [0])
+        recent.date = .now
+        var prior = makeSession(game: "Frost Hollow", scores: ["40", "61"], winners: [1])
+        prior.date = Calendar.current.date(byAdding: .day, value: -2, to: .now)!
+        let app = XCUIApplication()
+        let journal = JournalData(players: players, sessions: [recent, prior])
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                               "-UIPreferredContentSizeCategoryName", textSize.rawValue]
+        app.launchEnvironment = [
+            "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(journal).base64EncodedString(),
+            "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString,
+            "TABLETOP_LEDGER_TEST_INBOX": "1"
+        ]
+        app.launch()
+        return app
+    }
+
+    private func captureInbox(_ state: String) {
+        let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        image.name = "issue-120-\(state)"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    func testInboxReviewDeferAcceptAndReopen() throws {
+        let app = try launchInbox()
+        defer { app.terminate() }
+        let inbox = app.tabBars.buttons["Inbox"]
+        XCTAssertTrue(inbox.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertTrue(app.buttons["See all 4 sessions"].waitForExistence(timeout: 5))
+        let played = app.buttons["Games played"]
+        XCTAssertEqual(played.value as? String, "2")
+        captureInbox("history")
+        inbox.tap()
+        let pending = app.buttons.matching(identifier: "pending-invitation")
+        let recaps = app.buttons.matching(identifier: "accepted-recap")
+        XCTAssertTrue(pending.firstMatch.waitForExistence(timeout: 8))
+        XCTAssertEqual(pending.count, 3)
+        XCTAssertEqual(recaps.count, 2)
+        let first = pending.element(boundBy: 0)
+        XCTAssertTrue(first.label.contains("Sage Ash") && first.label.contains("Unread"))
+        XCTAssertFalse(pending.element(boundBy: 2).label.contains("Unread"))
+        XCTAssertTrue(app.staticTexts["2 unread"].exists)
+        captureInbox("inbox")
+        first.tap()
+        let accept = app.buttons["Accept invitation"]
+        XCTAssertTrue(accept.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(app.staticTexts["Moonlit Harbor"].exists)
+        captureInbox("review")
+        app.buttons["Not now"].tap()
+        XCTAssertTrue(app.staticTexts["1 unread"].waitForExistence(timeout: 5))
+        XCTAssertEqual(pending.count, 3)
+        XCTAssertFalse(first.label.contains("Unread"))
+        XCTAssertTrue(pending.element(boundBy: 1).label.contains("Unread"))
+        first.tap()
+        accept.tap()
+        let detail = app.navigationBars["Shared session"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["shared-game"].label, "Moonlit Harbor")
+        XCTAssertTrue(app.staticTexts["Read-only session"].exists)
+        XCTAssertFalse(app.buttons["session-actions"].exists)
+        captureInbox("accepted")
+        detail.buttons["Back"].tap()
+        XCTAssertTrue(inbox.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertEqual(pending.count, 2)
+        XCTAssertEqual(recaps.count, 3)
+        recaps.element(boundBy: 1).tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["shared-game"].label, "Willow Ferry")
+        detail.buttons["Back"].tap()
+        app.tabBars.buttons["History"].tap()
+        XCTAssertTrue(app.buttons["See all 5 sessions"].waitForExistence(timeout: 5))
+        XCTAssertEqual(played.value as? String, "2")
+    }
+
+    func testInboxReviewAtAccessibilitySize() throws {
+        let app = try launchInbox(textSize: .accessibilityExtraExtraExtraLarge)
+        defer { app.terminate() }
+        let inbox = app.tabBars.buttons["Inbox"]
+        XCTAssertTrue(inbox.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        inbox.tap()
+        let first = app.buttons.matching(identifier: "pending-invitation").firstMatch
+        XCTAssertTrue(app.revealBySwipingUp(first, maxSwipes: 4))
+        first.tap()
+        let later = app.buttons["Not now"]
+        XCTAssertTrue(app.revealBySwipingUp(later, maxSwipes: 5))
+        XCTAssertTrue(app.buttons["Accept invitation"].isHittable)
+        later.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertFalse(first.label.contains("Unread"))
+    }
+
     func testInvitationConsentRecentAndProfileSessions() throws {
         let newest = makeSession(game: "Mosslight Routes", scores: ["57", "42"], winners: [0])
         let oldest = makeSession(game: "Copper Canopy", scores: ["41", "60"], winners: [1], daysEarlier: 2)

@@ -1,4 +1,3 @@
-import PostHog
 import SwiftUI
 
 struct SettingsView: View {
@@ -51,7 +50,7 @@ struct SettingsView: View {
                 Text("Privacy")
             } footer: {
                 if store.analytics.consent != nil {
-                    Text("Sharing app usage and diagnostics helps improve Ledger. It’s optional and excludes your journal contents.")
+                    Text("Sharing usage and diagnostics is optional. We include whether iCloud Sync is on and whether you’ve ever changed your display name on this device. We exclude journal contents.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.ink.opacity(0.8))
                 }
@@ -80,7 +79,6 @@ struct SettingsView: View {
         guard !clean.isEmpty else { return }
         do {
             try store.renameMe(clean)
-            PostHogSDK.shared.capture("profile_name_changed")
         } catch {
             self.error = error.localizedDescription
         }

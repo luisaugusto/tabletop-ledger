@@ -122,6 +122,9 @@ final class ProfileUITests: XCTestCase {
         let title = app.staticTexts["Share analytics?"]
         XCTAssertTrue(title.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["App usage"].exists)
+        let adoptionDisclosure = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                                             "iCloud Sync is on", "ever changed your display name")
+        XCTAssertTrue(app.staticTexts.matching(adoptionDisclosure).firstMatch.exists)
         XCTAssertTrue(app.staticTexts["Diagnostics"].exists)
         XCTAssertTrue(app.staticTexts["Excluded from analytics"].exists)
         XCTAssertFalse(app.buttons["Log game"].isHittable)
@@ -154,6 +157,7 @@ final class ProfileUITests: XCTestCase {
         XCTAssertTrue(app.links["Privacy Policy"].isHittable)
         let explanation = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "diagnostics", "journal contents")
         XCTAssertTrue(app.staticTexts.matching(explanation).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(adoptionDisclosure).firstMatch.exists)
         toggleAnalytics(toggle)
         XCTAssertEqual(toggle.value as? String, "1")
     }

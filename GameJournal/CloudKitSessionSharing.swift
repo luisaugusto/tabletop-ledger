@@ -359,7 +359,7 @@ struct SessionShareDraft {
         _ = try await saveHierarchy(root: root, source: source, recap: recap, stamp: stamp,
                                     photos: photos ?? [], records: records,
                                     account: account)
-        return OwnedSessionShare(id: expected.id, photoCount: stamp.gallery?.items.count, connection: expected.connection)
+        return OwnedSessionShare(id: expected.id, photoCount: stamp.gallery?.items.count, connections: expected.connections)
     }
 
     func reconcileOwned(in journal: JournalStore, account: CKRecord.ID) async throws -> [UUID: OwnedSessionShare] {
@@ -386,10 +386,14 @@ struct SessionShareDraft {
             if let stamp = records[sourceID.recordName] {
                 try validateOwner(of: stamp, account: account)
                 deletes.append(sourceID)
-                if let previous = try? source(from: stamp),
-                   let marker = Self.connectionMarker(previous.nomination, zone: rootID.zoneID, records: records) {
-                    try validateOwner(of: marker, account: account)
-                    deletes.append(marker.recordID)
+                if let previous = try? source(from: stamp) {
+                    let nominations = previous.group?.guests.compactMap(\.nomination) ?? [previous.nomination].compactMap { $0 }
+                    for nomination in nominations {
+                        if let marker = Self.connectionMarker(nomination, zone: rootID.zoneID, records: records) {
+                            try validateOwner(of: marker, account: account)
+                            deletes.append(marker.recordID)
+                        }
+                    }
                 }
             }
             guard !deletes.isEmpty else { continue }
@@ -458,29 +462,17 @@ struct SessionShareDraft {
             let invitees = share.participants.filter { $0.role != .owner && $0.acceptanceStatus != .removed }
             let keys = invitees.map { Self.recipientKey(shareID: shareID, participantID: $0.participantID) }
             var nomination = previous.nomination?.bound(to: keys)
-            let marker = Self.connectionMarker(nomination, zone: shareID.zoneID, records: records)
-            var link: CKShare?
-            if let linkID = marker?.share?.recordID, let result = shares[linkID] {
-                if case .success(let record) = result, let current = try? Self.privateShare(record) {
-                    link = current
-                    // A guest leaving the consent share withdraws their approval.
-                    if !Self.hasInvitees(current) { nomination?.connection = nil }
-                } else if case .failure(let error) = result, Self.accessLost(error) {
-                    nomination?.connection = nil
-                }
-            } else if marker?.share == nil {
-                nomination?.connection = nil
+            var connection: OwnerConnection?
+            if var current = nomination {
+                connection = try resolveConnection(&current, share: share, recap: recap, session: session,
+                                                   journal: journal, records: records, shares: shares, account: account)
+                nomination = current
             }
             let draft = SessionShareDraft(session: session, journal: journal,
                                           keepingDay: previous.date == session.date ? recap.day : nil,
                                           nomination: nomination)
-            // Use only the version actually published and still authorized. A
-            // concurrent edit waits for the next refresh before offering a link.
-            if draft.source.nomination == previous.nomination, let nomination = previous.nomination,
-               let player = journal.data.players.first(where: { $0.id == nomination.playerID && !$0.isMe }),
-               journal.syncAccount == nil || journal.syncAccount == Self.opaqueKey([account.recordName]) {
-                owned[id]?.connection = try ownerConnection(sessionID: id, share: share, recap: recap,
-                    nomination: nomination, player: player, account: account, marker: marker, link: link)
+            if draft.source.nomination == previous.nomination, previous.date == session.date, let connection {
+                owned[id]?.connections = [connection]
             }
             let newer = draft.source.isNewer(than: previous)
             // Backfill legacy shares only from the matching owner snapshot.
@@ -499,14 +491,22 @@ struct SessionShareDraft {
             guard updateRecap || next.gallery != previous.gallery || recap.photoIDs != next.gallery?.tokens ||
                     Set(children) != Set(expected) else { continue }
             do {
-                _ = try await saveHierarchy(root: root, source: stamp, recap: updateRecap ? draft.recap(for: shareID) : recap,
-                                            stamp: next, photos: session.photos, records: records, account: account)
+                let published = updateRecap ? draft.recap(for: shareID) : recap
+                _ = try await saveHierarchy(root: root, source: stamp, recap: published, stamp: next,
+                                            photos: session.photos, records: records, account: account)
                 if Self.hasInvitees(share) {
-                    owned[id] = OwnedSessionShare(id: shareID, photoCount: next.gallery?.items.count,
-                                                  connection: newer ? nil : owned[id]?.connection)
+                    owned[id] = OwnedSessionShare(id: shareID, photoCount: next.gallery?.items.count)
+                    // The first successful binding can already be accepted.
+                    // Don't require another poll before the sender can ask.
+                    if var current = next.nomination, next.date == session.date, journal.data.sessions.contains(session),
+                       let verified = try resolveConnection(&current, share: share, recap: published, session: session,
+                                                            journal: journal, records: records, shares: shares, account: account) {
+                        owned[id]?.connections = [verified]
+                    }
                 }
             } catch where Self.isConflict(error) {
                 // A concurrent owner edit or revocation wins this attempt. The next refresh reads it.
+                owned[id]?.connections = []
                 continue
             }
         }
@@ -535,7 +535,9 @@ struct SessionShareDraft {
                     guard let id = root.share?.recordID, let result = shares[id] else { continue }
                     // Keep a transient miss local to this share. It must not
                     // resurrect another share revoked in the same owner zone.
-                    if case .failure(let error) = result {
+                    let share: CKRecord
+                    do { share = try result.get() }
+                    catch {
                         if SessionInbox.accountLost(error) { throw error }
                         if !Self.accessLost(error),
                            var cached = previous.first(where: { $0.shareID == id && $0.rootID == root.recordID }) {
@@ -544,8 +546,9 @@ struct SessionShareDraft {
                         }
                         continue
                     }
-                    if var session = try? receivedSession(from: root, share: result.get(), account: account) {
-                        session.connection = try? await guestConnection(for: session, account: account)
+                    if var session = try? receivedSession(from: root, share: share, account: account) {
+                        session.connection = try? await guestConnection(for: session, recapShare: share as? CKShare,
+                                                                        account: account)
                         visible.append(session)
                     }
                 }
@@ -603,7 +606,7 @@ struct SessionShareDraft {
         let share = try await database.record(for: shareID)
         try await requireAccount(account)
         var session = try receivedSession(from: root, share: share, account: account)
-        session.connection = try? await guestConnection(for: session, account: account)
+        session.connection = try? await guestConnection(for: session, recapShare: share as? CKShare, account: account)
         try await requireAccount(account)
         return session
     }
@@ -631,7 +634,8 @@ struct SessionShareDraft {
         guard record.recordID == shareID else { throw JournalCloudError.invalidRecord }
         let share = try Self.privateShare(record)
         guard let viewer = share.currentUserParticipant,
-              viewer.role == .privateUser, viewer.permission == .readOnly, viewer.acceptanceStatus == .accepted else {
+              viewer.role == .privateUser, viewer.permission == .readOnly, viewer.acceptanceStatus == .accepted,
+              !viewer.participantID.isEmpty else {
             throw JournalCloudError.invalidRecord
         }
         if let user = viewer.userIdentity.userRecordID, user != account, user.recordName != CKCurrentUserDefaultName {
@@ -856,7 +860,7 @@ extension CloudKitSessionSharing {
         case refresh
     }
 
-    private static func guestRoot(_ guest: InvitationGroup.Guest, canonical: CKRecord.ID) -> CKRecord.ID {
+    static func guestRoot(_ guest: InvitationGroup.Guest, canonical: CKRecord.ID) -> CKRecord.ID {
         CKRecord.ID(recordName: canonical.recordName + guestSuffix + guest.id.uuidString, zoneID: canonical.zoneID)
     }
 
@@ -912,6 +916,7 @@ extension CloudKitSessionSharing {
 
     private struct GroupParticipants {
         var verified: [UUID: VerifiedInvitee] = [:]
+        var shares: [CKRecord.ID: Result<CKRecord, Error>] = [:]
         var hasUnverifiedGuests = false
     }
 
@@ -938,10 +943,16 @@ extension CloudKitSessionSharing {
             requests[id] = guest
         }
         guard !requests.isEmpty else { return result }
-        let shares = try await container.privateCloudDatabase.records(for: Array(requests.keys))
+        // Fetch each recap and its separate consent share together. Only
+        // the original recap participant determines the invitation status.
+        let consentIDs = requests.values.compactMap { guest in
+            Self.connectionMarker(guest.nomination, zone: canonical.zoneID, records: records)?.share?.recordID
+        }
+        let ids = Set(requests.keys).union(consentIDs)
+        result.shares = try await container.privateCloudDatabase.records(for: Array(ids))
         for (id, guest) in requests {
             do {
-                guard let record = shares[id] else { throw JournalCloudError.unavailable }
+                guard let record = result.shares[id] else { throw JournalCloudError.unavailable }
                 let share = try Self.privateShare(record.get())
                 if let match = Self.authorizedParticipant(guest, share: share) {
                     result.verified[guest.id] = match
@@ -1080,6 +1091,29 @@ extension CloudKitSessionSharing {
                 deleting += [rootID] + Self.photoChildren(of: rootID, in: records)
             }
         }
+        group.reconcile(session: session, ownerID: journal.me.id)
+        var connections: [OwnerConnection] = []
+        for guest in prior.guests {
+            guard var nomination = guest.nomination else { continue }
+            if group.guests.contains(guest), participants.verified[guest.id]?.status == .accepted,
+               let root = records[Self.guestRoot(guest, canonical: canonical).recordName],
+               let shareID = root.share?.recordID, let result = participants.shares[shareID] {
+                let share = try Self.privateShare(result.get())
+                let link = try resolveConnection(&nomination, share: share, recap: Self.recap(from: root),
+                                                 session: session, journal: journal, records: records,
+                                                 shares: participants.shares, account: account)
+                if let link, previous?.date == session.date { connections.append(link) }
+                if nomination.connection != guest.suggestion?.connection {
+                    try group.setConnection(nomination.connection, for: guest)
+                }
+            }
+            // Removal, reassignment and disconnect retire only this guest's marker.
+            if !group.guests.contains(guest),
+               let marker = Self.connectionMarker(guest.nomination, zone: canonical.zoneID, records: records) {
+                try validateOwner(of: marker, account: account)
+                deleting.append(marker.recordID)
+            }
+        }
         if group.guests.isEmpty {
             // Save a cleared source with its change tag. A deletion by ID alone
             // could orphan a concurrent addition on another owner device.
@@ -1091,7 +1125,6 @@ extension CloudKitSessionSharing {
             return nil
         }
 
-        group.reconcile(session: session, ownerID: journal.me.id)
         try group.validate(session: session, ownerID: journal.me.id)
         let additions = try await addressNewGuests(&group, canonical: canonical, active: active, account: account)
         stamp.group = group
@@ -1102,7 +1135,8 @@ extension CloudKitSessionSharing {
                                                                 draft: draft, records: records,
                                                                 additions: additions, staging: staging)
         deleting += removed
-        var owned = OwnedSessionShare(id: sourceID, photoCount: stamp.gallery?.items.count, group: group)
+        var owned = OwnedSessionShare(id: sourceID, photoCount: stamp.gallery?.items.count,
+                                      connections: connections, group: group)
         for guest in group.guests {
             owned.invitationStatuses[guest.id] = participants.verified[guest.id]?.status
         }

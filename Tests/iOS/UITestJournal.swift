@@ -16,6 +16,10 @@ enum UITestJournal {
             environment["TABLETOP_LEDGER_TEST_GROUP"] == "1"
     }
 
+    private static func fixtureURL(_ id: UUID) -> URL {
+        URL.temporaryDirectory.appending(path: "ui-test-journal-\(id.uuidString).json")
+    }
+
     private static func simulateInvitations(in sharing: SessionSharing, journal: JournalStore,
                                             session: GameSession, longAddress: Bool) throws {
         var group = InvitationGroup()
@@ -167,18 +171,26 @@ enum UITestJournal {
         }
         if let mode = environment["TABLETOP_LEDGER_TEST_CONNECTIONS"],
            let saved = journal.data.sessions.first, saved.entries.count > 1 {
-            let entry = saved.entries[1]
-            let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: entry.id, playerID: entry.playerID,
-                                                         recipient: "synthetic-viewer")
-            let state: OwnerConnection.State = mode == "ask" ? .available : .connected
-            let link = OwnerConnection(id: saved.id, nomination: nomination,
-                                       recipient: CKRecord.ID(recordName: "synthetic-guest"), state: state)
-            sharing.simulateOwner(saved.id, photoCount: nil, connection: link)
+            let states: [OwnerConnection.State] = mode == "requests" ? [.available, .pending, .connected]
+                : [mode == "ask" ? .available : .connected]
+            for (session, state) in zip(journal.data.sessions, states) {
+                let entry = session.entries[1]
+                let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: entry.id, playerID: entry.playerID,
+                                                             recipient: "synthetic-viewer")
+                let link = OwnerConnection(sessionID: session.id, nomination: nomination,
+                                           recipient: CKRecord.ID(recordName: "synthetic-\(entry.playerID)"), state: state)
+                sharing.simulateOwner(session.id, photoCount: nil, connections: [link])
+            }
             if mode != "ask" {
                 var another = saved
                 another.game = "Birch Isles"
                 another.date = Calendar.current.date(byAdding: .day, value: -3, to: saved.date)!
-                var recap = SharedSessionRecap(session: another, playerName: journal.name)
+                let owner = mode == "requests" ? "Hazel Brooke" : nil
+                var recap = SharedSessionRecap(session: another) { id in
+                    if let owner, id == saved.entries[0].playerID { return owner }
+                    if owner != nil, id == saved.entries[1].playerID { return "Rowan" }
+                    return journal.name(id)
+                }
                 let proposal = SharedSessionRecap.Proposal(id: UUID(), row: 1, recipient: "synthetic-viewer")
                 let offer = SharedSessionRecap.ConnectionOffer(id: UUID(), url: URL(string: "https://example.invalid")!)
                 recap.proposal = proposal
@@ -189,7 +201,8 @@ enum UITestJournal {
                                                recipientKey: proposal.recipient, rootID: root)
                 received.connection = GuestConnection(id: received.id, root: root,
                     share: CKRecord.ID(recordName: "synthetic-link", zoneID: zone), offer: offer, proposal: proposal,
-                    player: recap.players[1], game: recap.game, day: recap.day, accepted: mode == "connected")
+                    player: recap.players[1], game: recap.game, day: recap.day, accepted: mode == "connected",
+                    ownerName: owner)
                 sharing.simulateRefresh([received])
             }
             return sharing
@@ -210,6 +223,17 @@ enum UITestJournal {
                 }
                 Task { await sharing.connectivityChanged(connected: false) }
             }
+            return sharing
+        }
+        if let ownerID = environment["TABLETOP_LEDGER_TEST_INVITING_JOURNAL_ID"].flatMap(UUID.init(uuidString:)) {
+            // Rebuild the outgoing payload from the host's actual save, then open it in a separate journal.
+            let owner = JournalStore(url: fixtureURL(ownerID))
+            guard let game = owner.data.sessions.first else { preconditionFailure("Missing host fixture") }
+            let zone = CKRecordZone.ID(zoneName: "synthetic-zone", ownerName: "synthetic-owner")
+            let share = CKRecord.ID(recordName: "synthetic-share", zoneID: zone)
+            let recap = SessionShareDraft(session: game, journal: owner).recap(for: share)
+            let received = ReceivedSession(id: share.recordName, zone: zone, recap: recap)
+            SessionSharingAppDelegate.inbox.invitation = .fixture(received)
             return sharing
         }
         if let fixture = environment["TABLETOP_LEDGER_TEST_INVITED_GROUP"],
@@ -357,8 +381,7 @@ enum UITestJournal {
                 preconditionFailure("Invalid UI test journal fixture")
             }
 
-            let url = URL.temporaryDirectory.appending(path: "ui-test-journal-\(id.uuidString).json")
-            return openFixture(bytes, at: url, verifyOnly: environment["TABLETOP_LEDGER_VERIFY_JOURNAL"] == "1") {
+            return openFixture(bytes, at: fixtureURL(id), verifyOnly: environment["TABLETOP_LEDGER_VERIFY_JOURNAL"] == "1") {
                 try analytics(for: id, environment: environment)
             }
         }

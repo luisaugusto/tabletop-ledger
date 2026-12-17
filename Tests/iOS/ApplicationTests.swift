@@ -848,8 +848,8 @@ final class ApplicationTests: XCTestCase {
         let previous = SessionShareDraft.Nomination(id: UUID(), entryID: original.entries[1].id,
                                                      playerID: player.id, recipient: "previous-participant")
         let guest = CKRecord.ID(recordName: "synthetic-guest")
-        let pending = OwnerConnection(id: original.id, nomination: previous, recipient: guest, state: .pending)
-        let connected = OwnerConnection(id: original.id, nomination: previous, recipient: guest, state: .connected)
+        let pending = OwnerConnection(sessionID: original.id, nomination: previous, recipient: guest, state: .pending)
+        let connected = OwnerConnection(sessionID: original.id, nomination: previous, recipient: guest, state: .connected)
         let namesake = Player(name: player.name)
         var session = GameSession(game: "Willow Crossing", entries: [
             Entry(playerID: owner.me.id), Entry(playerID: namesake.id), Entry(playerID: player.id)
@@ -889,7 +889,7 @@ final class ApplicationTests: XCTestCase {
             playerID: player.id, recipient: "previous-participant", connection: binding)
         let state = try XCTUnwrap(CloudKitSessionSharing.connectionState(binding: binding, account: host,
             guest: guest, participant: guest, status: .accepted))
-        let link = OwnerConnection(id: original.id, nomination: previous, recipient: guest, state: state)
+        let link = OwnerConnection(sessionID: original.id, nomination: previous, recipient: guest, state: state)
         let session = try XCTUnwrap(owner.data.sessions.first { $0.id != original.id })
         let invitation = try XCTUnwrap(OwnerConnection.confirmed([link])[player.id]?.invitation(in: session))
         let draft = SessionShareDraft(session: session, journal: owner, nomination: invitation.newNomination())
@@ -934,48 +934,48 @@ final class ApplicationTests: XCTestCase {
         func link(_ state: OwnerConnection.State, for saved: GameSession) -> OwnerConnection {
             let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: saved.entries[1].id,
                                                           playerID: player.id, recipient: "bound")
-            return OwnerConnection(id: saved.id, nomination: nomination, recipient: guest, state: state)
+            return OwnerConnection(sessionID: saved.id, nomination: nomination, recipient: guest, state: state)
         }
         let request = link(.available, for: session)
-        sharing.simulateOwner(session.id, photoCount: 1, connection: request)
-        XCTAssertEqual(sharing.candidate(for: session), request)
+        sharing.simulateOwner(session.id, photoCount: 1, connections: [request])
+        XCTAssertEqual(sharing.connectionCandidates, [request])
         try await sharing.updateConnection(request)
         XCTAssertEqual(sharing.ownerConnections.first?.state, .pending)
         XCTAssertTrue(sharing.connectedPlayerIDs.isEmpty)
         let confirmed = link(.connected, for: session)
-        sharing.simulateOwner(session.id, photoCount: 1, connection: confirmed)
+        sharing.simulateOwner(session.id, photoCount: 1, connections: [confirmed])
         XCTAssertEqual(sharing.connectedPlayerIDs, [player.id])
         let replacement = link(.connected, for: session)
-        sharing.simulateOwner(session.id, photoCount: 1, connection: replacement)
+        sharing.simulateOwner(session.id, photoCount: 1, connections: [replacement])
         XCTAssertNotEqual(sharing.connectionsByPlayer[player.id]?.requestID, confirmed.requestID)
         do {
             try await sharing.updateConnection(confirmed)
             XCTFail("A stale disconnect must not affect a replacement connection")
         } catch { XCTAssertEqual(error as? JournalCloudError, .conflict) }
-        sharing.simulateOwner(session.id, photoCount: 1, connection: confirmed)
+        sharing.simulateOwner(session.id, photoCount: 1, connections: [confirmed])
         let second = try XCTUnwrap(store.data.sessions.first(where: { $0.id != session.id }))
-        sharing.simulateOwner(second.id, photoCount: nil, connection: link(.available, for: second))
-        XCTAssertNil(sharing.candidate(for: second))
-        sharing.simulateOwner(second.id, photoCount: nil, connection: link(.connected, for: second))
+        sharing.simulateOwner(second.id, photoCount: nil, connections: [link(.available, for: second)])
+        XCTAssertTrue(sharing.connectionCandidates.isEmpty)
+        sharing.simulateOwner(second.id, photoCount: nil, connections: [link(.connected, for: second)])
         XCTAssertTrue(sharing.connectedPlayerIDs.isEmpty, "Conflicting records must be resolved before reuse")
         sharing.simulateOwner(second.id, photoCount: nil)
         try await sharing.updateConnection(confirmed)
         XCTAssertEqual(sharing.owned[session.id]?.photoCount, 1)
         XCTAssertTrue(sharing.connectedPlayerIDs.isEmpty)
         XCTAssertTrue(sharing.confirmedPlays(calendar: .current).isEmpty)
-        sharing.simulateOwner(session.id, photoCount: 1, connection: confirmed)
+        sharing.simulateOwner(session.id, photoCount: 1, connections: [confirmed])
         await sharing.connectivityChanged(connected: false)
         XCTAssertTrue(sharing.connectedPlayerIDs.isEmpty)
         await sharing.connectivityChanged(connected: true)
         XCTAssertTrue(sharing.connectedPlayerIDs.isEmpty)
-        sharing.simulateOwner(session.id, photoCount: 1, connection: confirmed)
+        sharing.simulateOwner(session.id, photoCount: 1, connections: [confirmed])
         sharing.accountChanged()
         XCTAssertTrue(sharing.connectedPlayerIDs.isEmpty)
         do {
             try await sharing.updateConnection(confirmed)
             XCTFail("An old settings action survived an account switch")
         } catch { XCTAssertEqual(error as? JournalCloudError, .conflict) }
-        sharing.simulateOwner(session.id, photoCount: 1, connection: confirmed)
+        sharing.simulateOwner(session.id, photoCount: 1, connections: [confirmed])
         var replaced = session
         replaced.entries[1] = Entry(playerID: player.id)
         try store.save(replaced, players: [])
@@ -1009,6 +1009,217 @@ final class ApplicationTests: XCTestCase {
             let key = CloudKitSessionSharing.recipientKey(shareID: share, participantID: "guest-\(index)")
             try group.bind(.init(shareName: share.recordName, recipientKey: key), to: guest)
         }
+    }
+
+    func testManualListUsesLatestVerifiedPlayButEachSessionRemainsEligible() async throws {
+        let (journal, player, first) = try fixture()
+        let second = try XCTUnwrap(journal.data.sessions.first { $0.date > first.date })
+        let sharing = SessionSharing(journal: journal, containerID: nil)
+        func link(_ session: GameSession) -> OwnerConnection {
+            let row = session.entries[1]
+            let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: row.id,
+                                                          playerID: player.id, recipient: "bound")
+            return OwnerConnection(sessionID: session.id, nomination: nomination,
+                                   recipient: CKRecord.ID(recordName: "synthetic-guest"), state: .available)
+        }
+        let older = link(first)
+        let newer = link(second)
+        sharing.simulateOwner(first.id, photoCount: nil, connections: [older])
+        sharing.simulateOwner(second.id, photoCount: nil, connections: [newer])
+        XCTAssertEqual(sharing.playersToAsk, [newer])
+        XCTAssertEqual(sharing.connectionCandidates.count, 2)
+        try await sharing.updateConnection(older)
+        XCTAssertTrue(sharing.playersToAsk.isEmpty)
+        XCTAssertTrue(sharing.connectionCandidates.isEmpty)
+        do {
+            try await sharing.updateConnection(newer)
+            XCTFail("An existing pending request must block a different invite to the same recipient")
+        } catch JournalCloudError.conflict {}
+        XCTAssertEqual(sharing.ownerConnections.filter { $0.state == .pending }.count, 1)
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+    }
+
+    func testAddressedGuestsKeepIndependentRequestsAndStableRows() async throws {
+        var (journal, session, group) = try groupFixture()
+        XCTAssertTrue(group.guests.compactMap(\.nomination).isEmpty)
+        try bindGuests(&group)
+        let a = group.guests[0]
+        let b = group.guests[1]
+        XCTAssertNil(group.guests[2].nomination, "View-only invitations never qualify")
+        let sharing = SessionSharing(journal: journal, containerID: nil)
+        let available = try [a, b].map { guest in
+            OwnerConnection(sessionID: session.id, nomination: try XCTUnwrap(guest.nomination),
+                            recipient: CKRecord.ID(recordName: guest.id.uuidString), state: .available)
+        }
+        sharing.simulateOwner(session.id, photoCount: nil, connections: available, group: group)
+        XCTAssertEqual(sharing.connectionCandidates, available)
+        XCTAssertEqual(Set(available.map(\.id)).count, 2)
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        try await sharing.updateConnection(available[0])
+        XCTAssertEqual(sharing.connectionCandidates, [available[1]])
+        let pending = try XCTUnwrap(sharing.ownerConnections.first { $0.state == .pending })
+        XCTAssertEqual(pending.id, available[0].id)
+        do {
+            try await sharing.updateConnection(available[0])
+            XCTFail("The same request cannot be sent twice")
+        } catch JournalCloudError.conflict {}
+        let alias = OwnerConnection(sessionID: session.id, nomination: available[1].nomination,
+                                    recipient: pending.recipient, state: .available)
+        XCTAssertTrue(OwnerConnection.candidates([pending, alias, available[0]]).isEmpty)
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        try await sharing.updateConnection(pending)
+        XCTAssertFalse(sharing.ownerConnections.contains(pending))
+        XCTAssertEqual(sharing.owned[session.id]?.group, group)
+
+        let offer = SharedSessionRecap.ConnectionOffer(id: UUID(), url: URL(string: "https://example.invalid")!)
+        let binding = ConnectionBinding(offer: offer, shareName: "consent", accounts: "private")
+        try group.setConnection(binding, for: a)
+        let original = try XCTUnwrap(sharing.owned[session.id])
+        var updated = original
+        updated.group = group
+        XCTAssertNotEqual(original.settings, updated.settings, "A saved request must invalidate a stale group editor")
+        XCTAssertThrowsError(try group.setConnection(nil, for: a), "A stale guest cannot clear a newer request")
+        XCTAssertThrowsError(try group.setConnection(binding, for: group.guests[2]))
+        let preview = SessionShareDraft(session: session, journal: journal).recap
+        let first = group.guests[0].recap(from: preview, session: session)
+        XCTAssertEqual(first.connectionOffer, offer)
+        XCTAssertEqual(first.proposal?.recipient, a.binding?.recipientKey)
+        XCTAssertNil(b.recap(from: preview, session: session).connectionOffer)
+        let bytes = try JSONEncoder().encode(group)
+        XCTAssertEqual(try JSONDecoder().decode(InvitationGroup.self, from: bytes), group)
+        session.entries.swapAt(1, 3)
+        group.reconcile(session: session, ownerID: journal.me.id)
+        XCTAssertEqual(group.guests[0].nomination?.connection, binding)
+        try group.suggest(session.entries[1], to: group.guests[0], session: session, ownerID: journal.me.id)
+        XCTAssertNil(group.guests[0].nomination?.connection)
+        XCTAssertEqual(group.guests[1], b)
+    }
+
+    func testPendingDeclineSavesPrivateDismissalAndOnlyDisconnectDeletesShare() async throws {
+        let zone = CKRecordZone.ID(zoneName: "recaps", ownerName: "synthetic-owner")
+        var request = GuestConnection(
+            id: "account-scoped-session", root: CKRecord.ID(recordName: "recap", zoneID: zone),
+            share: CKRecord.ID(recordName: "consent", zoneID: zone),
+            offer: .init(id: UUID(), url: URL(string: "https://example.invalid")!),
+            proposal: .init(id: UUID(), row: 0, recipient: "guest"),
+            player: .init(displayName: "Rowan", score: nil, isWinner: false),
+            game: "Birch Isles", day: .now, accepted: false
+        )
+        var saved: [CKRecord] = []
+        var deleted: [CKRecord.ID] = []
+        func respond() async throws {
+            try await CloudKitSessionSharing.declineOrDisconnect(request, savePrivate: { record in
+                saved.append(record)
+                return record
+            }, deleteShared: { id in
+                deleted.append(id)
+                return id
+            })
+        }
+
+        try await respond()
+        XCTAssertTrue(deleted.isEmpty)
+        let dismissal = try XCTUnwrap(saved.first)
+        let key = CloudKitSessionSharing.opaqueKey([request.id, request.offer.id.uuidString])
+        XCTAssertEqual(dismissal.recordID, CKRecord.ID(recordName: "declined-" + key))
+        XCTAssertEqual(dismissal.recordType, CloudKitSessionSharing.markerType)
+        XCTAssertNil(dismissal.parent)
+        XCTAssertNil(dismissal.share)
+        XCTAssertTrue(dismissal.allKeys().isEmpty)
+
+        request.accepted = true
+        try await respond()
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(deleted, [request.share])
+    }
+
+    func testVerifiedRequestsRefreshAndResolveIndependentlyOfParticipation() async throws {
+        var (journal, session, group) = try groupFixture()
+        try bindGuests(&group)
+        let guest = group.guests[0]
+        let zone = CKRecordZone.ID(zoneName: "LedgerSessionShares-test", ownerName: "synthetic-owner")
+        let root = CKRecord.ID(recordName: "recap-synthetic", zoneID: zone)
+        let viewer = JournalStore(url: try scratch().appending(path: "viewer.json"))
+        let choices = SyntheticParticipationStore()
+        let sharing = SessionSharing(journal: viewer, containerID: nil,
+                                     removalsURL: try scratch().appending(path: "hidden"), choiceStore: choices)
+        let recap = guest.recap(from: SessionShareDraft(session: session, journal: journal).recap, session: session)
+        let proposal = try XCTUnwrap(recap.proposal)
+        func received(offer: SharedSessionRecap.ConnectionOffer? = nil, accepted: Bool = false) -> ReceivedSession {
+            var current = recap
+            current.connectionOffer = offer
+            var result = ReceivedSession(id: "synthetic", zone: zone, recap: current,
+                                         recipientKey: proposal.recipient, rootID: root)
+            if let offer {
+                result.connection = GuestConnection(id: result.id, root: root,
+                    share: CKRecord.ID(recordName: "consent", zoneID: zone), offer: offer, proposal: proposal,
+                    player: current.players[proposal.row], game: current.game, day: current.day, accepted: accepted)
+            }
+            return result
+        }
+        XCTAssertNil(CloudKitSessionSharing.ownerName(nil))
+        XCTAssertNil(CloudKitSessionSharing.ownerName(PersonNameComponents()))
+        XCTAssertEqual(CloudKitSessionSharing.ownerName(PersonNameComponents(givenName: "Elm")), "Elm")
+        _ = try await sharing.accept(.fixture(received()))
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        let choice = try XCTUnwrap(sharing.participation(for: received(), calendar: .current))
+        try await sharing.decide(choice, include: true, calendar: .current)
+        let saved = choices.saved
+        let offer = SharedSessionRecap.ConnectionOffer(id: UUID(), url: URL(string: "https://example.invalid")!)
+        let pending = received(offer: offer)
+        let request = try XCTUnwrap(pending.connection)
+        sharing.simulateRefresh([pending, pending])
+        XCTAssertEqual(sharing.incomingConnections, [request])
+        var wrong = ReceivedSession(id: pending.id, zone: zone, recap: pending.recap, recipientKey: "another", rootID: root)
+        wrong.connection = request
+        sharing.simulateRefresh([wrong])
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        sharing.simulateRefresh([pending])
+        sharing.simulateRefresh([received()])
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        do {
+            try await sharing.answerConnection(request, connect: true)
+            XCTFail("A withdrawn request should not work")
+        } catch JournalCloudError.conflict {}
+        // Restore the independent choice after testing the alternate viewer.
+        _ = try await sharing.accept(.fixture(pending))
+        try await sharing.answerConnection(request, connect: false)
+        sharing.simulateRefresh(sharing.received)
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        XCTAssertEqual(sharing.receivedIDs, [pending.id])
+        XCTAssertEqual(sharing.confirmedPlays(calendar: .current).count, 1)
+        let next = SharedSessionRecap.ConnectionOffer(id: UUID(), url: offer.url)
+        let another = received(offer: next)
+        sharing.simulateRefresh([another])
+        do {
+            try await sharing.answerConnection(request, connect: false)
+            XCTFail("A stale action should not affect a replacement offer")
+        } catch JournalCloudError.conflict {}
+        try await sharing.answerConnection(try XCTUnwrap(another.connection), connect: true)
+        sharing.simulateRefresh([received(offer: next, accepted: true)])
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        XCTAssertEqual(sharing.guestConnections[pending.id]?.accepted, true)
+        XCTAssertEqual(choices.saved, saved)
+        XCTAssertEqual(sharing.confirmedPlays(calendar: .current).count, 1)
+        XCTAssertTrue(viewer.data.sessions.isEmpty)
+
+        sharing.simulateRefresh([pending])
+        await sharing.connectivityChanged(connected: false)
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        await sharing.connectivityChanged(connected: true)
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        sharing.simulateRefresh([pending])
+        try await sharing.removeFromView(pending.id)
+        sharing.simulateRefresh([pending])
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        sharing.simulateRefresh([received(offer: offer, accepted: true)])
+        XCTAssertEqual(sharing.guestConnections[pending.id]?.accepted, true, "Disconnect remains available")
+        sharing.simulateRefresh([])
+        XCTAssertTrue(sharing.guestConnections.isEmpty)
+        _ = try await sharing.accept(.fixture(pending))
+        sharing.accountChanged()
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        XCTAssertTrue(sharing.received.isEmpty)
     }
 
     func testInvitationStatusRequiresTheOriginalPrivateParticipant() throws {
@@ -1046,7 +1257,11 @@ final class ApplicationTests: XCTestCase {
         let guest = group.guests[0]
         sharing.simulateOwner(session.id, photoCount: 1, group: group, statuses: [guest.id: .pending])
         let pending = try XCTUnwrap(sharing.owned[session.id])
-        sharing.simulateOwner(session.id, photoCount: 1, group: group, statuses: [guest.id: .accepted])
+        XCTAssertTrue(sharing.playersToAsk.isEmpty)
+        let candidate = OwnerConnection(sessionID: session.id, nomination: try XCTUnwrap(guest.nomination),
+                                        recipient: CKRecord.ID(recordName: "synthetic-guest"), state: .available)
+        sharing.simulateOwner(session.id, photoCount: 1, connections: [candidate], group: group,
+                              statuses: [guest.id: .accepted])
         let accepted = try XCTUnwrap(sharing.owned[session.id])
         XCTAssertNotEqual(pending, accepted)
         XCTAssertEqual(pending.settings, accepted.settings)
@@ -1054,6 +1269,8 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNil(sharing.owned[session.id]?.photoCount)
         XCTAssertNotEqual(pending.settings, sharing.owned[session.id]?.settings)
         XCTAssertEqual(sharing.invitationStatuses(for: session.id), [guest.id: .accepted])
+        XCTAssertEqual(sharing.playersToAsk, [candidate])
+        XCTAssertTrue(sharing.incomingConnections.isEmpty)
         XCTAssertTrue(sharing.confirmedPlays(calendar: .current).isEmpty)
         await sharing.connectivityChanged(connected: false)
         XCTAssertTrue(sharing.invitationStatuses(for: session.id).isEmpty)
@@ -1749,10 +1966,10 @@ final class ApplicationTests: XCTestCase {
                                                       playerID: player.id, recipient: "bound")
         func refresh(_ state: OwnerConnection.State?) {
             let link = state.map {
-                OwnerConnection(id: session.id, nomination: nomination,
+                OwnerConnection(sessionID: session.id, nomination: nomination,
                                 recipient: CKRecord.ID(recordName: "synthetic-guest"), state: $0)
             }
-            sharing.simulateOwner(session.id, photoCount: nil, connection: link)
+            sharing.simulateOwner(session.id, photoCount: nil, connections: [link].compactMap { $0 })
         }
 
         try withHostedWindow(PlayersView().environment(store).environment(sharing)) { window in

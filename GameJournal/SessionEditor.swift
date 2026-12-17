@@ -33,14 +33,14 @@ struct SessionEditor: View {
     }
 
     private let creationSource: SessionCreationSource
-    private let onSave: (UUID) -> Void
+    private let onSave: (JournalStore.SavedSession) -> Void
     private let photoBaseline: SessionPhotoBaseline
 
     init(
         session: GameSession,
         players: [Player],
         creationSource: SessionCreationSource = .manual,
-        onSave: @escaping (UUID) -> Void = { _ in }
+        onSave: @escaping (JournalStore.SavedSession) -> Void = { _ in }
     ) {
         _session = State(initialValue: session)
         _players = State(initialValue: players)
@@ -653,9 +653,9 @@ struct SessionEditor: View {
         let isEdit = store.data.sessions.contains { $0.id == session.id }
         do {
             let sessionPlayers = players.filter { player in session.entries.contains { $0.playerID == player.id } }
-            try store.save(session, players: sessionPlayers, creationSource: creationSource,
-                           gameName: titleSearch.gameNameEntry(for: session.game),
-                           photoBaseline: isEdit ? photoBaseline : nil)
+            let saved = try store.save(session, players: sessionPlayers, creationSource: creationSource,
+                                       gameName: titleSearch.gameNameEntry(for: session.game),
+                                       photoBaseline: isEdit ? photoBaseline : nil)
             if isEdit { PostHogSDK.shared.capture("session_saved", properties: [
                 "is_edit": isEdit,
                 "player_count": session.entries.count,
@@ -671,7 +671,7 @@ struct SessionEditor: View {
             ])
             titleSearch.cancel()
             expansionLookup.cancel()
-            onSave(session.id)
+            onSave(saved)
             dismiss()
         } catch {
             self.error = "Your session was not saved. \(error.localizedDescription)"

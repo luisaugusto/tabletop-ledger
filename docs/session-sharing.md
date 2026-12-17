@@ -4,7 +4,7 @@ Open a saved session and choose **Invite to session** to preview the recap. **Ch
 
 Leave **Player suggestions** at **View only** to use Apple’s sheet for one or more viewers. Or choose a specific row and invite just that person. The row number and score distinguish players who have the same name. People added through **Manage access** receive view-only access. Ledger never matches a player by name or contact.
 
-For different suggestions in one session, choose **Suggest players for a group**. Add up to 20 Apple Account email addresses. Everyone starts as a viewer. Tap a guest, choose a player and tap **Done**. You can reserve each row for one guest. Your own row is excluded.
+For different suggestions in one session, choose **Suggest players for a group**. Add up to 20 Apple Account email addresses. In **Add a recipient**, type a name or part of an email to search the contacts you allow on this device. Each address has its own row. Tap one to fill the field, check the address, then tap **Add**. You can always type an email directly, even without Contacts access. Everyone starts as a viewer. Tap a guest, choose a player and tap **Done**. You can reserve each row for one guest. Your own row is excluded.
 
 Choose **Continue to invitations** and review the access prompt. Creating the invitations authorizes those accounts in iCloud. Tap a guest to share or copy their private link. Ledger does not send messages automatically. Canceling leaves the guest authorized.
 

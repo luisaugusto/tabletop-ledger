@@ -1817,6 +1817,83 @@ final class ApplicationTests: XCTestCase {
         XCTAssertTrue(delivered[1] === image)
     }
 
+    func testInvitationEmailValidationAndManualEntry() throws {
+        var group = InvitationGroup()
+        for input in ["", "Mei", "Mei Chen", "@example.org", "guest@", "guest@example",
+                      "guest@@example.org", "a b@example.org", "guest@example .org", "one@a.org,two@b.org",
+                      ".guest@example.org", "guest..name@example.org", "guest.@example.org",
+                      "guest@.org", "guest@ex..org", "guest@example.", "guest@ex_ample.org",
+                      "guest@-example.org", "guest@example-.org", "guest@example.123",
+                      "Mei <guest@example.org>", String(repeating: "a", count: 65) + "@example.org",
+                      "a@" + String(repeating: "b", count: 64) + ".org",
+                      "guest@" + String(repeating: "domain.", count: 36) + "org"] {
+            XCTAssertNil(InvitationGroup.validatedEmail(input), input)
+            XCTAssertThrowsError(try group.add(input)) { error in
+                XCTAssertEqual(error as? InvitationGroup.Problem, .invalidAddress)
+            }
+        }
+        XCTAssertTrue(group.guests.isEmpty)
+
+        let email = "Guest+games@board-night.example.org"
+        try group.add(" \n\(email)  ")
+        XCTAssertEqual(group.guests.map(\.email), [email])
+        XCTAssertNil(group.guests.first?.suggestion)
+        XCTAssertThrowsError(try group.add(email.lowercased())) { error in
+            XCTAssertEqual(error as? InvitationGroup.Problem, .duplicate)
+        }
+        try group.add("o'hara@example.net")
+        try group.add("renée@café.example")
+        XCTAssertEqual(group.guests.count, 3)
+    }
+
+    func testRecipientContactSearchUsesOnlyValidDistinctMatchingEmails() throws {
+        let contact = CNMutableContact()
+        contact.givenName = "Amélie"
+        XCTAssertTrue(PlayerContacts.emails(from: contact).isEmpty)
+        contact.emailAddresses = [
+            CNLabeledValue(label: CNLabelHome, value: "  home@example.org "),
+            CNLabeledValue(label: "Game night", value: "play@example.net"),
+            CNLabeledValue(label: CNLabelWork, value: "work@incomplete"),
+            CNLabeledValue(label: nil, value: " ")
+        ]
+        let addresses = PlayerContacts.emails(from: contact)
+        XCTAssertEqual(addresses.map(\.email), ["home@example.org", "play@example.net"])
+        XCTAssertEqual(addresses.first?.name, "Amélie")
+        XCTAssertEqual(addresses.first?.label?.lowercased(),
+                       CNLabeledValue<NSString>.localizedString(forLabel: CNLabelHome).lowercased())
+        XCTAssertEqual(addresses.last?.label, "Game night")
+        let duplicate = ContactEmail(name: "Other", label: nil, email: "PLAY@example.net")
+        let contacts = addresses + [duplicate]
+        XCTAssertTrue(ContactEmail.matches(contacts, query: " \n").isEmpty)
+        XCTAssertTrue(ContactEmail.matches(contacts, query: "Game night").isEmpty)
+        XCTAssertEqual(ContactEmail.matches(contacts, query: "  AMELIE "), addresses)
+        XCTAssertEqual(ContactEmail.matches(contacts, query: "example"), addresses)
+        XCTAssertEqual(ContactEmail.matches(contacts, query: "Other"), [duplicate])
+        let byEmail = ContactEmail.matches(contacts, query: "PLAY@")
+        XCTAssertEqual(byEmail.count, 1)
+        let match = try XCTUnwrap(byEmail.first)
+        XCTAssertEqual(match.email, "play@example.net")
+
+        var group = InvitationGroup()
+        try group.add(match.email)
+        let data = try JSONEncoder().encode(group)
+        let json = String(decoding: data, as: UTF8.self)
+        XCTAssertEqual(group.guests.map(\.email), [match.email])
+        for field in ["Amélie", "Game night", contact.identifier, "home@example.org"] {
+            XCTAssertFalse(json.contains(field))
+        }
+    }
+
+    func testRecipientAddressWithoutPersonalNameIsSearchable() {
+        let card = CNMutableContact()
+        card.emailAddresses = [CNLabeledValue(label: nil, value: "club@example.org")]
+        let matches = ContactEmail.matches(PlayerContacts.emails(from: card), query: "club@")
+        XCTAssertEqual(matches, [ContactEmail(name: nil, label: nil, email: "club@example.org")])
+        card.organizationName = "Board Games Club"
+        XCTAssertEqual(ContactEmail.matches(PlayerContacts.emails(from: card), query: "games").first?.name,
+                       "Board Games Club")
+    }
+
     func testPlayerContactsSaveOnlyTheSelectedPersonalName() throws {
         let contact = CNMutableContact()
         contact.givenName = " \nLark  "
@@ -1863,13 +1940,34 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(PlayerContacts.name(from: contact)?.name, "Wren")
     }
 
-    func testPlayerContactsAllowFullAndLimitedAccess() {
-        XCTAssertFalse(PlayerContacts.canReadNames(.notDetermined))
-        XCTAssertFalse(PlayerContacts.canReadNames(.denied))
-        XCTAssertFalse(PlayerContacts.canReadNames(.restricted))
-        XCTAssertTrue(PlayerContacts.canReadNames(.authorized))
+    func testRecipientLookupRespectsContactsAccessAndNeverLoadsPlayers() async {
+        let allowed = ContactEmail(name: "Rowan", label: nil, email: "rowan@example.org")
+        func store(_ status: CNAuthorizationStatus) -> PlayerContacts {
+            PlayerContacts(authorization: { status }, requestPermission: { XCTFail("Unexpected request") },
+                           fetchNames: { XCTFail("Unexpected player lookup"); return [] },
+                           fetchEmails: { [allowed] })
+        }
+        for status in [CNAuthorizationStatus.denied, .restricted, .notDetermined] {
+            let contacts = store(status)
+            XCTAssertEqual(contacts.needsPermission(), status == .notDetermined)
+            let emails = await contacts.loadEmails()
+            XCTAssertTrue(emails.isEmpty)
+        }
+        let full = await store(.authorized).loadEmails()
+        XCTAssertEqual(full, [allowed])
         if #available(iOS 18.0, *) {
-            XCTAssertTrue(PlayerContacts.canReadNames(.limited))
+            let limited = await store(.limited).loadEmails()
+            XCTAssertEqual(limited, [allowed])
+        }
+    }
+
+    func testPlayerContactsAllowFullAndLimitedAccess() {
+        XCTAssertFalse(PlayerContacts.canReadContacts(.notDetermined))
+        XCTAssertFalse(PlayerContacts.canReadContacts(.denied))
+        XCTAssertFalse(PlayerContacts.canReadContacts(.restricted))
+        XCTAssertTrue(PlayerContacts.canReadContacts(.authorized))
+        if #available(iOS 18.0, *) {
+            XCTAssertTrue(PlayerContacts.canReadContacts(.limited))
         }
         XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSContactsUsageDescription"))
     }

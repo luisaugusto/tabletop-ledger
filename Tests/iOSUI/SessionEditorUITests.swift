@@ -248,7 +248,15 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
         app.buttons["Done"].tap()
         app.tapSaveSession()
+        declineFirstSaveSync(in: app)
         XCTAssertTrue(app.scrollViews["session-detail-scroll"].staticTexts["The Mill"].waitForExistence(timeout: 8))
+    }
+
+    private func declineFirstSaveSync(in app: XCUIApplication) {
+        let decline = app.buttons["Not now"]
+        XCTAssertTrue(decline.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        decline.tap()
+        XCTAssertTrue(decline.waitForNonExistence(timeout: 5))
     }
 
     private func captureExpansions(_ app: XCUIApplication, _ state: String) {
@@ -303,6 +311,7 @@ final class SessionEditorUITests: XCTestCase {
         attachScreenshot(of: app, named: "CatalogSuggestions")
         chooseEdition()
         app.tapSaveSession()
+        declineFirstSaveSync(in: app)
         XCTAssertTrue(app.navigationBars["Dune"].waitForExistence(timeout: 8))
 
         app.returnToHistoryFromSession()

@@ -3,6 +3,7 @@ import SwiftUI
 struct InboxView: View {
     let sharing: SessionSharing
     @State private var review: InboxInvitation?
+    @State private var approved: OwnerConnection?
     @State private var detail: String?
     private struct RequestDestination: Hashable {
         let sessionID: UUID
@@ -30,6 +31,16 @@ struct InboxView: View {
                     header
                     VStack(alignment: .leading, spacing: 24) {
                         status
+                        if let notice { OwnerApprovalNotice(link: notice) }
+                        if !sharing.requestsToReview.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Connection requests").font(.title2.bold()).foregroundStyle(Theme.forest)
+                                    .accessibilityAddTraits(.isHeader)
+                                ForEach(sharing.requestsToReview) { request in
+                                    OwnerRequestCard(sharing: sharing, link: request) { approved = request }
+                                }
+                            }
+                        }
                         if !sharing.playerRequests.isEmpty {
                             section("Player requests", items: sharing.playerRequests) { request in
                                 Button {
@@ -56,6 +67,7 @@ struct InboxView: View {
                             }
                         }
                         if !sharing.received.isEmpty && inbox.status != .checking {
+                            let requests = Dictionary(uniqueKeysWithValues: sharing.guestRequests.map { ($0.id, $0) })
                             section("Accepted recaps", items: sharing.received) { session in
                                 Button { reopen(session) } label: {
                                     let date = session.recap.date(in: calendar) ?? session.recap.day
@@ -65,6 +77,10 @@ struct InboxView: View {
                                              unread: false, icon: "eye")
                                 }
                                 .accessibilityIdentifier("accepted-recap")
+                                if let request = requests[session.id] {
+                                    GuestRequestControl(sharing: sharing, request: request)
+                                        .padding(.horizontal, 14).padding(.bottom, 14)
+                                }
                             }
                         }
                         Label {
@@ -103,12 +119,24 @@ struct InboxView: View {
         }
     }
 
+    private var notice: OwnerConnection? {
+        guard let approved, let link = sharing.connectionsByPlayer[approved.playerID],
+              link.requestID == approved.requestID, link.recipient == approved.recipient else { return nil }
+        return link
+    }
+
     private var header: some View {
         ZStack(alignment: .topLeading) {
             ForestArtwork()
             VStack(alignment: .leading, spacing: 4) {
                 Text("Inbox").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                Text("\(sharing.unreadCount) unread").font(.subheadline)
+                let count = sharing.requestsToReview.count
+                Group {
+                    if count == 0 { Text("\(sharing.unreadCount) unread") }
+                    else if sharing.unreadCount > 0 { Text("\(sharing.inboxBadge) to review") }
+                    else if count == 1 { Text("1 request to review") }
+                    else { Text("\(count) requests to review") }
+                }.font(.subheadline)
             }
             .foregroundStyle(Theme.ink)
             .padding(.horizontal, 20)
@@ -131,7 +159,8 @@ struct InboxView: View {
             case .withdrawn:
                 notice("Invitation unavailable", "The sender may have removed your access.", "envelope.badge")
             case .ready:
-                if inbox.pending.isEmpty && sharing.received.isEmpty && sharing.playerRequests.isEmpty {
+                if inbox.pending.isEmpty, sharing.received.isEmpty, sharing.playerRequests.isEmpty,
+                   sharing.requestsToReview.isEmpty, notice == nil {
                     notice("No invitations yet", "You can review invitations addressed to your iCloud account here.", "tray")
                 }
             }

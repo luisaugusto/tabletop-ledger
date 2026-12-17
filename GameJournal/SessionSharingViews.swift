@@ -378,6 +378,8 @@ struct ReceivedSessionView: View {
                         })
                         if let link = sharing.incomingConnections.first(where: { $0.id == id }) {
                             GuestConnectionPrompt(sharing: sharing, link: link)
+                        } else if let request = sharing.guestRequests.first(where: { $0.id == id }) {
+                            GuestRequestControl(sharing: sharing, request: request)
                         }
                         GuestRequestStatus(session: session, sharing: sharing)
                         if let participation {

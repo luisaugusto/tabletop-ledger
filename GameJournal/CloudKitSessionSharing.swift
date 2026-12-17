@@ -8,8 +8,10 @@ struct ReceivedSession: Identifiable, Equatable {
     let recap: SharedSessionRecap
     let rootID: CKRecord.ID?
     var connection: GuestConnection?
+    var guestRequest: GuestRequest?
     var shareID: CKRecord.ID?
     var senderName: String?
+    let connectionProposal: SharedSessionRecap.Proposal?
     let matchRoute: PlayerMatchRoute?
     let matchApproved: Bool
     var requestChecked = false
@@ -34,7 +36,11 @@ struct ReceivedSession: Identifiable, Equatable {
         if recipientKey == nil || recipientKey != recap.proposal?.recipient {
             visible.proposal = nil
             visible.connectionOffer = nil
+            visible.connectionReceipt = nil
         }
+        // A legacy player match may add a proposal locally for participation.
+        // Only the owner's published nomination can receive a connection request.
+        connectionProposal = visible.proposal
         matchRoute = route?.recipient == recipientKey ? route : nil
         if let matchRoute {
             let answers = visible.matches?.answers.filter { $0.key == matchRoute.answerKey }
@@ -57,6 +63,7 @@ struct SessionShareDraft {
         let playerID: UUID
         var recipient: String?
         var connection: ConnectionBinding?
+        var receipt: String?
 
         func bound(to invitees: [String]) -> Self? {
             if let recipient { return invitees.contains(recipient) ? self : nil }
@@ -138,6 +145,7 @@ struct SessionShareDraft {
             if let recipient = nomination.recipient {
                 recap.proposal = .init(id: nomination.id, row: row, recipient: recipient)
                 recap.connectionOffer = nomination.connection?.offer
+                recap.connectionReceipt = nomination.receipt
             }
         }
         requestableRows = Set(session.entries.indices.filter {
@@ -305,9 +313,28 @@ struct SessionShareDraft {
         var connections: [OwnerConnection] {
             legacy.values.flatMap(\.connections) + groups.values.flatMap(\.connections)
         }
+
+        // A session can have both an original share and an addressed group.
+        // Route a reply or retirement back to the source that supplied it.
+        subscript(link: OwnerConnection) -> OwnedSessionShare? {
+            get { link.guestID == nil ? legacy[link.sessionID] : groups[link.sessionID] }
+            set {
+                if link.guestID == nil { legacy[link.sessionID] = newValue }
+                else { groups[link.sessionID] = newValue }
+            }
+        }
+
+        func groupSource(for link: OwnerConnection) -> CKRecord.ID? {
+            link.guestID == nil ? nil : groups[link.sessionID]?.id
+        }
     }
 
     func reconcileOwned(in journal: JournalStore, account: CKRecord.ID) async throws -> OwnerInvitations {
+        let shares = try await reconcileShares(in: journal, account: account)
+        return try await reconcileRequests(shares, in: journal, account: account)
+    }
+
+    private func reconcileShares(in journal: JournalStore, account: CKRecord.ID) async throws -> OwnerInvitations {
         let database = container.privateCloudDatabase
         guard journal.error == nil else { return OwnerInvitations() }
         let records: [String: CKRecord]
@@ -363,7 +390,8 @@ struct SessionShareDraft {
             if let share = root.share {
                 roots.append((session.id, root, share.recordID))
             } else if var recap = try? Self.recap(from: root),
-                      recap.photoIDs != nil || recap.connectionOffer != nil || recap.matches != nil,
+                      recap.photoIDs != nil || recap.connectionOffer != nil || recap.connectionReceipt != nil ||
+                      recap.matches != nil,
                       let stamp = records[sourceID(for: root.recordID).recordName] {
                 // Stopping a CKShare revokes access but leaves private records in the zone.
                 try validateOwner(of: root, account: account)
@@ -371,6 +399,8 @@ struct SessionShareDraft {
                 var previous = try source(from: stamp)
                 previous.gallery = nil
                 previous.nomination?.connection = nil
+                previous.nomination?.receipt = nil
+                recap.connectionReceipt = nil
                 recap.connectionOffer = nil
                 recap.matches = nil
                 _ = try await saveHierarchy(root: root, source: stamp, recap: recap, stamp: previous, photos: [],
@@ -479,6 +509,7 @@ struct SessionShareDraft {
         let database = container.sharedCloudDatabase
         let zones = try await database.allRecordZones().map(\.zoneID).filter { $0.zoneName.hasPrefix(Self.zonePrefix) }
         var received: [ReceivedSession] = []
+        var candidates: [GuestRequest] = []
         for zone in zones {
             do {
                 let records = try await self.records(in: zone, database: database)
@@ -503,6 +534,7 @@ struct SessionShareDraft {
                         if !Self.accessLost(error),
                            var cached = previous.first(where: { $0.shareID == id && $0.rootID == root.recordID }) {
                             cached.connection = nil
+                            cached.guestRequest = nil
                             visible.append(cached)
                         }
                         continue
@@ -510,6 +542,7 @@ struct SessionShareDraft {
                     if var session = try? receivedSession(from: root, share: share, account: account) {
                         session.connection = try? await guestConnection(for: session, recapShare: share as? CKShare,
                                                                         account: account)
+                        if let candidate = requestCandidate(for: session, account: account) { candidates.append(candidate) }
                         visible.append(session)
                     }
                 }
@@ -522,8 +555,14 @@ struct SessionShareDraft {
                 received += previous.filter { $0.zone == zone }.map { session in
                     var cached = session
                     cached.connection = nil
+                    cached.guestRequest = nil
                     return cached
                 }
+            }
+        }
+        if !candidates.isEmpty, let requests = try? await loadGuestRequests(candidates, account: account) {
+            for index in received.indices {
+                if let root = received[index].rootID { received[index].guestRequest = requests[root] }
             }
         }
         try await requireAccount(account)
@@ -569,6 +608,11 @@ struct SessionShareDraft {
         try await requireAccount(account)
         var session = try receivedSession(from: root, share: share, account: account)
         session.connection = try? await guestConnection(for: session, recapShare: share as? CKShare, account: account)
+        if var request = requestCandidate(for: session, account: account),
+           let intent = try? await guestIntent(request.scope) {
+            request.intent = intent
+            session.guestRequest = request
+        }
         var accepted = [session]
         try await loadRequests(in: &accepted, account: account)
         try await requireAccount(account)

@@ -54,8 +54,22 @@ struct SessionPhotoBaseline {
 
     func name(_ id: UUID) -> String { data.players.first { $0.id == id }?.name ?? "Unknown player" }
 
+    struct SavedSession {
+        let id: UUID
+        let shouldOfferSync: Bool
+    }
+
+    private var shouldOfferSyncOnSave: Bool {
+        guard !syncEnabled, data.sessions.isEmpty, data.hasOfferedSync != true else { return false }
+        // Older journals can have a deletion record even when the session list is empty.
+        return !syncKeys.contains { key in
+            if case .session = key { true } else { false }
+        }
+    }
+
+    @discardableResult
     func save(_ draft: GameSession, players: [Player], creationSource: SessionCreationSource = .manual,
-              gameName: GameNameEntry? = nil, photoBaseline: SessionPhotoBaseline? = nil) throws {
+              gameName: GameNameEntry? = nil, photoBaseline: SessionPhotoBaseline? = nil) throws -> SavedSession {
         var next = data
         let key = JournalRecordKey.session(draft.id)
         guard version(for: key)?.deleted != true else { throw CocoaError(.fileNoSuchFile) }
@@ -78,6 +92,9 @@ struct SessionPhotoBaseline {
             put(session, in: &next.sessions)
             if existingSession?.withoutPhotos != session.withoutPhotos { mark(key, in: &next) }
         }
+        // Commit the offer marker and session together so a failed write consumes neither.
+        let shouldOffer = shouldOfferSyncOnSave
+        if shouldOffer { next.hasOfferedSync = true }
         try persist(next, operation: .saveSession)
         localRevision += 1
         if existingSession == nil {
@@ -85,6 +102,7 @@ struct SessionPhotoBaseline {
             analytics.capture(.sessionCreated(source: creationSource, scoreMode: session.scoreFormat,
                                               gameName: entry, catalogLinked: session.bgdb != nil))
         }
+        return SavedSession(id: session.id, shouldOfferSync: shouldOffer)
     }
 
     func recordDiscard(of draft: GameSession, creationSource: SessionCreationSource) {

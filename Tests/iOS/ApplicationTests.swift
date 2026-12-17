@@ -658,6 +658,90 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNil(replacement.source.nomination)
     }
 
+    func testNamedInvitationRequiresOneCurrentEntryForTheConnectedPlayer() throws {
+        let (owner, player, original) = try fixture()
+        let previous = SessionShareDraft.Nomination(id: UUID(), entryID: original.entries[1].id,
+                                                     playerID: player.id, recipient: "previous-participant")
+        let guest = CKRecord.ID(recordName: "synthetic-guest")
+        let pending = OwnerConnection(id: original.id, nomination: previous, recipient: guest, state: .pending)
+        let connected = OwnerConnection(id: original.id, nomination: previous, recipient: guest, state: .connected)
+        let namesake = Player(name: player.name)
+        var session = GameSession(game: "Willow Crossing", entries: [
+            Entry(playerID: owner.me.id), Entry(playerID: namesake.id), Entry(playerID: player.id)
+        ])
+        try owner.save(session, players: [namesake])
+        XCTAssertNil(pending.invitation(in: session))
+        let invitation = try XCTUnwrap(connected.invitation(in: session))
+        let nomination = invitation.newNomination()
+        XCTAssertEqual(nomination.playerID, player.id)
+        XCTAssertEqual(nomination.entryID, session.entries[2].id)
+        XCTAssertNotEqual(nomination.id, previous.id)
+        XCTAssertNil(nomination.recipient)
+        XCTAssertNil(nomination.connection)
+        session.entries.swapAt(1, 2)
+        XCTAssertEqual(connected.invitation(in: session), invitation)
+        XCTAssertEqual(SessionShareDraft(session: session, journal: owner, nomination: nomination).nominatedRow, 1)
+        session.entries.append(Entry(playerID: player.id))
+        XCTAssertNil(connected.invitation(in: session))
+        session.entries.removeLast()
+        session.entries[1] = Entry(playerID: player.id)
+        XCTAssertNotEqual(connected.invitation(in: session), invitation)
+        XCTAssertNil(SessionShareDraft(session: session, journal: owner, nomination: nomination).source.nomination)
+        session.entries[1].id = session.entries[2].id
+        XCTAssertNil(connected.invitation(in: session))
+        session.entries.remove(at: 1)
+        XCTAssertNil(connected.invitation(in: session), "A namesake cannot take the missing player's place")
+    }
+
+    func testNamedInvitationBindsOnlyTheNewParticipantAndWaitsForConfirmation() async throws {
+        let (owner, player, original) = try fixture()
+        let host = CKRecord.ID(recordName: "synthetic-owner")
+        let guest = CKRecord.ID(recordName: "synthetic-viewer")
+        let offer = SharedSessionRecap.ConnectionOffer(id: UUID(), url: URL(string: "https://example.invalid")!)
+        let binding = ConnectionBinding(offer: offer, shareName: "previous-link",
+            accounts: CloudKitSessionSharing.opaqueKey([host.recordName, guest.recordName, offer.id.uuidString]))
+        let previous = SessionShareDraft.Nomination(id: UUID(), entryID: original.entries[1].id,
+            playerID: player.id, recipient: "previous-participant", connection: binding)
+        let state = try XCTUnwrap(CloudKitSessionSharing.connectionState(binding: binding, account: host,
+            guest: guest, participant: guest, status: .accepted))
+        let link = OwnerConnection(id: original.id, nomination: previous, recipient: guest, state: state)
+        let session = try XCTUnwrap(owner.data.sessions.first { $0.id != original.id })
+        let invitation = try XCTUnwrap(OwnerConnection.confirmed([link])[player.id]?.invitation(in: session))
+        let draft = SessionShareDraft(session: session, journal: owner, nomination: invitation.newNomination())
+        let zone = CKRecordZone.ID(zoneName: "LedgerSessionShares-test", ownerName: host.recordName)
+        let share = CKRecord.ID(recordName: "new-share", zoneID: zone)
+        let key = CloudKitSessionSharing.recipientKey(shareID: share, participantID: "new-participant")
+        let sent = try draft.invitation(for: share, participantID: "new-participant")
+        XCTAssertEqual(sent.source.nomination?.recipient, key)
+        XCTAssertNil(sent.source.nomination?.connection)
+        XCTAssertEqual(sent.recap.proposal?.id, draft.source.nomination?.id)
+        let refreshed = SessionShareDraft(session: session, journal: owner, nomination: sent.source.nomination)
+        XCTAssertEqual(sent.recap, refreshed.recap(for: share))
+        XCTAssertNil(sent.recap.connectionOffer)
+        XCTAssertNil(try draft.invitation(for: share, participantID: nil).recap.proposal)
+        XCTAssertThrowsError(try draft.invitation(for: share, participantID: ""))
+        let viewOnly = try SessionShareDraft(session: session, journal: owner)
+            .invitation(for: share, participantID: "new-participant")
+        XCTAssertNil(viewOnly.source.nomination)
+        XCTAssertNil(viewOnly.recap.proposal)
+        let other = ReceivedSession(id: "other", zone: share.zoneID, recap: sent.recap, recipientKey: previous.recipient)
+        XCTAssertNil(other.recap.proposal)
+
+        let directory = try scratch()
+        let viewer = JournalStore(url: directory.appending(path: "viewer.json"))
+        let sharing = SessionSharing(journal: viewer, containerID: nil, removalsURL: directory.appending(path: "hidden"),
+                                     choiceStore: SyntheticParticipationStore())
+        let received = ReceivedSession(id: "new", zone: share.zoneID, recap: sent.recap, recipientKey: key)
+        _ = try await sharing.accept(.fixture(received))
+        let pending = try XCTUnwrap(sharing.participation(for: received, calendar: .current))
+        XCTAssertEqual(pending.proposal.row, 1)
+        XCTAssertEqual(pending.player.displayName, player.name)
+        XCTAssertTrue(sharing.confirmedPlays(calendar: .current).isEmpty)
+        try await sharing.decide(pending, include: true, calendar: .current)
+        XCTAssertEqual(sharing.confirmedPlays(calendar: .current).map(\.id), [received.id])
+        XCTAssertEqual(sharing.playerLinks(for: received).proposedRow, 1)
+    }
+
     func testConnectionLifecycleFailsClosedAndLeavesSharingAndStatsIntact() async throws {
         let (store, player, session) = try fixture()
         let sharing = SessionSharing(journal: store, containerID: nil)

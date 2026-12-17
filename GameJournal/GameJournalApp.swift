@@ -286,7 +286,7 @@ struct JournalTabs: View {
 }
 enum SessionRoute: Hashable {
     case session(UUID, keepsNavigationAfterEdit: Bool = false)
-    case inviteToSession(UUID, suggestedConnectionID: UUID? = nil)
+    case inviteToSession(UUID, suggestion: OwnerConnection.Invitation? = nil)
     case sharedSession(String)
     case allSessions
     case gamesPlayed(window: Range<Date>? = nil)
@@ -298,8 +298,8 @@ enum SessionRoute: Hashable {
         switch self {
         case .session(let id, let keepsNavigationAfterEdit):
             SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit).postHogScreenView("Session Detail")
-        case .inviteToSession(let id, let requestID):
-            InviteToSessionView(sessionID: id, suggestedConnectionID: requestID)
+        case .inviteToSession(let id, let suggestion):
+            InviteToSessionView(sessionID: id, suggestion: suggestion)
         case .sharedSession(let id):
             ReceivedSessionView(id: id)
         case .allSessions:

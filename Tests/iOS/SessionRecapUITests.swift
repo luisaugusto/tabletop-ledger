@@ -871,6 +871,9 @@ final class SessionRecapUITests: XCTestCase {
         let detail = app.navigationBars["Shared session"]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Did you play as Finch Moss?"].exists)
+        let suggested = app.descendants(matching: .any).matching(identifier: "shared-score-row-1").firstMatch
+        XCTAssertTrue(suggested.label.contains("Suggested for you"))
+        XCTAssertFalse(app.staticTexts["You"].exists)
         let decline = app.buttons["decline-participation"]
         XCTAssertTrue(app.revealBySwipingUp(decline, maxSwipes: 2))
         capture("confirm-player")
@@ -895,6 +898,8 @@ final class SessionRecapUITests: XCTestCase {
         let stop = app.buttons["stop-counting"]
         XCTAssertTrue(stop.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
+        XCTAssertTrue(app.staticTexts["You"].waitForExistence(timeout: 5))
+        XCTAssertFalse(suggested.label.contains("Suggested for you"))
         capture("counted-play")
         detail.buttons["Back"].tap()
         let games = app.buttons["Games played"]

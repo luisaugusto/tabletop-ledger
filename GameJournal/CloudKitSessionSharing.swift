@@ -24,8 +24,8 @@ struct ReceivedSession: Identifiable, Equatable {
 }
 
 struct SessionShareDraft {
-    /// Private source metadata. Bind the row once, after Apple's sheet chooses
-    /// the recipient. Never transfer it to a later viewer or a replacement row.
+    /// Bind the row once, when the connected account or Apple's sheet supplies
+    /// the participant. Never transfer it to a later viewer or a replacement row.
     struct Nomination: Codable, Equatable {
         let id: UUID
         let entryID: UUID
@@ -78,6 +78,7 @@ struct SessionShareDraft {
     let sessionID: UUID
     let recap: SharedSessionRecap
     let source: Source
+    let nominatedRow: Int?
     let gallery: SessionGallerySnapshot?
     private let rowSeeds: [String]
 
@@ -85,6 +86,23 @@ struct SessionShareDraft {
         var result = recap
         result.rowIDs = rowSeeds.map { CloudKitSessionSharing.opaqueKey([shareID.recordName, $0]) }
         return result
+    }
+
+    // A named invite has a participant before delivery. Save the proposal
+    // with the private binding so the first open needs no later owner refresh.
+    @MainActor func invitation(for shareID: CKRecord.ID, participantID: String?) throws
+        -> (recap: SharedSessionRecap, source: Source) {
+        var payload = recap(for: shareID)
+        var stamp = source
+        if let participantID, let nomination = stamp.nomination {
+            let key = CloudKitSessionSharing.recipientKey(shareID: shareID, participantID: participantID)
+            guard !participantID.isEmpty, let row = nominatedRow, let bound = nomination.bound(to: [key]) else {
+                throw JournalCloudError.conflict
+            }
+            stamp.nomination = bound
+            payload.proposal = .init(id: bound.id, row: row, recipient: key)
+        }
+        return (payload, stamp)
     }
 
     @MainActor init(session: GameSession, journal: JournalStore, keepingDay: Date? = nil,
@@ -108,10 +126,13 @@ struct SessionShareDraft {
         if let nomination, nomination.playerID != profileID,
            let row = session.entries.firstIndex(where: { $0.id == nomination.entryID && $0.playerID == nomination.playerID }) {
             selection = nomination
+            nominatedRow = row
             if let recipient = nomination.recipient {
                 recap.proposal = .init(id: nomination.id, row: row, recipient: recipient)
                 recap.connectionOffer = nomination.connection?.offer
             }
+        } else {
+            nominatedRow = nil
         }
         source = Source(version: journal.version(for: .session(session.id)), date: session.date,
                         playerVersions: playerVersions, nomination: selection)
@@ -215,6 +236,7 @@ struct SessionShareDraft {
         } else {
             share = Self.makeShare(root: root)
         }
+        var participantID: String?
         if let recipient {
             let guest = try await container.shareParticipant(forUserRecordID: recipient)
             guard guest.userIdentity.userRecordID == recipient, recipient != account else {
@@ -222,13 +244,14 @@ struct SessionShareDraft {
             }
             guest.permission = .readOnly
             share.addParticipant(guest)
+            participantID = guest.participantID
         }
         // An interrupted invitation or a revoked share can leave an old
         // hierarchy. Never let a fresh invitation inherit its children.
         let records = existingRoot == nil ? [:] : try await records(in: zone, database: database)
-        var stamp = draft.source
-        stamp.gallery = draft.gallery.map { SharedGalleryGrant(shareName: share.recordID.recordName, snapshot: $0) }
-        let saved = try await saveHierarchy(root: root, source: source, recap: draft.recap(for: share.recordID), stamp: stamp,
+        var invitation = try draft.invitation(for: share.recordID, participantID: participantID)
+        invitation.source.gallery = draft.gallery.map { SharedGalleryGrant(shareName: share.recordID.recordName, snapshot: $0) }
+        let saved = try await saveHierarchy(root: root, source: source, recap: invitation.recap, stamp: invitation.source,
                                             photos: draft.gallery?.photos ?? [], records: records,
                                             newShare: share, account: account)
         guard let savedShare = saved[share.recordID] as? CKShare else { throw JournalCloudError.invalidRecord }

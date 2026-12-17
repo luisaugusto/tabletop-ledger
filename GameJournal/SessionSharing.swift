@@ -578,9 +578,13 @@ enum SessionInvitation: Identifiable {
             guard matches(account, generation: generation), isCurrent(draft),
                   OwnerConnection.confirmed(latest.values.compactMap(\.connection))[recipient.playerID] == recipient,
                   connectionsByPlayer[recipient.playerID] == recipient,
-                  journal.data.sessions.contains(where: {
-                      $0.id == sessionID && $0.entries.contains { $0.playerID == recipient.playerID }
-                  }) else { throw JournalCloudError.conflict }
+                  let session = journal.data.sessions.first(where: { $0.id == sessionID }),
+                  let invitation = recipient.invitation(in: session) else { throw JournalCloudError.conflict }
+            if let nomination = draft.source.nomination {
+                guard nomination.playerID == invitation.playerID, nomination.entryID == invitation.entryID else {
+                    throw JournalCloudError.conflict
+                }
+            }
             let share = try await cloud.prepare(draft, account: account, recipient: recipient.recipient)
             guard matches(account, generation: generation), let url = share.url else {
                 throw JournalCloudError.unavailable

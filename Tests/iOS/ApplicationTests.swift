@@ -1420,6 +1420,30 @@ final class ApplicationTests: XCTestCase {
         XCTAssertNotEqual(signedOut, try page())
     }
 
+    func testPlayersListReflectsConnectionRefresh() throws {
+        let (store, player, session) = try fixture()
+        let sharing = SessionSharing(journal: store, containerID: nil)
+        let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: session.entries[1].id,
+                                                      playerID: player.id, recipient: "bound")
+        func refresh(_ state: OwnerConnection.State?) {
+            let link = state.map {
+                OwnerConnection(id: session.id, nomination: nomination,
+                                recipient: CKRecord.ID(recordName: "synthetic-guest"), state: $0)
+            }
+            sharing.simulateOwner(session.id, photoCount: nil, connection: link)
+        }
+
+        try withHostedWindow(PlayersView().environment(store).environment(sharing)) { window in
+            let neutral = try snapshot(window)
+            refresh(.pending)
+            XCTAssertEqual(try snapshot(window), neutral)
+            refresh(.connected)
+            XCTAssertNotEqual(try snapshot(window), neutral)
+            refresh(nil)
+            XCTAssertEqual(try snapshot(window), neutral)
+        }
+    }
+
     func testHistoryAndPlayersReflectSavedRecords() throws {
         let store = JournalStore(url: try scratch().appendingPathComponent("empty.json"))
         let history = HistoryView(path: .constant([]), openMe: {}).environment(store)

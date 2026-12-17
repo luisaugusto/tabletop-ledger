@@ -3,20 +3,25 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 # xcodebuild discovers devices in the default CoreSimulator set. Both CI
 # modes create a fresh simulator and never boot, erase, or reuse existing ones.
-if [[ $# -ne 1 ]]; then
-  echo 'Usage: ios-tests.sh {--disposable-host|--self-hosted-ci}' >&2
+if [[ $# -lt 1 ]]; then
+  echo 'Usage: ios-tests.sh {--disposable-host|--self-hosted-ci|--build-bundle DIR|--shard-bundle DIR NUMBER}' >&2
   exit 2
 fi
 case "$1" in
-  --disposable-host) ;;
+  --disposable-host) [[ $# -eq 1 ]] || exit 2 ;;
+  --build-bundle) [[ $# -eq 2 ]] || exit 2 ;;
+  --shard-bundle)
+    [[ $# -eq 3 && "$3" =~ ^[1-3]$ ]] || exit 2
+    ;;
   --self-hosted-ci)
+    [[ $# -eq 1 ]] || exit 2
     if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != self-hosted ]]; then
       echo 'The self-hosted mode is for a GitHub Actions runner only.' >&2
       exit 2
     fi
     ;;
   *)
-    echo 'Usage: ios-tests.sh {--disposable-host|--self-hosted-ci}' >&2
+    echo 'Usage: ios-tests.sh {--disposable-host|--self-hosted-ci|--build-bundle DIR|--shard-bundle DIR NUMBER}' >&2
     exit 2
     ;;
 esac
@@ -76,13 +81,66 @@ case "$simulator_arch" in
 esac
 device=$(xcrun simctl create "Ledger CI $(uuidgen)" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro "$runtime")
 next_phase xcodebuild
-xcodebuild -project GameJournal.xcodeproj -scheme GameJournal \
-  -configuration Debug -destination "platform=iOS Simulator,id=$device" \
-  -derivedDataPath build/ci/DerivedData \
-  -clonedSourcePackagesDirPath build/ci/SourcePackages \
-  -disableAutomaticPackageResolution -parallel-testing-enabled NO \
-  -enableCodeCoverage YES -resultBundlePath "$report_dir/TestResults.xcresult" \
-  ARCHS="$simulator_arch" ONLY_ACTIVE_ARCH=YES \
-  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test
+build_args=(
+  -project GameJournal.xcodeproj -scheme GameJournal
+  -configuration Debug -destination "platform=iOS Simulator,id=$device"
+  -clonedSourcePackagesDirPath build/ci/SourcePackages
+  -disableAutomaticPackageResolution -parallel-testing-enabled NO
+  -enableCodeCoverage YES
+  ARCHS="$simulator_arch" ONLY_ACTIVE_ARCH=YES
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
+)
+test_args=(
+  -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO
+)
+case "$1" in
+  --build-bundle)
+    mkdir -p "$2"
+    xcodebuild "${build_args[@]}" -derivedDataPath build/ci/DerivedData build-for-testing
+    mv build/ci/DerivedData/Build/Products "$2/Products"
+    runs=("$2"/Products/*.xctestrun)
+    [[ ${#runs[@]} -eq 1 && -f "${runs[0]}" ]]
+    xcodebuild -xctestrun "${runs[0]}" "${test_args[@]}" \
+      -enumerate-tests -test-enumeration-style flat -test-enumeration-format json \
+      -test-enumeration-output-path "$report_dir/test-inventory.json" test-without-building
+    python3 -B scripts/ci/ios_test_shards.py plan "$report_dir/test-inventory.json" "$2"
+    xcodebuild -version > "$2/xcode-version.txt"
+    cp "$report_dir/runtime.txt" "$2/"
+    printf '%s\n' "$simulator_arch" > "$2/architecture.txt"
+    git rev-parse HEAD > "$2/commit.txt"
+    pwd -P > "$2/source-root.txt"
+    exit 0
+    ;;
+  --shard-bundle)
+    xcodebuild -version > "$report_dir/xcode-version.txt"
+    cmp "$2/xcode-version.txt" "$report_dir/xcode-version.txt"
+    cmp "$2/runtime.txt" "$report_dir/runtime.txt"
+    [[ $(cat "$2/architecture.txt") == "$simulator_arch" ]]
+    [[ $(cat "$2/commit.txt") == "$(git rev-parse HEAD)" ]]
+    # Running a relocated .xctestrun directly loses the scheme's coverage
+    # metadata. Run the same scheme against the transplanted build products
+    # so Xcode can generate the original coverage report without compiling.
+    mkdir -p "$2/DerivedData/Build"
+    [[ ! -e "$2/DerivedData/Build/Products" ]]
+    mv "$2/Products" "$2/DerivedData/Build/Products"
+    selectors=()
+    while IFS= read -r identifier; do
+      [[ -n "$identifier" ]] || exit 1
+      selectors+=("-only-testing:$identifier")
+    done < "$2/shard-$3.txt"
+    [[ ${#selectors[@]} -gt 0 ]]
+    xcodebuild "${build_args[@]}" -derivedDataPath "$2/DerivedData" "${selectors[@]}" \
+      -resultBundlePath "$report_dir/TestResults.xcresult" test-without-building
+    ;;
+  *)
+    xcodebuild "${build_args[@]}" -derivedDataPath build/ci/DerivedData \
+      -resultBundlePath "$report_dir/TestResults.xcresult" test
+    ;;
+esac
 next_phase coverage-export
 xcrun xccov view --report --json "$report_dir/TestResults.xcresult" > "$report_dir/coverage.json"
+if [[ "$1" == --shard-bundle ]]; then
+  xcrun xcresulttool get test-results summary --path "$report_dir/TestResults.xcresult" > "$report_dir/summary.json"
+  xcrun xcresulttool get test-results tests --path "$report_dir/TestResults.xcresult" > "$report_dir/executed-tests.json"
+  python3 -B scripts/ci/ios_test_shards.py export "$2" "$3" "$report_dir"
+fi

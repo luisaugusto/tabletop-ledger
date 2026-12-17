@@ -1,0 +1,94 @@
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/ci"))
+try:
+    import ios_test_shards as shards
+finally:
+    sys.path.pop(0)
+
+
+A = "GameJournalUITests/FlowTests/testA()"
+B = "GameJournalUITests/FlowTests/testB()"
+C = "GameJournalTests/ApplicationTests/testC()"
+D = "GameJournalUITests/FlowTests/testD()"
+
+
+class IOSShardTests(unittest.TestCase):
+    def test_enumeration_uses_every_enabled_test_and_no_disabled_tests(self):
+        data = {"errors": [], "values": [{"enabledTests": [{"identifier": t} for t in (A, B, C, D)],
+                                          "disabledTests": [{"identifier": "ignored"}]}]}
+        self.assertEqual(shards.discover(data), [A, B, C, D])
+        data["values"].append(data["values"][0])
+        with self.assertRaises(ValueError):
+            shards.discover(data)
+
+    def test_execution_inventory_uses_target_qualified_test_cases(self):
+        node = {"nodeType": "Test Case",
+                "nodeIdentifierURL": "test://com.apple.xcode/GameJournal/GameJournalTests/ApplicationTests/testC",
+                "children": [{"nodeType": "Attachment"}]}
+        results = {"testNodes": [{"nodeType": "Test Plan", "children": [node]}]}
+        self.assertEqual(shards.executed_ids(results), [C.removesuffix("()")])
+        results["testNodes"][0]["children"].append(node)
+        with self.assertRaises(ValueError):
+            shards.executed_ids(results)
+
+    def test_weighted_partition_is_complete_unique_and_order_independent(self):
+        ids = [A, B, C, D]
+        weights = {A: 100, B: 60, C: 2, D: 50}
+        split, loads = shards.plan_tests(ids, weights)
+        self.assertEqual(split, [[A], [B], [D, C]])
+        self.assertEqual(loads, [100, 60, 52])
+        self.assertEqual(shards.plan_tests(ids[::-1], weights), (split, loads))
+        with self.assertRaises(ValueError):
+            shards.plan_tests([A, B, C, C], weights)
+
+    def setUp(self):
+        self.root = Path("/gate-checkout")
+        self.source = self.root / "GameJournal/App.swift"
+        self.lengths = {self.source: 4}
+        self.manifest = {"build": "latest", "shards": [[A], [B], [C]]}
+        self.reports = [
+            {"build": "latest", "commit": "abc", "shard": i,
+             "tests": [test], "lines": {"GameJournal/App.swift": lines}}
+            for i, (test, lines) in enumerate(zip([A, B, C], [
+                {"1": True, "2": False, "3": False},
+                {"1": True, "2": True, "3": False},
+                {"1": False, "2": False, "3": False, "4": True},
+            ]), 1)
+        ]
+
+    def merge(self, reports):
+        return shards.merge_reports(self.manifest, reports, "abc", self.lengths, self.root)
+
+    def test_union_counts_overlapping_hits_only_once(self):
+        self.assertEqual(self.merge(self.reports), {self.source: {1: True, 2: True, 3: False, 4: True}})
+
+    def test_missing_shard_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "three"):
+            self.merge(self.reports[:2])
+
+    def test_mismatched_build_commit_or_test_selection_fails(self):
+        for replacement in ({"build": "prior"}, {"commit": "def"}, {"shard": 1}, {"tests": [A]}):
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                self.merge([self.reports[0], {**self.reports[1], **replacement}, self.reports[2]])
+
+    def test_invalid_source_or_count_fails_closed(self):
+        for invalid in ({}, {"GameJournal/App.swift": {}}, {"GameJournal/App.swift": {"1": 1}},
+                        {"GameJournal/App.swift": {"5": True}}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.merge([{**self.reports[0], "lines": invalid}, *self.reports[1:]])
+
+    def test_coverage_paths_are_rebased_from_build_runner(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            source = root / "GameJournal/App.swift"
+            source.parent.mkdir()
+            source.touch()
+            recorded = Path("/different-mac")
+            report = {"targets": [{"files": [{"path": "/different-mac/GameJournal/App.swift",
+                                               "coveredLines": 1, "executableLines": 2, "lineCoverage": .5}]}]}
+            self.assertEqual(shards.application_lines(report, root, recorded), {source: (1, 2)})

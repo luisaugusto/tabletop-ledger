@@ -10,7 +10,18 @@ import subprocess
 import sys
 
 
-def application_lines(report, root):
+def source_path(recorded, root=None, recorded_root=None):
+    """Rebase Xcode/LCOV paths from a different runner's checkout."""
+    path = Path(recorded).resolve()
+    if recorded_root is None:
+        return path
+    try:
+        return root / path.relative_to(recorded_root.resolve())
+    except ValueError:
+        return None
+
+
+def application_lines(report, root, recorded_root=None):
     """Require every production Swift file, including files absent from the build."""
     sources = {path.resolve() for path in (root / "GameJournal").rglob("*.swift")}
     if not sources:
@@ -24,7 +35,7 @@ def application_lines(report, root):
         for entry in target["files"]:
             if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
                 raise ValueError("Invalid xccov file path")
-            path = Path(entry["path"]).resolve()
+            path = source_path(entry["path"], root, recorded_root)
             if path not in sources:
                 continue  # Test, toolchain-generated, and third-party files only.
             covered, total = entry.get("coveredLines"), entry.get("executableLines")
@@ -76,7 +87,7 @@ def union_into(destination, source):
         destination[line] = destination.get(line, False) or hit
 
 
-def native_lines(reports, sources):
+def native_lines(reports, sources, root=None, recorded_root=None):
     expected = {source for source in sources
                 if source.parent.name == "GameJournal" and source.name in NATIVE_SOURCES}
     if {source.name for source in expected} != NATIVE_SOURCES:
@@ -92,7 +103,7 @@ def native_lines(reports, sources):
                 path = Path(row[3:])
                 if not path.is_absolute():
                     raise ValueError(f"Expected an absolute coverage path in {report.name}")
-                current = path.resolve()
+                current = source_path(path, root, recorded_root) or path
             elif row.startswith("DA:") and current in expected:
                 fields = row[3:].split(",")
                 if len(fields) not in (2, 3) or not all(field.isascii() and field.isdecimal() for field in fields[:2]):
@@ -115,7 +126,7 @@ def native_lines(reports, sources):
     return result
 
 
-def archive_paths(bundle, sources):
+def archive_paths(bundle, sources, root=None, recorded_root=None):
     output = subprocess.run(
         ["xcrun", "xccov", "view", "--archive", "--file-list", str(bundle)],
         check=True, capture_output=True, text=True, timeout=30,
@@ -125,7 +136,7 @@ def archive_paths(bundle, sources):
         path = Path(raw)
         if not path.is_absolute():
             continue
-        source = path.resolve()
+        source = source_path(path, root, recorded_root)
         if source in sources:
             if source in paths:
                 raise ValueError(f"Duplicate path in iOS coverage archive: {source.name}")
@@ -163,6 +174,20 @@ def combined_lines(ios_files, native_reports, bundle):
     return counts, ios_hit, ios_total, added_hits
 
 
+def coverage_summary(files, root, detail=()):
+    covered = sum(value[0] for value in files.values())
+    total = sum(value[1] for value in files.values())
+    passed = covered * 10 >= total * 7  # Exact boundary; never round 69.999% up to a pass.
+    lines = ["## Application line coverage", "", "| File | Covered | Total | Coverage |",
+             "| --- | ---: | ---: | ---: |"]
+    for path, (hit, count) in sorted(files.items()):
+        lines.append(f"| {path.relative_to(root)} | {hit} | {count} | {100 * hit / count:.2f}% |")
+    lines += [f"| **Total** | **{covered}** | **{total}** | **{100 * covered / total:.2f}%** |",
+              "", *detail, f"{'PASS' if passed else 'FAIL'}: {covered}/{total} application lines "
+              f"covered ({100 * covered / total:.4f}%); minimum 70.0%."]
+    return "\n".join(lines) + "\n", 0 if passed else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, help="xcrun xccov view --report --json result.xcresult")
@@ -183,18 +208,7 @@ def main():
                 f"Fast Swift covered {added_hits} additional application source lines.",
                 "",
             ]
-        covered = sum(value[0] for value in files.values())
-        total = sum(value[1] for value in files.values())
-        passed = covered * 10 >= total * 7  # Exact boundary; never round 69.999% up to a pass.
-        lines = ["## Application line coverage", "", "| File | Covered | Total | Coverage |",
-                 "| --- | ---: | ---: | ---: |"]
-        for path, (hit, count) in sorted(files.items()):
-            lines.append(f"| {path.relative_to(args.root.resolve())} | {hit} | {count} | {100 * hit / count:.2f}% |")
-        lines += [f"| **Total** | **{covered}** | **{total}** | **{100 * covered / total:.2f}%** |",
-                  "", *detail, f"{'PASS' if passed else 'FAIL'}: {covered}/{total} application lines "
-                  f"covered ({100 * covered / total:.4f}%); minimum 70.0%."]
-        message = "\n".join(lines) + "\n"
-        status = 0 if passed else 1
+        message, status = coverage_summary(files, args.root.resolve(), detail)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
         message = f"FAIL: application coverage missing or invalid: {error}\n"
         status = 1

@@ -141,7 +141,7 @@ struct InviteToSessionView: View {
                         Label("Invite \(journal.playerLabel(recipient.playerID))", systemImage: "link")
                             .font(.headline).foregroundStyle(Theme.forest)
                             .accessibilityIdentifier("review-connected-invite")
-                        Text("Only this connected iCloud account can accept. Create the invitation, then choose how to send its link.")
+                        Text("Only this connected iCloud account can accept. They may see the invitation in Inbox before you send a link.")
                             .font(.subheadline).foregroundStyle(Theme.ink)
                         Button("Choose someone else") {
                             choosingAnother = true
@@ -306,7 +306,7 @@ private struct SessionSharingControlsButton<Content: View>: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Create invitation") { opening = true }
             } message: { link in
-                Text("Invite \(journal.playerLabel(link.playerID)) to view this session? The invitation will remain active even if you cancel sending the link. You can revoke it in Manage access.")
+                Text("Invite \(journal.playerLabel(link.playerID)) to view this session? They may see it in Inbox even if you cancel sending the link. You can revoke it in Manage access.")
             }
             .disabled(opening)
             .overlay(alignment: .trailing) {

@@ -142,7 +142,7 @@ struct GroupInvitationView: View {
             Button("Cancel", role: .cancel) {}
             Button("Create invitations") { save(group, session: session, showInvitations: true) }
         } message: {
-            Text("iCloud will authorize these Apple Accounts. You can send each guest their private link on the next screen.")
+            Text("iCloud will grant access. Guests with Inbox set up may see the invitation right away. You can also send private links.")
         }
         .sheet(isPresented: $adding) {
             AddGroupGuest(group: group, managing: existing != nil, sharingPhotos: existing?.includesPhotos == true) { updated in
@@ -328,10 +328,10 @@ private struct AddGroupGuest: View {
 
     private var guidance: Text {
         if sharingPhotos {
-            return Text("Adding this guest grants view-only access to the recap and all current and future session photos.")
+            return Text("Adding this guest grants view-only access to the recap and all current and future session photos. The invitation may appear in their Inbox right away.")
         }
         if managing {
-            return Text("Tap Add to give this guest view-only access. Send the invitation separately.")
+            return Text("Tap Add to grant view-only access. The invitation may appear in their Inbox right away.")
         }
         return Text("This guest starts with read-only access. You can suggest a player after adding them.")
     }
@@ -687,7 +687,7 @@ private struct InvitationDelivery: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Tap a guest to share or copy a private link. Only the invited Apple Account can accept it.")
+                    Text("Tap a guest to share or copy a private link. Send it if the invitation hasn’t appeared in their Inbox.")
                         .font(.subheadline).foregroundStyle(Theme.ink)
                     ForEach(guests) { guest in
                         Button { send(guest) } label: { card(for: guest) }

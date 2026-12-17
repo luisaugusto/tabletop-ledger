@@ -6,13 +6,21 @@ Leave **Player suggestions** at **View only** to use Apple’s sheet for one or 
 
 For different suggestions in one session, choose **Suggest players for a group**. Add up to 20 Apple Account email addresses. In **Add a recipient**, type a name or part of an email to search the contacts you allow on this device. Each address has its own row. Tap one to fill the field, check the address, then tap **Add**. You can always type an email directly, even without Contacts access. Everyone starts as a viewer. Tap a guest, choose a player and tap **Done**. You can reserve each row for one guest. Your own row is excluded.
 
-Choose **Continue to invitations** and review the access prompt. Creating the invitations authorizes those accounts in iCloud. Tap a guest to share or copy their private link. Ledger does not send messages automatically. Canceling leaves the guest authorized.
+Choose **Continue to invitations** and review the access prompt. Creating the invitations authorizes those accounts in iCloud. Tap a guest to share or copy their private link. Ledger leaves sending through Messages and Mail to you. Canceling leaves the guest authorized.
 
 **Link shared** and **Link copied** show your last successful action for each guest. Neither label confirms delivery or acceptance. Tap **Share again** to reuse the link. Canceling or encountering an error leaves the previous label in place.
 
 **Done** returns to **Player suggestions**. Tap **Send invitations** to see the labels again. They clear when you leave **Player suggestions**. You can reopen it from the saved session to send links, add a viewer, change a suggestion or remove access. Adding a guest here grants read-only access, including any shared gallery.
 
 A change shows the current and new player before you confirm. Only the affected guest needs to confirm again. Switching a guest to **View only** stops counting the play but leaves recap access in place. **Remove access** revokes that guest’s invitation. A player becomes available again when you clear or change a suggestion or remove the guest.
+
+## Inbox
+
+The **Inbox** tab shows pending invitations and accepted recaps separately. Its badge counts unread invitations. Opening a row checks access and marks just that invitation read on this device. **Not now** leaves it pending. **Accept invitation** opens the read-only recap. Only a separate participation confirmation counts a play. You can also open accepted recaps from History.
+
+Inbox works with private journal sync off. The app checks on launch, in the foreground, while active, on reconnect and when you pull down to refresh. While offline, pending invitations are hidden and Inbox actions are disabled. Previously downloaded recaps remain available in History. Switching iCloud accounts clears the previous account’s items.
+
+Creating a private invitation for a connected player or an individually addressed group guest can make it visible in their Inbox immediately, even if you cancel the link sheet. Both people need an updated build in the same CloudKit environment. The recipient must have opened Ledger online with the invited account. If setup finishes after creation, the sender’s next refresh retries delivery. For older builds, a missing account identifier, an ordinary Apple sharing sheet or a missing invitation, send the private link with **Messages** or **Mail**. Open it there to review it. Ledger never guesses an account from a name or address book entry.
 
 ## Sharing connections
 
@@ -52,7 +60,7 @@ Once you confirm you played, each linked co-player counts once in **Most played 
 
 Links and newly created players save together in your local journal. Turn on private **iCloud Sync** to use them on another device with that account. Older recaps can be linked once the owner refreshes them with an updated app.
 
-If Ledger is absent, install the distributed build and reopen the original invitation in the app that delivered it. Opening Ledger after installation alone is insufficient to recover an invitation. Any install instructions should contain only generic installation and reopening steps.
+If Ledger is absent, install the distributed build and reopen the original invitation in the app that delivered it. For ordinary share links, opening Ledger alone cannot recover the invitation. Any install instructions should contain only generic installation and reopening steps.
 
 ## CloudKit data and access
 
@@ -75,6 +83,33 @@ For individually addressed groups, Ledger resolves each email through CloudKit a
 The recipient's private iCloud database holds one unshared `LedgerSharedParticipation` record per account-scoped share ID (or logical session for an addressed group), independent of journal sync. The `choice` bytes contain the proposal ID, the decision and share-specific hashes of reviewed local matches. No journal entries or outcomes are copied into that record. Every device derives stats from the current accessible recap and a matching decision. Saving the choice requires a connection.
 
 Editing the saved session or changing a participating player’s display name refreshes the shared recap. Removing the local session deletes its shared root when iCloud is reachable. Recipients keep recaps in memory and recheck access in the foreground, on reconnect, and during active polling. When CloudKit confirms access has ended, Ledger removes the recap from the list and closes its detail. The viewer's removal list stores only opaque keys scoped to the viewer's iCloud account and share.
+
+## One-off invitation delivery
+
+An unaccepted private share needs a URL for CloudKit metadata lookup. The sender writes a private, unshared dispatch in the same transaction as each newly addressed share. Its ID binds the container, sender, recipient and exact share. The sender rechecks the original pending read-only participant before sending. A repeated refresh uses the same ID. No existing recaps are backfilled. This uses CloudKit without a separate server, push notifications, notification permission, subscriptions or an ongoing feed.
+
+The recipient registers an encryption key in the matching CloudKit container. Other authenticated users can fetch the public key by an already known CloudKit user ID. The sender checks the server-provided writer of that key. The dispatch encrypts only the iCloud URL using CryptoKit HPKE (X25519, SHA-256 and ChaChaPoly), bound to the two accounts, container and envelope ID. CloudKit's public database contains ciphertext, a routing bucket that can match multiple recipients and CloudKit system metadata including the creator and timestamps. The bucket is the first byte of the public key digest. It only narrows a query. Never put plaintext links, account addresses, session data or private keys in those records.
+
+The recipient checks the record creator and writer, decrypts locally, and passes iCloud URLs only to CloudKit. Fresh metadata must agree with the signed-in account, sender, container, owner zone, share, recap root and private read-only permission. The app checks again before review, acceptance and reopening. A public record alone cannot make a row visible. Repeated deliveries converge on one invitation. Only opaque read markers persist on the viewer's device. When the sender sees acceptance or removal, it cleans up the encrypted reference and private dispatch. A delayed cleanup cannot restore revoked access.
+
+### CloudKit setup and signed checks
+
+Prepare and verify these fields separately in the Preview and release containers. The app uses the existing `JournalCloudContainer` setting. Preview uses `iCloud.app.luis.GameJournal.preview` and the release uses `iCloud.app.luis.GameJournal`. Each needs its own schema, including the applicable Development or Production environment.
+
+| Database | Record type | Fields and access |
+| --- | --- | --- |
+| Private, default zone | `LedgerInboxKey` | `material` as encrypted bytes. Keep this record unshared. |
+| Private, session sharing zone | `LedgerInboxDispatch` | `shareName` as a string. No parent or share. |
+| Public | `Users` | `ledgerInboxKeyV1` as bytes. Authenticated read by user ID, only that user may write their key. |
+| Public | `LedgerInboxEnvelope` | `bucket` as a queryable string and `sealedURL` as bytes. Allow authenticated read and create, creator-only update and delete. |
+
+Signed verification remains separate from Simulator tests. Use synthetic data with owner A, recipient B and uninvited account C. Record the app build, container, environment and result of each check.
+
+1. Start with no notification permission and journal sync off. Open Ledger online as B. As A, create a connected invitation to B and a separate group invitation for B. Cancel link delivery. Launch or foreground B. Check both pending rows and the unread badge. Repeat refresh, launch and reconnection without duplicates or a permission prompt.
+2. Verify C sees neither item. Check that a copied encrypted envelope, a forwarded share link and a switch to C during review cannot grant access. Check the public fields above and confirm the dispatch, private key, roster and journal are inaccessible to C.
+3. Review one invitation on B, defer it and relaunch. Check the read state. Accept it, verify the exact read-only recap and unchanged statistics, then reopen from Inbox. Repeat with a second device on B. Open the same link from Messages and confirm just one accepted recap.
+4. Revoke another pending invitation during review. Remove an accepted share while B is disconnected. Reconnect B and check that the row, badge, detail and photo cache update. Leave A offline after creation, then verify retry and cleanup after A reconnects.
+5. Check the ordinary system share flow and an account without a registered key using a manual link. Repeat discovery in the other container. Confirm no keys, invitations, badges or accepted recaps cross between Preview and release builds.
 
 ## Signed-build verification
 

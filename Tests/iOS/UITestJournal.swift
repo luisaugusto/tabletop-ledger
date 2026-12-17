@@ -141,6 +141,36 @@ enum UITestJournal {
 
     static func sessionSharing(journal: JournalStore) -> SessionSharing {
         let environment = ProcessInfo.processInfo.environment
+        if simulatesGroupInvitations, let mode = environment["TABLETOP_LEDGER_TEST_CONNECTIONS"],
+           let source = journal.data.sessions.last, source.entries.count > 1 {
+            let sharing = SessionSharing(journal: journal, containerID: nil)
+            let entry = source.entries[1]
+            let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: entry.id, playerID: entry.playerID,
+                                                         recipient: "synthetic-connected")
+            let link = OwnerConnection(sessionID: source.id, nomination: nomination,
+                                       recipient: CKRecord.ID(recordName: "synthetic-connected"), state: .connected)
+            sharing.simulateOwner(source.id, photoCount: nil, connections: [link])
+            if mode == "accepted", let game = journal.data.sessions.first, game.entries.count == 3 {
+                var group = InvitationGroup()
+                var links: [OwnerConnection] = []
+                do {
+                    try group.addConnected(entry.playerID, label: journal.playerLabel(entry.playerID))
+                    try group.add("iris@example.org")
+                    for (index, guest) in group.guests.enumerated() {
+                        try group.suggest(game.entries[index + 1], to: guest, session: game, ownerID: journal.me.id)
+                        try group.bind(.init(shareName: "share-\(index)", recipientKey: "account-\(index)"),
+                                       to: group.guests[index])
+                        guard let nomination = group.guests[index].boundNomination else { preconditionFailure() }
+                        links.append(OwnerConnection(sessionID: game.id, nomination: nomination,
+                            recipient: index == 0 ? link.recipient : CKRecord.ID(recordName: "synthetic-new"),
+                            state: .available, guestID: guest.id))
+                    }
+                } catch { preconditionFailure("Invalid synthetic invitations") }
+                let statuses = Dictionary(uniqueKeysWithValues: group.guests.map { ($0.id, InvitationStatus.accepted) })
+                sharing.simulateOwner(game.id, photoCount: nil, connections: links, group: group, statuses: statuses)
+            }
+            return sharing
+        }
         if simulatesGroupInvitations, let addresses = environment["TABLETOP_LEDGER_TEST_RECIPIENTS"],
            let session = journal.data.sessions.first {
             let sharing = SessionSharing(journal: journal, containerID: nil)

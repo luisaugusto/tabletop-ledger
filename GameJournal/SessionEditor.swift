@@ -142,7 +142,7 @@ struct SessionEditor: View {
 
     private var saveSection: some View {
         let additions = session.photos.filter { !photoBaseline.ids.contains($0.id) }
-        let enabled = sharing?.owned[session.id]?.includesPhotos == true
+        let enabled = sharing?.legacyShares[session.id]?.includesPhotos == true || sharing?.groups[session.id]?.includesPhotos == true
         let unknown = sharing?.isAvailable == true && sharing?.checkedOwned == false
         let warn = !isNewSession && !additions.isEmpty && (enabled || unknown)
         return VStack(spacing: 12) {

@@ -69,7 +69,7 @@ struct InboxView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $detail) { id in ReceivedSessionView(id: id) }
             .sheet(item: $review) { item in
-                InvitationReview(item: item, sharing: sharing) { id in
+                InboxInvitationReview(item: item, sharing: sharing) { id in
                     review = nil
                     if let id { detail = id }
                 }
@@ -209,7 +209,7 @@ private struct InboxRow: View {
     }
 }
 
-private struct InvitationReview: View {
+private struct InboxInvitationReview: View {
     let item: InboxInvitation
     let sharing: SessionSharing
     let finish: (String?) -> Void

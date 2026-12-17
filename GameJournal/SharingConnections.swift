@@ -16,6 +16,7 @@ struct OwnerConnection: Identifiable, Equatable {
     let nomination: SessionShareDraft.Nomination
     let recipient: CKRecord.ID
     let state: State
+    var guestID: UUID? // nil for an original Apple-managed invitation
 
     var id: UUID { nomination.id }
     var playerID: UUID { nomination.playerID }
@@ -40,16 +41,12 @@ struct OwnerConnection: Identifiable, Equatable {
         }
     }
 
-    // Pin the named action to the current session's row. The connection's
+    // Pin the selected connection to the current session’s row. The connection's
     // original nomination and participant binding belong to a different share.
     struct Invitation: Hashable {
         let requestID: UUID
         let playerID: UUID
         let entryID: UUID
-
-        func newNomination() -> SessionShareDraft.Nomination {
-            .init(id: UUID(), entryID: entryID, playerID: playerID)
-        }
     }
 
     func invitation(in session: GameSession) -> Invitation? {
@@ -137,7 +134,7 @@ extension CloudKitSessionSharing {
     func resolveConnection(_ nomination: inout SessionShareDraft.Nomination, share: CKShare,
                            recap: SharedSessionRecap, session: GameSession, journal: JournalStore,
                            records: [String: CKRecord], shares: [CKRecord.ID: Result<CKRecord, Error>],
-                           account: CKRecord.ID) throws -> OwnerConnection? {
+                           account: CKRecord.ID, guestID: UUID? = nil) throws -> OwnerConnection? {
         let marker = Self.connectionMarker(nomination, zone: share.recordID.zoneID, records: records)
         var link: CKShare?
         if let id = marker?.share?.recordID {
@@ -156,12 +153,12 @@ extension CloudKitSessionSharing {
             nomination.connection = nil
         }
         return try ownerConnection(session: session, journal: journal, share: share, recap: recap,
-                                   nomination: nomination, account: account, marker: marker, link: link)
+                                   nomination: nomination, account: account, marker: marker, link: link, guestID: guestID)
     }
 
     private func ownerConnection(session: GameSession, journal: JournalStore, share: CKShare, recap: SharedSessionRecap,
                                  nomination: SessionShareDraft.Nomination, account: CKRecord.ID,
-                                 marker: CKRecord?, link: CKShare?) throws -> OwnerConnection? {
+                                 marker: CKRecord?, link: CKShare?, guestID: UUID?) throws -> OwnerConnection? {
         // Check the published row and context, including the stable entry ID.
         // Don't present a local edit as the recap that the guest accepted.
         let draft = SessionShareDraft(session: session, journal: journal, keepingDay: recap.day, nomination: nomination)
@@ -195,23 +192,31 @@ extension CloudKitSessionSharing {
         guard let state = Self.connectionState(binding: nomination.connection, account: account, guest: guest,
                                                participant: response?.userIdentity.userRecordID,
                                                status: response?.acceptanceStatus ?? .unknown) else { return nil }
-        return OwnerConnection(sessionID: session.id, nomination: nomination, recipient: guest, state: state)
+        return OwnerConnection(sessionID: session.id, nomination: nomination, recipient: guest, state: state, guestID: guestID)
     }
 
-    func updateConnection(_ expected: OwnerConnection, in journal: JournalStore, account: CKRecord.ID) async throws {
+    func updateConnection(_ expected: OwnerConnection, groupSource: CKRecord.ID?,
+                          in journal: JournalStore, account: CKRecord.ID) async throws {
         try await requireAccount(account)
         let database = container.privateCloudDatabase
         let canonical = rootID(expected.sessionID, account: account)
-        let sourceRecord = try await database.record(for: sourceID(for: canonical))
+        let originalSource = sourceID(for: canonical)
+        guard (expected.guestID != nil) == (groupSource != nil),
+              groupSource == nil || groupSource == originalSource || groupSource == additionalSourceID(for: canonical) else {
+            throw JournalCloudError.conflict
+        }
+        let sourceRecord = try await database.record(for: groupSource ?? originalSource)
         try validateOwner(of: sourceRecord, account: account)
         var stamp = try source(from: sourceRecord)
-        let guest = stamp.group?.guests.first { $0.nomination == expected.nomination }
+        let guest = stamp.group?.guests.first { $0.id == expected.guestID }
         let id: CKRecord.ID
-        if stamp.group != nil {
-            guard let guest else { throw JournalCloudError.conflict }
+        if expected.guestID != nil {
+            guard let guest, guest.boundNomination == expected.nomination else {
+                throw JournalCloudError.conflict
+            }
             id = Self.guestRoot(guest, canonical: canonical)
         } else {
-            guard stamp.nomination == expected.nomination else { throw JournalCloudError.conflict }
+            guard stamp.group == nil, stamp.nomination == expected.nomination else { throw JournalCloudError.conflict }
             id = canonical
         }
         let root = try await database.record(for: id)
@@ -225,6 +230,9 @@ extension CloudKitSessionSharing {
             throw JournalCloudError.conflict
         }
         let original = try Self.privateShare(await database.record(for: originalID))
+        if let guest, Self.authorizedParticipant(guest, share: original) == nil {
+            throw JournalCloudError.conflict
+        }
         var marker: CKRecord?
         var link: CKShare?
         if let binding = nomination.connection {
@@ -236,7 +244,7 @@ extension CloudKitSessionSharing {
         }
         guard try ownerConnection(session: session, journal: journal, share: original, recap: recap,
                                   nomination: nomination, account: account,
-                                  marker: marker, link: link) == expected else {
+                                  marker: marker, link: link, guestID: guest?.id) == expected else {
             throw JournalCloudError.conflict
         }
 

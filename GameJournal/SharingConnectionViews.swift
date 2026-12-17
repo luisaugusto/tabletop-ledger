@@ -13,13 +13,16 @@ struct OwnerConnectionPrompt: View {
     let session: GameSession
 
     var body: some View {
-        ForEach(sharing.connectionCandidates.filter { $0.sessionID == session.id && !dismissed.contains($0.id) }) { link in
+        // Individually addressed guests have controls on their own invitation rows.
+        if let link = sharing.candidate(for: session), !dismissed.contains(link.id) {
             OwnerConnectionCard(sharing: sharing, link: link, session: session, inSession: true) {
                 dismissed.insert(link.id)
             }
         }
-        ForEach(sharing.ownerConnections.filter { $0.sessionID == session.id && $0.state == .pending }) { link in
-            OwnerConnectionCard(sharing: sharing, link: link, session: session, inSession: true)
+        if let pending = sharing.ownerConnections.first(where: {
+            $0.sessionID == session.id && $0.guestID == nil && $0.state == .pending
+        }) {
+            OwnerConnectionCard(sharing: sharing, link: pending, session: session, inSession: true)
         }
     }
 }
@@ -78,7 +81,7 @@ private struct OwnerConnectionCard: View {
     }
 
     private var explanation: some View {
-        Text("If this guest confirms they’re \(journal.name(link.playerID)), Ledger can suggest them for future invites.")
+        Text("If this guest confirms they’re \(journal.name(link.playerID)), you can select their connection in future invitations.")
             .font(.subheadline).foregroundStyle(connectionSecondary)
     }
 
@@ -240,7 +243,7 @@ private struct ConnectionActions: View {
     }
 }
 
-private struct EndConnectionButton: View {
+struct EndConnectionButton: View {
     let title: Text
     let pending: Bool
     let action: () -> Void

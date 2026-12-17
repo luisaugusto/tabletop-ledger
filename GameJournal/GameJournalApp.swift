@@ -300,7 +300,6 @@ struct JournalTabs: View {
 }
 enum SessionRoute: Hashable {
     case session(UUID, keepsNavigationAfterEdit: Bool = false)
-    case inviteToSession(UUID, suggestion: OwnerConnection.Invitation? = nil)
     case sharedSession(String)
     case allSessions
     case gamesPlayed(window: Range<Date>? = nil)
@@ -312,8 +311,6 @@ enum SessionRoute: Hashable {
         switch self {
         case .session(let id, let keepsNavigationAfterEdit):
             SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit).postHogScreenView("Session Detail")
-        case .inviteToSession(let id, let suggestion):
-            InviteToSessionView(sessionID: id, suggestion: suggestion)
         case .sharedSession(let id):
             ReceivedSessionView(id: id)
         case .allSessions:
@@ -876,7 +873,7 @@ struct SessionCard: View {
 struct SessionDetail: View {
     private enum SharePreview: Hashable, Identifiable {
         case image
-        case invite(suggestion: OwnerConnection.Invitation?)
+        case invite
 
         var id: Self { self }
     }
@@ -884,11 +881,13 @@ struct SessionDetail: View {
     private enum Sheet: Identifiable {
         case replay(GameSession)
         case recap(SessionRecap)
+        case invite(UUID)
 
         var id: UUID {
             switch self {
             case .replay(let draft): draft.id
             case .recap(let recap): recap.id
+            case .invite(let sessionID): sessionID
             }
         }
     }
@@ -904,7 +903,6 @@ struct SessionDetail: View {
     @State private var sheet: Sheet?
     @State private var namePrompt: SharePreview?
     @State private var previewAfterPrompt: SharePreview?
-    @State private var inviteRoute: SessionRoute?
     @State private var sessionToEdit: GameSession?
     @State private var savedSessionID: UUID?
     let sessionID: UUID
@@ -928,9 +926,7 @@ struct SessionDetail: View {
                            let problem = syncOffer.problem {
                             SyncOfferProblem(status: problem) { syncOffer.problem = nil }
                         }
-                        OwnerSessionSharingRow(session: session) { suggestion in
-                            requestPreview(.invite(suggestion: suggestion))
-                        }
+                        OwnerSessionSharingRow(session: session) { requestPreview(.invite) }
                         if !session.expansions.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Label("Expansions played", systemImage: "square.3.layers.3d.top.filled")
@@ -1051,7 +1047,6 @@ struct SessionDetail: View {
                     SessionEditor(session: session, players: store.data.players) { savedSessionID = $0.id }
                 }
             }
-            .navigationDestination(item: $inviteRoute) { $0.destination }
             .sheet(item: $namePrompt, onDismiss: resumePreview) { preview in
                 ShareNameSheet {
                     UserDefaults.standard.set(true, forKey: shareNameChoiceKey)
@@ -1067,6 +1062,9 @@ struct SessionDetail: View {
                             savedSessionID = $0.id
                         }
                     }
+                case .invite(let sessionID):
+                    GroupInvitationView(sessionID: sessionID)
+                        .presentationDragIndicator(.visible)
                 case .recap(let recap):
                     SessionRecapSheet(recap: recap, analytics: store.analytics)
                         .presentationDetents([.large])
@@ -1086,7 +1084,7 @@ struct SessionDetail: View {
         }
     }
 
-    // Wait for dismissal before presenting another sheet or pushing an invitation.
+    // Wait for the name prompt to dismiss before presenting either share sheet.
     // Closing or swiping down without choosing leaves no preview queued.
     private func resumePreview() {
         guard let preview = previewAfterPrompt else { return }
@@ -1100,8 +1098,8 @@ struct SessionDetail: View {
         case .image:
             PostHogSDK.shared.capture("session_recap_opened", properties: ["has_photo": !session.photos.isEmpty])
             sheet = .recap(SessionRecap(session: session, store: store))
-        case .invite(let suggestion):
-            inviteRoute = .inviteToSession(session.id, suggestion: suggestion)
+        case .invite:
+            sheet = .invite(session.id)
         }
     }
 

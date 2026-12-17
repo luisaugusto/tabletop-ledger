@@ -29,6 +29,7 @@ final class AnalyticsConsent {
     private let defaults: UserDefaults
     private let makeSink: @MainActor () -> any AnalyticsSink
     @ObservationIgnored private var sink: (any AnalyticsSink)?
+    @ObservationIgnored private var onSharingEnabled: (@MainActor () -> Void)?
     private(set) var choice: Choice
 
     var isSharing: Bool { choice == .granted }
@@ -47,12 +48,19 @@ final class AnalyticsConsent {
         return true
     }
 
+    // Read live state on launch and each grant. Never queue actions while opted out.
+    func whenSharingEnabled(_ observe: @escaping @MainActor () -> Void) {
+        onSharingEnabled = observe
+        if isSharing { observe() }
+    }
+
     func setSharing(_ sharing: Bool) {
         let next: Choice = sharing ? .granted : .declined
         guard choice != next else { return }
         save(next)
         if sharing {
             sink = makeSink()
+            onSharingEnabled?()
         } else {
             let previous = sink
             sink = nil

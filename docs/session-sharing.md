@@ -6,7 +6,11 @@ Leave **Player suggestions** at **View only** to use Apple’s sheet for one or 
 
 For different suggestions in one session, choose **Suggest players for a group**. Add up to 20 Apple Account email addresses. In **Add a recipient**, type a name or part of an email to search the contacts you allow on this device. Each address has its own row. Tap one to fill the field, check the address, then tap **Add**. You can always type an email directly, even without Contacts access. Everyone starts as a viewer. Tap a guest, choose a player and tap **Done**. You can reserve each row for one guest. Your own row is excluded.
 
-Choose **Continue to invitations** and review the access prompt. Creating the invitations authorizes those accounts in iCloud. Tap each guest to send their individual link using your preferred app. Ledger does not send messages automatically. If you cancel delivery, the guest remains authorized. Reopen **Player suggestions** on the saved session to send links, add a viewer, change a suggestion or remove access. Adding a guest here grants read-only access, including any shared gallery.
+Choose **Continue to invitations** and review the access prompt. Creating the invitations authorizes those accounts in iCloud. Tap a guest to share or copy their private link. Ledger does not send messages automatically. Canceling leaves the guest authorized.
+
+**Link shared** and **Link copied** show your last successful action for each guest. Neither label confirms delivery or acceptance. Tap **Share again** to reuse the link. Canceling or encountering an error leaves the previous label in place.
+
+**Done** returns to **Player suggestions**. Tap **Send invitations** to see the labels again. They clear when you leave **Player suggestions**. You can reopen it from the saved session to send links, add a viewer, change a suggestion or remove access. Adding a guest here grants read-only access, including any shared gallery.
 
 A change shows the current and new player before you confirm. Only the affected guest needs to confirm again. Switching a guest to **View only** stops counting the play but leaves recap access in place. **Remove access** revokes that guest’s invitation. A player becomes available again when you clear or change a suggestion or remove the guest.
 

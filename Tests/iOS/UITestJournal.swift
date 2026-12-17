@@ -16,8 +16,37 @@ enum UITestJournal {
             environment["TABLETOP_LEDGER_TEST_GROUP"] == "1"
     }
 
+    // Exercise the real activity controller's completion handler without sending a link.
+    private static var invitationActivities = (ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_ACTIVITIES"] ?? "")
+        .split(separator: ",")
+
+    static func completeInvitationActivity(_ controller: UIActivityViewController) -> Bool {
+        guard simulatesGroupInvitations, !invitationActivities.isEmpty else { return false }
+        guard let complete = controller.completionWithItemsHandler else {
+            preconditionFailure("Missing invitation activity handler")
+        }
+        switch invitationActivities.removeFirst() {
+        case "share": complete(.message, true, nil, nil)
+        case "copy": complete(.copyToPasteboard, true, nil, nil)
+        case "cancel": complete(.copyToPasteboard, false, nil, nil)
+        case "fail": complete(.message, true, nil, CocoaError(.fileWriteUnknown))
+        default: preconditionFailure("Unknown synthetic invitation activity")
+        }
+        return true
+    }
+
     static func sessionSharing(journal: JournalStore) -> SessionSharing {
         let environment = ProcessInfo.processInfo.environment
+        if simulatesGroupInvitations, let addresses = environment["TABLETOP_LEDGER_TEST_RECIPIENTS"],
+           let session = journal.data.sessions.first {
+            let sharing = SessionSharing(journal: journal, containerID: nil)
+            var group = InvitationGroup()
+            do {
+                for address in addresses.split(separator: ",") { try group.add(String(address)) }
+            } catch { preconditionFailure("Invalid invitation recipients") }
+            sharing.simulateOwner(session.id, photoCount: nil, group: group)
+            return sharing
+        }
         guard environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil,
               let id = environment["TABLETOP_LEDGER_TEST_JOURNAL_ID"].flatMap(UUID.init(uuidString:)),
               environment["TABLETOP_LEDGER_TEST_INVITATION"] == "1" || environment["TABLETOP_LEDGER_TEST_GALLERY"] != nil ||
@@ -176,7 +205,7 @@ enum UITestJournal {
             preconditionFailure("Invalid UI test Contacts fixture")
         }
         let contacts = names.enumerated().map { PlayerSearch.Contact(id: String($0.offset), name: $0.element) }
-        let limited = environment["TABLETOP_LEDGER_TEST_RECIPIENTS"] == "limited"
+        let limited = environment["TABLETOP_LEDGER_TEST_CONTACTS_ACCESS"] == "limited"
         let access: CNAuthorizationStatus
         if #available(iOS 18.0, *), limited {
             access = .limited

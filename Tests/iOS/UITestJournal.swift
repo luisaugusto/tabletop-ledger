@@ -16,6 +16,10 @@ enum UITestJournal {
             environment["TABLETOP_LEDGER_TEST_GROUP"] == "1"
     }
 
+    private static func fixtureURL(_ id: UUID) -> URL {
+        URL.temporaryDirectory.appending(path: "ui-test-journal-\(id.uuidString).json")
+    }
+
     private static func simulateInvitations(in sharing: SessionSharing, journal: JournalStore,
                                             session: GameSession, longAddress: Bool) throws {
         var group = InvitationGroup()
@@ -170,6 +174,17 @@ enum UITestJournal {
             }
             return sharing
         }
+        if let ownerID = environment["TABLETOP_LEDGER_TEST_INVITING_JOURNAL_ID"].flatMap(UUID.init(uuidString:)) {
+            // Rebuild the outgoing payload from the host's actual save, then open it in a separate journal.
+            let owner = JournalStore(url: fixtureURL(ownerID))
+            guard let game = owner.data.sessions.first else { preconditionFailure("Missing host fixture") }
+            let zone = CKRecordZone.ID(zoneName: "synthetic-zone", ownerName: "synthetic-owner")
+            let share = CKRecord.ID(recordName: "synthetic-share", zoneID: zone)
+            let recap = SessionShareDraft(session: game, journal: owner).recap(for: share)
+            let received = ReceivedSession(id: share.recordName, zone: zone, recap: recap)
+            SessionSharingAppDelegate.inbox.invitation = .fixture(received)
+            return sharing
+        }
         if let fixture = environment["TABLETOP_LEDGER_TEST_INVITED_GROUP"],
            let bytes = Data(base64Encoded: fixture),
            let owner = try? JSONDecoder().decode(JournalData.self, from: bytes), let game = owner.sessions.first {
@@ -315,8 +330,7 @@ enum UITestJournal {
                 preconditionFailure("Invalid UI test journal fixture")
             }
 
-            let url = URL.temporaryDirectory.appending(path: "ui-test-journal-\(id.uuidString).json")
-            return openFixture(bytes, at: url, verifyOnly: environment["TABLETOP_LEDGER_VERIFY_JOURNAL"] == "1") {
+            return openFixture(bytes, at: fixtureURL(id), verifyOnly: environment["TABLETOP_LEDGER_VERIFY_JOURNAL"] == "1") {
                 try analytics(for: id, environment: environment)
             }
         }

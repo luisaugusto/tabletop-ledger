@@ -863,14 +863,23 @@ struct SessionCard: View {
     }
 }
 struct SessionDetail: View {
+    private enum SharePreview: Hashable, Identifiable {
+        case image
+        case invite
+
+        var id: Self { self }
+    }
+
     private enum Sheet: Identifiable {
         case replay(GameSession)
         case recap(SessionRecap)
+        case invite(UUID)
 
         var id: UUID {
             switch self {
             case .replay(let draft): draft.id
             case .recap(let recap): recap.id
+            case .invite(let sessionID): sessionID
             }
         }
     }
@@ -884,6 +893,8 @@ struct SessionDetail: View {
     @State private var confirmingDeletion = false
     @State private var deletionError: String?
     @State private var sheet: Sheet?
+    @State private var namePrompt: SharePreview?
+    @State private var previewAfterPrompt: SharePreview?
     @State private var sessionToEdit: GameSession?
     @State private var savedSessionID: UUID?
     let sessionID: UUID
@@ -907,7 +918,7 @@ struct SessionDetail: View {
                            let problem = syncOffer.problem {
                             SyncOfferProblem(status: problem) { syncOffer.problem = nil }
                         }
-                        OwnerSessionSharingRow(session: session)
+                        OwnerSessionSharingRow(session: session) { requestPreview(.invite) }
                         if !session.expansions.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Label("Expansions played", systemImage: "square.3.layers.3d.top.filled")
@@ -975,8 +986,7 @@ struct SessionDetail: View {
                             .accessibilityHint("Opens a new session with the same game and players")
 
                             Button("Share recap", systemImage: "square.and.arrow.up") {
-                                PostHogSDK.shared.capture("session_recap_opened", properties: ["has_photo": !session.photos.isEmpty])
-                                sheet = .recap(SessionRecap(session: session, store: store))
+                                requestPreview(.image)
                             }
 
                             Button("Edit", systemImage: "pencil") {
@@ -1029,6 +1039,13 @@ struct SessionDetail: View {
                     SessionEditor(session: session, players: store.data.players) { savedSessionID = $0.id }
                 }
             }
+            .sheet(item: $namePrompt, onDismiss: resumePreview) { preview in
+                ShareNameSheet {
+                    UserDefaults.standard.set(true, forKey: shareNameChoiceKey)
+                    previewAfterPrompt = preview
+                    namePrompt = nil
+                }
+            }
             .sheet(item: $sheet, onDismiss: openSavedDetail) { sheet in
                 switch sheet {
                 case .replay(let draft):
@@ -1037,12 +1054,45 @@ struct SessionDetail: View {
                             savedSessionID = $0.id
                         }
                     }
+                case .invite(let sessionID):
+                    GroupInvitationView(sessionID: sessionID)
+                        .presentationDragIndicator(.visible)
                 case .recap(let recap):
                     SessionRecapSheet(recap: recap, analytics: store.analytics)
                         .presentationDetents([.large])
                         .presentationDragIndicator(.visible)
                 }
             }
+    }
+
+    // One local decision per self-player, shared by all sessions and both formats.
+    private var shareNameChoiceKey: String { "sessionShareNameChosen.\(store.me.id.uuidString)" }
+
+    private func requestPreview(_ preview: SharePreview) {
+        if store.me.usesDefaultSelfName && !UserDefaults.standard.bool(forKey: shareNameChoiceKey) {
+            namePrompt = preview
+        } else {
+            openPreview(preview)
+        }
+    }
+
+    // Wait for the name prompt to dismiss before presenting either share sheet.
+    // Closing or swiping down without choosing leaves no preview queued.
+    private func resumePreview() {
+        guard let preview = previewAfterPrompt else { return }
+        previewAfterPrompt = nil
+        openPreview(preview)
+    }
+
+    private func openPreview(_ preview: SharePreview) {
+        guard let session else { return }
+        switch preview {
+        case .image:
+            PostHogSDK.shared.capture("session_recap_opened", properties: ["has_photo": !session.photos.isEmpty])
+            sheet = .recap(SessionRecap(session: session, store: store))
+        case .invite:
+            sheet = .invite(session.id)
+        }
     }
 
     private func openSavedDetail() {

@@ -2,21 +2,137 @@ import SwiftUI
 
 struct OwnerSessionSharingRow: View {
     @Environment(SessionSharing.self) private var sharing: SessionSharing?
-    @State private var inviting = false
     let session: GameSession
+    let invite: () -> Void
 
     var body: some View {
         let managing = sharing?.legacyShares[session.id] != nil || sharing?.groups[session.id] != nil
-        Button { inviting = true } label: {
+        Button(action: invite) {
             SessionSharingRow(title: Text("Invite to session"),
                               detail: managing ? Text("Manage access or invite more people") : Text("Choose players or add a viewer"),
                               icon: "person.badge.plus", emphasizedIcon: true)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("invite-to-session")
-        .sheet(isPresented: $inviting) {
-            GroupInvitationView(sessionID: session.id)
-                .presentationDragIndicator(.visible)
+    }
+}
+
+struct ShareNameSheet: View {
+    @Environment(JournalStore.self) private var journal
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var editing = false
+    @State private var name = ""
+    @State private var saveFailed = false
+    @FocusState private var nameFocused: Bool
+    let continueToPreview: () -> Void
+
+    private var cleanName: String { PlayerSearch.trimmedName(name) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack {
+                    if editing {
+                        Button {
+                            nameFocused = false
+                            editing = false
+                        } label: {
+                            circleIcon("chevron.backward")
+                        }
+                        .accessibilityLabel("Back")
+                    } else {
+                        Image(systemName: "person.text.rectangle")
+                            .font(.system(size: 25, weight: .semibold))
+                            .frame(width: 52, height: 52)
+                            .background(Theme.sage, in: .rect(cornerRadius: 16))
+                            .accessibilityHidden(true)
+                    }
+                    Spacer()
+                    Button { dismiss() } label: { circleIcon("xmark") }
+                        .accessibilityLabel("Cancel")
+                        .accessibilityIdentifier("cancel-share-name")
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(editing ? "Edit display name" : "Your name on recaps")
+                        .font(.title.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text(editing
+                         ? "This updates your profile and the name shown in all your sessions."
+                         : "Other players might think “Me” means them. Pick a name they’ll recognize.")
+                        .foregroundStyle(Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if editing {
+                    TextField("Name or nickname", text: $name)
+                        .textInputAutocapitalization(.words)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(Theme.ink)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 54)
+                        .background(.white.opacity(0.85), in: .rect(cornerRadius: 14))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14)
+                                .strokeBorder(Theme.forest.opacity(nameFocused ? 0.8 : 0.25), lineWidth: 2)
+                        }
+                        .focused($nameFocused)
+                        .onAppear { nameFocused = true }
+                        .submitLabel(.done)
+                        .accessibilityIdentifier("share-display-name")
+                    Button(action: save) {
+                        Text("Save and preview").modifier(PrimaryButton())
+                    }
+                    .disabled(cleanName.isEmpty)
+                    .opacity(cleanName.isEmpty ? 0.5 : 1)
+                } else {
+                    VStack(spacing: 8) {
+                        Button { editing = true } label: {
+                            Text("Change name").modifier(PrimaryButton())
+                        }
+                        Button(action: continueToPreview) {
+                            Text("Continue without changing")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(.rect)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 26)
+            .padding(.bottom, 16)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDismissesKeyboard(.interactively)
+        .foregroundStyle(Theme.forest)
+        .buttonStyle(.plain)
+        .presentationBackground(Theme.cream)
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(Theme.sheetCornerRadius)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(editing ? 341 : 321)])
+        .alert("Couldn’t save your name", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your name hasn’t changed. Please try again.")
+        }
+    }
+
+    private func circleIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.headline)
+            .frame(width: 44, height: 44)
+            .background(.white.opacity(0.68), in: Circle())
+    }
+
+    private func save() {
+        guard !cleanName.isEmpty else { return }
+        do {
+            try journal.renameMe(cleanName)
+            continueToPreview()
+        } catch {
+            saveFailed = true
         }
     }
 }

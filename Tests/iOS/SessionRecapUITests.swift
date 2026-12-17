@@ -250,6 +250,160 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
+    private func firstShare(connected: Bool = false) throws -> (XCUIApplication, GameSession) {
+        let roster = JournalData().players + [Player(name: "Briar"), Player(name: "Finch"), Player(name: "Robin")]
+        let entries = zip(roster, ["81", "76", "70", "69"]).enumerated().map { index, pair in
+            Entry(playerID: pair.0.id, score: pair.1, isWinner: index == 0)
+        }
+        let session = GameSession(game: "Cedar Crossing", entries: entries)
+        var sessions = [session]
+        if connected {
+            sessions.insert(GameSession(game: "Pine Valley", date: .now.addingTimeInterval(-86400),
+                                        entries: entries), at: 0)
+        }
+        let app = try launch(journalWith: sessions, roster: roster,
+                             environment: connected ? ["TABLETOP_LEDGER_TEST_CONNECTIONS": "connected"] : [:])
+        openSavedSession(session, in: app)
+        return (app, session)
+    }
+
+    private func openInvitationPreview(in app: XCUIApplication) {
+        let preview = app.buttons["preview-invitation"]
+        XCTAssertTrue(preview.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        preview.tap()
+        XCTAssertTrue(app.navigationBars["What they’ll see"].waitForExistence(timeout: 5))
+    }
+
+    func testFirstInviteUsesSavedNameInPreviewsAndRecipientJournal() throws {
+        let (app, session) = try firstShare()
+        let hostID = try XCTUnwrap(app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"])
+        app.buttons["invite-to-session"].tap()
+        let change = app.buttons["Change name"]
+        XCTAssertTrue(change.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertFalse(app.buttons["preview-invitation"].exists)
+        capture("issue-204-name-sheet")
+        change.tap()
+        let name = app.textFields["share-display-name"]
+        let save = app.buttons["Save and preview"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        name.typeText(" ")
+        XCTAssertFalse(save.isEnabled)
+        name.typeText(XCUIKeyboardKey.delete.rawValue + "Sage ")
+        XCTAssertTrue(save.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        capture("issue-204-edit-name")
+        save.tap()
+
+        openInvitationPreview(in: app)
+        let row = app.descendants(matching: .any).matching(identifier: "shared-score-row-0").firstMatch
+        XCTAssertTrue(row.label.contains("1. Sage"))
+        capture("issue-204-invite")
+        app.navigationBars["What they’ll see"].buttons.firstMatch.tap()
+        let close = app.navigationBars["Invite to session"].buttons.firstMatch
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        close.tap()
+        assertSessionDetail(session.game, in: app)
+        XCTAssertTrue(app.staticTexts["Sage"].exists)
+        openPreview(in: app)
+        XCTAssertTrue(app.images["recap-preview-image"].label.contains("Sage. 81. Winner."))
+        capture("issue-204-image")
+        app.terminate()
+
+        let recipient = try launch(journalWith: [], invitation: true, roster: JournalData().players,
+                                   environment: ["TABLETOP_LEDGER_TEST_INVITING_JOURNAL_ID": hostID])
+        let accept = recipient.alerts["Session invitation"].buttons["Accept invitation"]
+        XCTAssertTrue(accept.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        accept.tap()
+        XCTAssertTrue(recipient.staticTexts["Read-only session"].waitForExistence(timeout: 8))
+        XCTAssertEqual(recipient.staticTexts["shared-game"].label, session.game)
+        let received = recipient.descendants(matching: .any).matching(identifier: "shared-score-row-0").firstMatch
+        XCTAssertTrue(received.label.contains("Sage"))
+        XCTAssertFalse(recipient.buttons["Change name"].exists)
+        XCTAssertFalse(recipient.buttons["invite-to-session"].exists)
+        capture("issue-204-recipient")
+    }
+
+    func testFirstImageShareUsesNewProfileNameBeforeRendering() throws {
+        let (app, session) = try firstShare()
+        tapSessionAction("Share recap", in: app)
+        let change = app.buttons["Change name"]
+        XCTAssertTrue(change.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        change.tap()
+        let field = app.textFields["share-display-name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("Hazel")
+        app.buttons["Save and preview"].tap()
+        XCTAssertTrue(app.buttons["share-recap-image"].wait(for: \.isHittable, toEqual: true, timeout: 12))
+        XCTAssertTrue(app.images["recap-preview-image"].label.contains("Hazel. 81. Winner."))
+        app.buttons["close-recap-preview"].tap()
+        assertSessionDetail(session.game, in: app)
+        app.returnToHistoryFromSession()
+        app.tabBars.buttons["Me"].tap()
+        XCTAssertTrue(app.navigationBars["Hazel"].waitForExistence(timeout: 8))
+    }
+
+    func testShareNameCancelThenSkipPersistsAcrossRelaunchAndRoutes() throws {
+        let (app, session) = try firstShare()
+        app.buttons["invite-to-session"].tap()
+        let change = app.buttons["Change name"]
+        XCTAssertTrue(change.waitForExistence(timeout: 8))
+        change.tap()
+        let name = app.textFields["share-display-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.typeText("Unsaved")
+        app.buttons["cancel-share-name"].tap()
+        XCTAssertTrue(app.buttons["invite-to-session"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(app.staticTexts["Unsaved"].exists)
+
+        tapSessionAction("Share recap", in: app)
+        let skip = app.buttons["Continue without changing"]
+        XCTAssertTrue(skip.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(app.images["recap-preview-image"].exists)
+        skip.tap()
+        let preview = app.images["recap-preview-image"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 12))
+        XCTAssertTrue(preview.label.contains("Me. 81. Winner."))
+        XCTAssertTrue(app.buttons["share-recap-image"].isHittable)
+        app.terminate()
+
+        app.launchEnvironment["TABLETOP_LEDGER_VERIFY_JOURNAL"] = "1"
+        app.launch()
+        openSavedSession(session, in: app)
+        app.buttons["invite-to-session"].tap()
+        openInvitationPreview(in: app)
+        let row = app.descendants(matching: .any).matching(identifier: "shared-score-row-0").firstMatch
+        XCTAssertTrue(row.label.contains("1. Me"))
+        XCTAssertFalse(change.exists)
+    }
+
+    func testShareNameKeepsConnectedInviteAfterGoingBackAndSkipping() throws {
+        let (app, _) = try firstShare(connected: true)
+        app.buttons["invite-to-session"].tap()
+        let change = app.buttons["Change name"]
+        XCTAssertTrue(change.waitForExistence(timeout: 8))
+        change.tap()
+        XCTAssertTrue(app.textFields["share-display-name"].waitForExistence(timeout: 5))
+        app.buttons["Back"].firstMatch.tap()
+        app.buttons["Continue without changing"].tap()
+        let player = app.buttons["invite-player-1"]
+        let review = app.buttons["group-invitations"]
+        XCTAssertTrue(player.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(player.label.contains("Briar"))
+        XCTAssertTrue(player.label.contains("Connected"))
+        XCTAssertFalse(player.isSelected)
+        XCTAssertFalse(review.isEnabled)
+        player.tap()
+        XCTAssertTrue(app.buttons["invite-suggest-1"].isSelected)
+        XCTAssertFalse(app.textFields["invite-email-1"].exists)
+        review.tap()
+        let create = app.buttons["create-invitations"]
+        XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(create.label, "Create 1 invitation")
+        XCTAssertTrue(app.staticTexts["“Did you play as Briar?”"].exists)
+        XCTAssertFalse(app.alerts["Create private invitation?"].exists)
+    }
+
     func testShareSheetCancellationKeepsPhotoSelectionAndSavedJournal() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["72", "72", "65", " \t "],
                                   winners: [0, 1], photo: boardPhoto())
@@ -458,8 +612,10 @@ final class SessionRecapUITests: XCTestCase {
     private func openCurrentInvitations(largeText: Bool = false) throws -> XCUIApplication {
         let journal = groupJournal()
         let game = try XCTUnwrap(journal.sessions.first)
-        let app = try launch(journalWith: [game], groupRoster: journal.players,
-                             groupStatuses: largeText ? "large" : "mixed", textSize: largeText ? .extraExtraLarge : nil)
+        let app = try launch(journalWith: [game], roster: journal.players,
+                             textSize: largeText ? .extraExtraLarge : nil,
+                             environment: ["TABLETOP_LEDGER_TEST_GROUP": "1",
+                                           "TABLETOP_LEDGER_TEST_GROUP_STATUSES": largeText ? "large" : "mixed"])
         openSavedSession(game, in: app)
         let manage = app.buttons["invite-to-session"]
         XCTAssertTrue(app.revealBySwipingUp(manage, maxSwipes: 3))
@@ -525,7 +681,9 @@ final class SessionRecapUITests: XCTestCase {
     func testInlineRecipientContactsFillOnlyTheChosenEmail() throws {
         let journal = groupJournal()
         let game = try XCTUnwrap(journal.sessions.first)
-        let app = try launch(journalWith: [game], groupRoster: journal.players, limitedContacts: true)
+        let app = try launch(journalWith: [game], roster: journal.players,
+                             environment: ["TABLETOP_LEDGER_TEST_GROUP": "1",
+                                           "TABLETOP_LEDGER_TEST_CONTACTS_ACCESS": "limited"])
         defer { app.terminate() }
         func tap(_ element: XCUIElement, line: UInt = #line) {
             XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 8), line: line)
@@ -731,14 +889,19 @@ final class SessionRecapUITests: XCTestCase {
                                rating: 4, notes: "A close finish at the river.")
         let prior = GameSession(game: "Birch Vale", date: game.date.addingTimeInterval(-86400),
                                 entries: [Entry(playerID: players[0].id), Entry(playerID: players[1].id)])
-        let app = try launch(journalWith: [game, prior], groupRoster: players, limitedContacts: true,
-                             connections: accepted ? "accepted" : "mixed")
+        let app = try launch(journalWith: [game, prior], roster: players,
+                             environment: ["TABLETOP_LEDGER_TEST_GROUP": "1",
+                                           "TABLETOP_LEDGER_TEST_CONTACTS_ACCESS": "limited",
+                                           "TABLETOP_LEDGER_TEST_CONNECTIONS": accepted ? "accepted" : "mixed"])
         openSavedSession(game, in: app)
         let invite = app.buttons["invite-to-session"]
         XCTAssertTrue(invite.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertFalse(app.buttons["invite-connected-player"].exists)
         if !accepted { capture("issue-219-session") }
         invite.tap()
+        let skip = app.buttons["Continue without changing"]
+        XCTAssertTrue(skip.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        skip.tap()
         XCTAssertTrue(app.navigationBars["Invite to session"].waitForExistence(timeout: 5))
         return app
     }
@@ -900,7 +1063,8 @@ final class SessionRecapUITests: XCTestCase {
     func testPlayerFirstInvitationsAndCorrection() throws {
         let journal = groupJournal()
         let game = try XCTUnwrap(journal.sessions.first)
-        let app = try launch(journalWith: [game], groupRoster: journal.players)
+        let app = try launch(journalWith: [game], roster: journal.players,
+                             environment: ["TABLETOP_LEDGER_TEST_GROUP": "1"])
         defer { app.terminate() }
 
         func tap(_ button: XCUIElement, line: UInt = #line) {
@@ -998,7 +1162,9 @@ final class SessionRecapUITests: XCTestCase {
 
     func testOwnerSelectsInvitedPlayer() throws {
         let session = makeSession(game: "Mosslight Routes", scores: ["65", "38", "71"], winners: [2])
-        let app = try launch(journalWith: [session], groupRoster: players, limitedContacts: true)
+        let app = try launch(journalWith: [session],
+                             environment: ["TABLETOP_LEDGER_TEST_GROUP": "1",
+                                           "TABLETOP_LEDGER_TEST_CONTACTS_ACCESS": "limited"])
         defer { app.terminate() }
         openSavedSession(session, in: app)
         let invite = app.buttons["invite-to-session"]
@@ -1354,11 +1520,11 @@ final class SessionRecapUITests: XCTestCase {
 
     private func launch(journalWith sessions: [GameSession], analytics: String? = nil,
                         invitation: Bool = false, proposePlayer: Bool = false, gallery: String? = nil,
-                        groupRoster: [Player]? = nil, groupInvitation: JournalData? = nil,
-                        groupStatuses: String? = nil, limitedContacts: Bool = false, connections: String? = nil,
-                        textSize: UIContentSizeCategory? = nil) throws -> XCUIApplication {
+                        roster: [Player]? = nil, groupInvitation: JournalData? = nil,
+                        textSize: UIContentSizeCategory? = nil,
+                        environment: [String: String] = [:]) throws -> XCUIApplication {
         let app = XCUIApplication()
-        let fixture = JournalData(players: groupRoster ?? players, sessions: sessions)
+        let fixture = JournalData(players: roster ?? players, sessions: sessions)
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize.rawValue] }
         app.launchEnvironment = [
@@ -1366,10 +1532,7 @@ final class SessionRecapUITests: XCTestCase {
             "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString
         ]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_ANALYTICS"] = analytics
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_CONNECTIONS"] = connections
-        if groupRoster != nil { app.launchEnvironment["TABLETOP_LEDGER_TEST_GROUP"] = "1" }
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_GROUP_STATUSES"] = groupStatuses
-        if limitedContacts { app.launchEnvironment["TABLETOP_LEDGER_TEST_CONTACTS_ACCESS"] = "limited" }
+        app.launchEnvironment.merge(environment) { current, _ in current }
         if let groupInvitation {
             app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITED_GROUP"] = try JSONEncoder().encode(groupInvitation).base64EncodedString()
         }

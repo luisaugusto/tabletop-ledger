@@ -267,9 +267,9 @@ final class SessionRecapUITests: XCTestCase {
 
     private func openInvitationPreview(in app: XCUIApplication) {
         let preview = app.buttons["preview-invitation"]
-        XCTAssertTrue(preview.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(preview.becomesHittable(within: 8))
         preview.tap()
-        XCTAssertTrue(app.navigationBars["What they’ll see"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["What they’ll see"].appears(within: 5))
     }
 
     func testFirstInviteUsesSavedNameInPreviewsAndRecipientJournal() throws {
@@ -416,7 +416,7 @@ final class SessionRecapUITests: XCTestCase {
                                   winners: [0, 1], photo: boardPhoto())
         let app = try launch(journalWith: [session], analytics: "consent")
         let skip = app.buttons["Skip for now"]
-        XCTAssertTrue(skip.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(skip.becomesHittable(within: 10))
         skip.tap()
         XCTAssertTrue(skip.waitForNonExistence(timeout: 8))
         openSavedSession(session, in: app)
@@ -428,13 +428,13 @@ final class SessionRecapUITests: XCTestCase {
         let summary = "Mosslight Routes. Arden Pike. 72. Co-winner. Wren Bramble-Northwind Hollowell. 72. Co-winner. Sorrel Lane. 65. Mika Flint. No score."
         XCTAssertTrue(image.wait(for: \.label, toEqual: "\(summary) Session photo excluded", timeout: 12),
                       "Expected the rendered recap with its complete photo-off summary")
-        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        XCTAssertTrue(share.becomesHittable(within: 12))
         XCTAssertEqual(includePhoto.value as? String, "0")
 
         // SwiftUI may expose the native switch inside the accessibility row.
         let photoSwitch = includePhoto.switches.firstMatch
         let toggleControl = photoSwitch.exists ? photoSwitch : includePhoto
-        XCTAssertTrue(toggleControl.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(toggleControl.becomesHittable(within: 8))
         toggleControl.tap()
         let photoEnabled = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", "1"), object: includePhoto
@@ -447,7 +447,7 @@ final class SessionRecapUITests: XCTestCase {
         let shareSheet = app.otherElements["ShareSheet.RemoteContainerView"].firstMatch
         XCTAssertTrue(shareSheet.waitForExistence(timeout: 12), "Expected the native iOS share sheet")
         dismissShareSheet(shareSheet, in: app)
-        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected the preview after cancelling the share sheet")
+        XCTAssertTrue(share.becomesHittable(within: 8), "Expected the preview after cancelling the share sheet")
         XCTAssertEqual(includePhoto.value as? String, "1")
         XCTAssertTrue(image.label.hasSuffix(". Session photo included"))
 
@@ -469,7 +469,7 @@ final class SessionRecapUITests: XCTestCase {
         // Launch replaces the running app and verifies the existing scratch file.
         app.launchEnvironment["TABLETOP_LEDGER_VERIFY_JOURNAL"] = "1"
         app.launch()
-        XCTAssertTrue(historyRow(for: session, in: app).wait(for: \.isHittable, toEqual: true, timeout: 15),
+        XCTAssertTrue(historyRow(for: session, in: app).becomesHittable(within: 15),
                       "Expected the seed session after the app verified the saved journal bytes")
         XCTAssertFalse(app.staticTexts["Share analytics?"].exists)
     }
@@ -1370,12 +1370,12 @@ final class SessionRecapUITests: XCTestCase {
 
     private func showInvitations(in app: XCUIApplication) {
         let manage = app.buttons["invite-to-session"]
-        XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(manage.becomesHittable(within: 8))
         manage.tap()
         let send = app.buttons["show-invitation-links"]
-        XCTAssertTrue(send.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(send.becomesHittable(within: 5))
         send.tap()
-        XCTAssertTrue(app.navigationBars["Private links"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Private links"].appears(within: 5))
     }
 
     private func mixedInvitations(accepted: Bool, guestRequest: Bool = false) throws -> XCUIApplication {
@@ -1409,11 +1409,11 @@ final class SessionRecapUITests: XCTestCase {
         let review = app.buttons["group-invitations"]
         app.buttons["add-group-guest"].tap()
         let viewer = app.textFields["group-email"]
-        XCTAssertTrue(viewer.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(viewer.becomesHittable(within: 5))
         viewer.tap()
         viewer.typeText("reed@example.org")
         app.buttons["save-group-guest"].tap()
-        XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(review.becomesHittable(within: 5))
         XCTAssertTrue(review.label.contains("1 invitation"))
     }
 
@@ -2081,7 +2081,7 @@ final class SessionRecapUITests: XCTestCase {
 
     private func openSavedSession(_ session: GameSession, in app: XCUIApplication) {
         let saved = historyRow(for: session, in: app)
-        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 15), "Expected the saved session in History")
+        XCTAssertTrue(saved.becomesHittable(within: 15), "Expected the saved session in History")
         saved.tap()
     }
 
@@ -2090,10 +2090,10 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func openSessionFromAllSessions(_ session: GameSession, in app: XCUIApplication) {
-        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["All Sessions"].appears(within: 8))
         let saved = app.descendants(matching: .any)
             .matching(identifier: "all-sessions-session-\(session.id.uuidString)").firstMatch
-        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(saved.becomesHittable(within: 8))
         saved.tap()
     }
 
@@ -2130,15 +2130,15 @@ final class SessionRecapUITests: XCTestCase {
 
     private func openPreview(in app: XCUIApplication) {
         tapSessionAction("Share recap", in: app)
-        XCTAssertTrue(app.images["recap-preview-image"].waitForExistence(timeout: 12), "Expected the rendered recap preview")
+        XCTAssertTrue(app.images["recap-preview-image"].appears(within: 12), "Expected the rendered recap preview")
         let share = app.buttons["share-recap-image"]
-        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 12), "Expected Share image in the recap preview")
+        XCTAssertTrue(share.becomesHittable(within: 12), "Expected Share image in the recap preview")
     }
 
     private func tapSessionAction(_ title: String, in app: XCUIApplication) {
         app.openSessionActionsMenu()
         let action = app.buttons[title]
-        XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected \(title) in session actions")
+        XCTAssertTrue(action.becomesHittable(within: 8), "Expected \(title) in session actions")
         action.tap()
     }
 

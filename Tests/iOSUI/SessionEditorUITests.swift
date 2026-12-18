@@ -21,7 +21,7 @@ final class SessionEditorUITests: XCTestCase {
         let savedCount = detail.staticTexts["session-photo-count"]
 
         openSession(single, in: app)
-        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "1 attached", timeout: 8))
+        XCTAssertTrue(savedCount.hasLabel("1 attached", within: 8))
         XCTAssertFalse(detail.scrollViews["session-photo-strip"].exists)
         XCTAssertEqual(detail.buttons["Photo 1"].identifier, "session-photo-\(photo.id.uuidString)")
         detail.buttons["Photo 1"].tap()
@@ -37,9 +37,9 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertFalse(savedCount.exists)
         XCTAssertFalse(detail.staticTexts["Session photos"].exists)
         editSession(in: app)
-        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "Optional", timeout: 8))
+        XCTAssertTrue(editorCount.hasLabel("Optional", within: 8))
         editor.buttons["Choose photos"].tap()
-        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
+        XCTAssertTrue(editorCount.hasLabel("2 attached", within: 8))
         let firstPhoto = editor.buttons["Photo 1"]
         let secondPhoto = editor.buttons["Photo 2"]
         let first = firstPhoto.identifier
@@ -52,17 +52,17 @@ final class SessionEditorUITests: XCTestCase {
         let setMain = app.buttons["Set as Main Image"]
         let delete = app.buttons["Delete Image"]
         secondActions.tap()
-        XCTAssertTrue(setMain.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(setMain.becomesHittable(within: 5))
         XCTAssertTrue(delete.isEnabled)
         attachScreenshot(of: app, named: "GH123-Set-Main")
         setMain.tap()
-        XCTAssertTrue(secondPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertTrue(secondPhoto.becomesSelected(within: 5))
         XCTAssertFalse(firstPhoto.isSelected)
         XCTAssertEqual(secondActions.value as? String, "Main image")
         let camera = editor.buttons["Take photo"]
         XCTAssertTrue(camera.wait(for: \.isEnabled, toEqual: true, timeout: 8))
         camera.tap()
-        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
+        XCTAssertTrue(editorCount.hasLabel("3 attached", within: 8))
         let third = editor.buttons["Photo 3"].identifier
         XCTAssertNotEqual(third, second)
         XCTAssertTrue(secondPhoto.isSelected)
@@ -73,7 +73,7 @@ final class SessionEditorUITests: XCTestCase {
         app.tapSaveSession()
         XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.navigationBars[empty.game].waitForExistence(timeout: 8))
-        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
+        XCTAssertTrue(savedCount.hasLabel("3 attached", within: 8))
         XCTAssertEqual(detail.buttons["Photo 1"].identifier, first)
         XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
         XCTAssertEqual(detail.buttons["Photo 3"].identifier, third)
@@ -83,7 +83,7 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["3 of 3"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["Next photo"].isEnabled)
         let previous = app.buttons["Previous photo"]
-        XCTAssertTrue(previous.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(previous.becomesHittable(within: 8))
         previous.tap()
         XCTAssertTrue(app.navigationBars["2 of 3"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["Next photo"].isEnabled)
@@ -94,38 +94,38 @@ final class SessionEditorUITests: XCTestCase {
         app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_JOURNAL_JSON")
         app.launch()
         let recent = recentSession(empty.game, in: app)
-        XCTAssertTrue(recent.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertTrue(recent.becomesHittable(within: 15))
         let rowID = "all-sessions-session-\(empty.id.uuidString)"
         attachScreenshot(of: app, named: "GH123-History")
         let seeAll = app.buttons["See all 2 sessions"]
         reveal(seeAll, in: app)
         seeAll.tap()
         let row = app.descendants(matching: .any).matching(identifier: rowID).firstMatch
-        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(row.becomesHittable(within: 8))
         attachScreenshot(of: app, named: "GH123-All-Sessions")
         row.tap()
 
         // Check the reopened cover, its menu and removal fallback in the same draft.
         // Store regressions exercise non-cover deletion and exact discard-byte preservation.
         editSession(in: app)
-        XCTAssertTrue(secondPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertTrue(secondPhoto.becomesSelected(within: 5))
         XCTAssertEqual(secondPhoto.identifier, second)
         secondActions.tap()
         let current = app.buttons["Currently the Main Image"]
         XCTAssertTrue(current.waitForExistence(timeout: 5))
         XCTAssertFalse(current.isEnabled)
         XCTAssertFalse(setMain.exists)
-        XCTAssertTrue(delete.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(delete.becomesHittable(within: 5))
         attachScreenshot(of: app, named: "GH123-Current-Main")
         delete.tap()
-        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
+        XCTAssertTrue(editorCount.hasLabel("2 attached", within: 8))
         XCTAssertTrue(firstPhoto.isSelected)
         XCTAssertEqual(firstPhoto.identifier, first)
         XCTAssertEqual(secondPhoto.identifier, third)
         discardChanges(in: app)
         XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.navigationBars[empty.game].buttons["session-actions"].firstMatch.waitForExistence(timeout: 8))
-        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
+        XCTAssertTrue(savedCount.hasLabel("3 attached", within: 8))
         XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
     }
 

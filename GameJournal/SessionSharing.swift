@@ -101,6 +101,10 @@ enum SessionInvitation: Identifiable {
     private(set) var checkedOwned = false
     private var verifiedGuests: [String: GuestConnection] = [:]
     private var verifiedRequests: [String: GuestRequest] = [:]
+    private var verifiedAutomatic: [String: AutomaticRequest] = [:]
+    private(set) var sending: Set<UUID> = []
+    private var pendingDeliveries: [AutomaticTarget]
+    private let deliveryURL: URL?
     private var verifiedChoices: Set<String> = []
     private(set) var updatingConnection = false
     var ownerError: String?
@@ -116,7 +120,7 @@ enum SessionInvitation: Identifiable {
         }.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
     }
 
-    var unreadCount: Int { inbox.unreadCount + playerRequests.filter(inbox.isUnread).count }
+    var unreadCount: Int { inbox.unreadCount + playerRequests.filter(inbox.isUnread).count + newRecaps.count }
 
     private let journal: JournalStore
     private let cloud: CloudKitSessionSharing?
@@ -134,6 +138,9 @@ enum SessionInvitation: Identifiable {
     init(journal: JournalStore, containerID: String?, removalsURL: URL? = nil, choiceStore: ParticipationStorage? = nil,
          inboxTransport: InboxTransport? = nil) {
         self.journal = journal
+        let queue = removalsURL?.appendingPathExtension("deliveries")
+        deliveryURL = queue
+        pendingDeliveries = queue.flatMap { try? JSONDecoder().decode([AutomaticTarget].self, from: Data(contentsOf: $0)) } ?? []
         let cloud = containerID.map(CloudKitSessionSharing.init(containerID:))
         self.cloud = cloud
         self.choiceStore = choiceStore ?? cloud
@@ -266,7 +273,165 @@ enum SessionInvitation: Identifiable {
             .sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
-    var inboxActionCount: Int { unreadCount + incomingConnections.count + requestsToReview.count }
+    var inboxActionCount: Int { unreadCount + incomingConnections.count + requestsToReview.count + pendingAutomatic.count }
+
+    var automaticRequests: [AutomaticRequest] {
+        guard connectionsAvailable, !updatingConnection else { return [] }
+        return verifiedAutomatic.values.sorted { $0.id.uuidString < $1.id.uuidString }
+    }
+
+    var pendingAutomatic: [AutomaticRequest] { automaticRequests.filter { $0.status == .pending } }
+    var newRecaps: [ReceivedSession] { received.filter(inbox.isNewRecap) }
+
+    var automaticConnections: [OwnerConnection] {
+        connectionsByPlayer.values.sorted { $0.id.uuidString < $1.id.uuidString }
+    }
+
+    func automaticStatus(_ link: OwnerConnection) -> AutomaticStatus? {
+        guard link.feed != nil, connectionsByPlayer[link.playerID] == link else { return nil }
+        return invitations.automatic[link.requestID]
+    }
+
+    func answerAutomatic(_ snapshot: AutomaticRequest, accept: Bool) async throws {
+        guard let accountID, automaticRequests.contains(snapshot),
+              snapshot.status == .pending || (!accept && snapshot.status == .enabled) else {
+            throw JournalCloudError.conflict
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if cloud == nil {
+            var next = snapshot
+            next.status = accept ? .enabled : .ended
+            let updated = accept ? next : nil
+            guard let key = verifiedAutomatic.first(where: { $0.value == snapshot })?.key else {
+                throw JournalCloudError.conflict
+            }
+            verifiedAutomatic[key] = updated
+            (inboxTransport as? UITestJournal.SyntheticInbox)?.sessions[key]?.automaticRequest = updated
+            if let index = received.firstIndex(where: { $0.id == key }) { received[index].automaticRequest = updated }
+            return
+        }
+        #endif
+        guard let cloud else { throw JournalCloudError.signedOut }
+        try await changeConnection(account: accountID) {
+            try await cloud.answerAutomatic(snapshot, accept: accept, account: accountID)
+        }
+    }
+
+    private var automaticAccount: String? {
+        guard let accountID else { return nil }
+        return cloud?.automaticAccount(accountID) ?? CloudKitSessionSharing.opaqueKey(["synthetic", accountID.recordName])
+    }
+
+    func automaticTargets(in session: GameSession) -> [AutomaticTarget] {
+        guard let account = automaticAccount else { return [] }
+        let connected = connectionsByPlayer
+        return session.entries.compactMap { row in
+            guard let link = connected[row.playerID] else { return nil }
+            return AutomaticTarget(session: session, link: link, status: invitations.automatic[link.requestID], account: account)
+        }
+    }
+
+    func needsExplicitInvitation(in session: GameSession) -> Bool {
+        let players = Set(session.entries.map(\.playerID))
+        return invitations.connections.contains { link in
+            players.contains(link.playerID) && link.feed != nil && automaticStatus(link) == nil
+        }
+    }
+
+    func deliveries(for id: UUID) -> [AutomaticDelivery] {
+        invitations.deliveries.filter { $0.target.sessionID == id }.sorted { $0.id < $1.id }
+    }
+
+    func unconfirmed(for id: UUID) -> [AutomaticTarget] {
+        pendingDeliveries.filter { $0.sessionID == id && $0.account == automaticAccount }
+    }
+
+    private func savePendingDeliveries() {
+        guard let url = deliveryURL else { return }
+        try? JSONEncoder().encode(pendingDeliveries).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func confirmed(_ delivery: AutomaticDelivery) {
+        pendingDeliveries.removeAll { $0 == delivery.target }
+        savePendingDeliveries()
+        if !invitations.deliveries.contains(delivery) { invitations.deliveries.append(delivery) }
+    }
+
+    // The journal save always completes first. Failed deliveries are explicit
+    // retries from that session, never scans of previously logged games.
+    func shareSavedSession(_ id: UUID, with targets: [AutomaticTarget]) {
+        guard !targets.isEmpty, let accountID, let account = automaticAccount,
+              !sending.contains(id), let session = journal.data.sessions.first(where: { $0.id == id }) else { return }
+        let delivered = deliveries(for: id).map(\.target)
+        let pinned = targets.filter { $0.sessionID == id && $0.account == account && !delivered.contains($0) }
+        guard !pinned.isEmpty else { return }
+        for target in pinned where !pendingDeliveries.contains(target) { pendingDeliveries.append(target) }
+        savePendingDeliveries()
+        let generation = accountGeneration
+        sending.insert(id)
+        Task {
+            defer { if accountGeneration == generation { sending.remove(id) } }
+            let verified: CloudKitSessionSharing.OwnerInvitations
+            if let cloud {
+                do { verified = try await cloud.reconcileOwned(in: journal, account: accountID) }
+                catch {
+                    if SessionInbox.accountLost(error), matches(accountID, generation: generation) { accountChanged() }
+                    return
+                }
+            } else { verified = invitations }
+            let confirmedLinks = OwnerConnection.confirmed(verified.connections)
+            for target in pinned {
+                guard matches(accountID, generation: generation), journal.data.sessions.contains(session),
+                      automaticTargets(in: session).contains(target),
+                      let link = connectionsByPlayer[target.playerID], confirmedLinks[target.playerID] == link,
+                      verified.automatic[link.requestID] == .enabled else { continue }
+                #if DEBUG && targetEnvironment(simulator)
+                if cloud == nil {
+                    if !simulateDeliveryFailure, !deliveries(for: id).contains(where: { $0.target == target }) {
+                        let key = AutomaticDelivery.key(account: account, sessionID: id, guest: link.recipient.recordName)
+                        confirmed(AutomaticDelivery(id: key, target: target, shareName: "synthetic",
+                                                    guest: link.recipient.recordName, participant: "guest", proposal: UUID()))
+                    }
+                    continue
+                }
+                #endif
+                guard let cloud else { continue }
+                let source = verified.groupSource(for: link)
+                do {
+                    let receipt = try await cloud.sendAutomatic(target, link: link, groupSource: source,
+                                                               journal: journal, account: accountID)
+                    guard matches(accountID, generation: generation) else { return }
+                    confirmed(receipt)
+                } catch {
+                    if SessionInbox.accountLost(error), matches(accountID, generation: generation) {
+                        accountChanged()
+                        return
+                    }
+                }
+            }
+            guard matches(accountID, generation: generation), cloud != nil else { return }
+            ownerGeneration += 1
+            await worker?.value
+            await refresh()
+        }
+    }
+
+    func revokeAutomatic(_ delivery: AutomaticDelivery) async throws {
+        guard let accountID, !offline, !updatingConnection, invitations.deliveries.contains(delivery) else {
+            throw JournalCloudError.conflict
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if cloud == nil {
+            invitations.deliveries.removeAll { $0 == delivery }
+            return
+        }
+        #endif
+        guard let cloud else { throw JournalCloudError.unavailable }
+        try await changeConnection(account: accountID) {
+            try await cloud.revokeAutomatic(delivery, account: accountID)
+        }
+    }
+
 
     var guestRequests: [GuestRequest] {
         guard connectionsAvailable, !updatingConnection else { return [] }
@@ -310,13 +475,20 @@ enum SessionInvitation: Identifiable {
         }
     }
 
-    enum OwnerAction { case manage, askFromInbox, dismissSuggestion }
+    enum OwnerAction: Equatable {
+        case manage, askFromInbox, dismissSuggestion, automatic(AutomaticAction)
+
+        var fromSuggestion: Bool { self == .askFromInbox || self == .dismissSuggestion }
+    }
 
     func updateConnection(_ snapshot: OwnerConnection, action: OwnerAction = .manage, approve: Bool? = nil) async throws {
         guard let accountID, ownerConnections.contains(snapshot), (snapshot.state == .requested) == (approve != nil),
-              action == .manage || inboxSuggestions.contains(snapshot),
+              !action.fromSuggestion || inboxSuggestions.contains(snapshot),
               snapshot.state != .requested || requestsToReview.contains(snapshot),
               snapshot.state != .available || connectionCandidates.contains(snapshot) else {
+            throw JournalCloudError.conflict
+        }
+        if case .automatic = action, connectionsByPlayer[snapshot.playerID] != snapshot {
             throw JournalCloudError.conflict
         }
         let key = suggestionKey(snapshot, sender: accountID)
@@ -328,7 +500,15 @@ enum SessionInvitation: Identifiable {
             inbox.handled([key])
             if action == .dismissSuggestion { return }
             var updated = snapshot
-            if approve == true {
+            if case .automatic(let command) = action {
+                var grant = AutomaticGrant(connection: snapshot.requestID)
+                if command == .offer {
+                    grant.offer = .init(id: UUID(), url: URL(string: "https://example.invalid")!)
+                    grant.shareName = "synthetic-feed"
+                }
+                updated.nomination.automatic = grant
+                invitations.automatic[snapshot.requestID] = command == .offer ? .pending : nil
+            } else if approve == true {
                 updated.state = .connected
             } else {
                 updated.state = snapshot.state == .available ? .pending : .available
@@ -348,8 +528,11 @@ enum SessionInvitation: Identifiable {
             let links = latest.connections
             let handled = latest.handledSuggestions.contains(key)
             guard self.accountID == accountID, !offline, links.contains(snapshot),
-                  action == .manage || !handled,
+                  !action.fromSuggestion || !handled,
                   snapshot.state != .available || OwnerConnection.candidates(links).contains(snapshot) else {
+                throw JournalCloudError.conflict
+            }
+            if case .automatic = action, OwnerConnection.confirmed(links)[snapshot.playerID] != snapshot {
                 throw JournalCloudError.conflict
             }
             try await cloud.updateConnection(snapshot, groupSource: latest.groupSource(for: snapshot),
@@ -402,6 +585,7 @@ enum SessionInvitation: Identifiable {
         checkedOwned = false
         verifiedGuests = [:]
         verifiedRequests = [:]
+        verifiedAutomatic = [:]
     }
 
     func connectivityChanged(connected: Bool) async {
@@ -482,6 +666,11 @@ enum SessionInvitation: Identifiable {
                 let active = latestOwned.connections.filter { $0.state != .available }
                 inbox.handled(latestOwned.handledSuggestions.union(active.map { suggestionKey($0, sender: account) }))
                 if invitations != latestOwned { invitations = latestOwned }
+                if !pendingDeliveries.isEmpty {
+                    for delivery in latestOwned.deliveries where pendingDeliveries.contains(delivery.target) {
+                        confirmed(delivery)
+                    }
+                }
                 checkedOwned = true
             }
             if checkedOwned, connectionsAvailable {
@@ -508,6 +697,7 @@ enum SessionInvitation: Identifiable {
             if !checkedReceived {
                 verifiedGuests = [:]
                 verifiedRequests = [:]
+                verifiedAutomatic = [:]
             }
             if SessionInbox.accountLost(error) { setAccount(nil) }
         }
@@ -528,6 +718,7 @@ enum SessionInvitation: Identifiable {
             if revision == receivedGeneration, matches(account, generation: generation) {
                 verifiedGuests = [:]
                 verifiedRequests = [:]
+                verifiedAutomatic = [:]
             }
             // A temporary read error in the shared database need not delay owner removals.
             if SessionInbox.accountLost(error) { throw error }
@@ -578,6 +769,7 @@ enum SessionInvitation: Identifiable {
             guard matches(account, generation: generation), !offline, current.id == item.id,
                   received.contains(item) else { throw JournalCloudError.conflict }
             setVerifiedSession(current)
+            if current.feed != nil { inbox.markRead(current.id) }
         } catch {
             if matches(account, generation: generation) {
                 if SessionInbox.accountLost(error) { accountChanged() }
@@ -586,6 +778,7 @@ enum SessionInvitation: Identifiable {
                         receivedGeneration += 1
                         verifiedGuests[item.id] = nil
                         verifiedRequests[item.id] = nil
+                        verifiedAutomatic[item.id] = nil
                         updateVisible(received.filter { $0.id != item.id })
                     }
                     inbox.failed(error)
@@ -690,6 +883,12 @@ enum SessionInvitation: Identifiable {
     }
 
     @ObservationIgnored var simulatedOwnerRefresh: (() -> Void)?
+
+    var simulateDeliveryFailure = false
+    func simulateAutomatic(_ status: AutomaticStatus, for id: UUID) {
+        precondition(cloud == nil)
+        invitations.automatic[id] = status
+    }
 
     func simulateOwner(_ sessionID: UUID, photoCount: Int?, connections: [OwnerConnection] = [],
                        group: InvitationGroup? = nil, statuses: [UUID: InvitationStatus] = [:],
@@ -931,6 +1130,7 @@ enum SessionInvitation: Identifiable {
             verifiedGuests[session.id] = nil
         }
         verifiedRequests[session.id] = verifiedRequest(session)
+        verifiedAutomatic[session.id] = session.automaticRequest
         updateVisible(received.filter { $0.id != session.id } + [session])
     }
 
@@ -951,6 +1151,8 @@ enum SessionInvitation: Identifiable {
             return link
         }
         if verifiedGuests != connections { verifiedGuests = connections }
+        let automatic = unique.compactMapValues(\.automaticRequest)
+        if verifiedAutomatic != automatic { verifiedAutomatic = automatic }
         let requests = unique.compactMapValues(verifiedRequest)
         if verifiedRequests != requests { verifiedRequests = requests }
         updateVisible(Array(unique.values))
@@ -987,6 +1189,7 @@ enum SessionInvitation: Identifiable {
         verifiedChoices = []
         ownerGeneration += 1
         invitations = .init()
+        sending = []
         reviewedRequests = []
         checkedOwned = false
         setReceived([])

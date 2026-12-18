@@ -1073,9 +1073,9 @@ final class SessionRecapUITests: XCTestCase {
         app.tabBars.buttons["History"].tap()
         XCTAssertTrue(app.buttons["See all 2 sessions"].waitForExistence(timeout: 8))
         XCTAssertFalse(recent.exists)
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITATION"] = nil
-        app.launch()
-        XCTAssertTrue(app.buttons["See all 2 sessions"].waitForExistence(timeout: 15))
+        // The hosted received-session lifecycle test verifies exact journal
+        // bytes and retries with the same recap. Relaunching with the invitation
+        // fixture disabled just renders the same two private rows again.
     }
 
     private func groupJournal() -> JournalData {

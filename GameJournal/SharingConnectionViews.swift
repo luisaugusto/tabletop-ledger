@@ -14,6 +14,9 @@ struct OwnerConnectionPrompt: View {
 
     var body: some View {
         // Individually addressed guests have controls on their own invitation rows.
+        if let request = sharing.requestsToReview.first(where: { $0.sessionID == session.id && $0.guestID == nil }) {
+            OwnerRequestCard(sharing: sharing, link: request)
+        }
         if let link = sharing.candidate(for: session), !dismissed.contains(link.id) {
             OwnerConnectionCard(sharing: sharing, link: link, session: session, inSession: true) {
                 dismissed.insert(link.id)
@@ -234,9 +237,9 @@ struct GuestConnectionPrompt: View {
     }
 }
 
-private let connectionSecondary = Theme.ink.opacity(0.76)
+let connectionSecondary = Theme.ink.opacity(0.76)
 
-private var guestDate: Date.FormatStyle {
+var guestDate: Date.FormatStyle {
     var style = Date.FormatStyle.dateTime.month().day().year()
     style.timeZone = .gmt
     return style
@@ -248,7 +251,7 @@ private func rowSummary(index: Int, score: String?, winner: Bool) -> Text {
     return winner ? Text("Player \(row) · \(value) · Winner") : Text("Player \(row) · \(value)")
 }
 
-private extension View {
+extension View {
     func connectionPanel(highlighted: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20)
         return self
@@ -263,7 +266,7 @@ private extension View {
     }
 }
 
-private struct ConnectionHeading<Status: View>: View {
+struct ConnectionHeading<Status: View>: View {
     let title: Text
     @ViewBuilder let status: () -> Status
 
@@ -292,6 +295,8 @@ private struct ConnectionHeader: View {
             switch state {
             case .available:
                 Label("Private invite accepted", systemImage: "checkmark.circle")
+            case .requested:
+                Label("Needs your reply", systemImage: "link")
             case .pending:
                 Label("Pending", systemImage: "clock")
                     .foregroundStyle(Color(red: 0.44, green: 0.27, blue: 0.07))
@@ -305,7 +310,7 @@ private struct ConnectionHeader: View {
     }
 }
 
-private struct ConnectionActions: View {
+struct ConnectionActions: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let secondary: LocalizedStringKey
     let primary: LocalizedStringKey
@@ -381,6 +386,10 @@ struct SharingConnectionsView: View {
 
     @ViewBuilder private func sections(_ sharing: SessionSharing) -> some View {
         let incoming = sharing.incomingConnections
+        let toReview = sharing.requestsToReview
+        let requests = sharing.guestRequests
+        let outgoing = requests.filter { $0.state == .pending }
+        let remembered = requests.filter { $0.state == .connected }
         let candidates = sharing.playersToAsk
         let owners = sharing.ownerConnections
         let sent = owners.filter { $0.state == .pending }
@@ -388,53 +397,79 @@ struct SharingConnectionsView: View {
         let guests = sharing.guestConnections.values.filter(\.accepted).sorted { $0.day > $1.day }
         if sharing.updatingConnection {
             ProgressView("Updating connection…")
-        } else if owners.isEmpty && guests.isEmpty && incoming.isEmpty {
+        } else if owners.isEmpty && guests.isEmpty && incoming.isEmpty && outgoing.isEmpty && remembered.isEmpty {
             Text(sharing.checkedOwned ? "No sharing connections yet." : "Sharing connections are unavailable. Check iCloud and try again.")
         }
-        if !incoming.isEmpty {
+        if !incoming.isEmpty || !toReview.isEmpty {
             section("Needs your reply") {
+                ForEach(toReview) { request in
+                    OwnerRequestCard(sharing: sharing, link: request)
+                }
                 ForEach(incoming) { link in
                     GuestConnectionPrompt(sharing: sharing, link: link, includesRecap: true)
                 }
             }
         }
         ownerSection("Players you can ask", candidates, sharing)
-        ownerSection("Sent requests", sent, sharing)
-        if (!incoming.isEmpty || !candidates.isEmpty || !sent.isEmpty) && (!connected.isEmpty || !guests.isEmpty) {
+        if !sent.isEmpty || !outgoing.isEmpty {
+            section("Sent requests") {
+                ForEach(outgoing) { request in
+                    GuestRequestControl(sharing: sharing, request: request)
+                }
+                ownerCards(sent, sharing)
+            }
+        }
+        if (!incoming.isEmpty || !toReview.isEmpty || !candidates.isEmpty || !sent.isEmpty || !outgoing.isEmpty) &&
+            (!connected.isEmpty || !guests.isEmpty || !remembered.isEmpty) {
             Divider()
         }
         ownerSection("Players you invite", connected, sharing)
-        if !guests.isEmpty {
+        if !guests.isEmpty || !remembered.isEmpty {
             section("People who invite you") {
-                ForEach(guests) { link in
-                    let title = link.ownerName.map { Text($0) } ?? Text("Owner of \(link.game)")
-                    VStack(alignment: .leading, spacing: 10) {
-                        ConnectionHeader(title: title, state: .connected)
-                        Text("\(link.game) · \(link.day, format: guestDate)").font(.subheadline.weight(.medium))
-                        Text("You connected as \(link.player.displayName)").font(.subheadline)
-                            .foregroundStyle(connectionSecondary)
-                        EndConnectionButton(title: title, pending: false) {
-                            Task {
-                                do { try await sharing.answerConnection(link, connect: false) }
-                                catch { sharing.reportOwnerError(error) }
-                            }
-                        }
+                ForEach(remembered) { request in
+                    guestCard(sharing, owner: request.ownerName, game: request.context.game,
+                              day: request.context.day, player: request.context.player.displayName) {
+                        try await sharing.changeGuestRequest(request)
                     }
-                    .connectionPanel()
-                    .disabled(sharing.updatingConnection)
+                }
+                ForEach(guests) { link in
+                    guestCard(sharing, owner: link.ownerName, game: link.game, day: link.day,
+                              player: link.player.displayName) {
+                        try await sharing.answerConnection(link, connect: false)
+                    }
                 }
             }
         }
     }
 
+    private func guestCard(_ sharing: SessionSharing, owner: String?, game: String, day: Date,
+                           player: String, disconnect: @escaping () async throws -> Void) -> some View {
+        let title = owner.map { Text($0) } ?? Text("Owner of \(game)")
+        return VStack(alignment: .leading, spacing: 10) {
+            ConnectionHeader(title: title, state: .connected)
+            Text("\(game) · \(day, format: guestDate)").font(.subheadline.weight(.medium))
+            Text("You connected as \(player)").font(.subheadline).foregroundStyle(connectionSecondary)
+            EndConnectionButton(title: title, pending: false) {
+                Task {
+                    do { try await disconnect() }
+                    catch { sharing.reportOwnerError(error) }
+                }
+            }
+        }
+        .connectionPanel()
+        .disabled(sharing.updatingConnection)
+    }
+
     @ViewBuilder private func ownerSection(_ title: LocalizedStringKey, _ links: [OwnerConnection], _ sharing: SessionSharing) -> some View {
         if !links.isEmpty {
-            section(title) {
-                ForEach(links) { link in
-                    if let session = journal.data.sessions.first(where: { $0.id == link.sessionID }) {
-                        OwnerConnectionCard(sharing: sharing, link: link, session: session)
-                    }
-                }
+            section(title) { ownerCards(links, sharing) }
+        }
+    }
+
+    private func ownerCards(_ links: [OwnerConnection], _ sharing: SessionSharing) -> some View {
+        ForEach(links) { link in
+            if let session = journal.data.sessions.first(where: { $0.id == link.sessionID }) {
+                OwnerConnectionCard(sharing: sharing, link: link, session: session)
             }
         }
     }

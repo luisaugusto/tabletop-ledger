@@ -304,7 +304,7 @@ struct SharedRecapCard: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color(red: 0.45, green: 0.30, blue: 0.10))
             }
-            if recap.proposal?.row == index, linking?.counted != true {
+            if recap.proposal?.row == index, linking?.showsYou != true {
                 SharingLabel(String(localized: "Suggested for you"), icon: "person.crop.circle")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.forest)
@@ -370,25 +370,28 @@ struct ReceivedSessionView: View {
                 let links = sharing.playerLinks(for: session)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        SharingLabel(String(localized: "Read-only session"), icon: "eye")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.forest)
+                        PlayerRequestHeader(session: session, sharing: sharing)
                         SharedRecapCard(recap: session.recap, linking: RecapLinkControls(
-                            links: links, roster: journal.data.players, counted: counted
+                            links: links, roster: journal.data.players, showsYou: counted || session.matchApproved
                         ) { row in
                             editingLink = .init(session: session, row: row, previous: links.players[row])
                         })
                         if let link = sharing.incomingConnections.first(where: { $0.id == id }) {
                             GuestConnectionPrompt(sharing: sharing, link: link)
+                        } else if let request = sharing.guestRequests.first(where: { $0.id == id }) {
+                            GuestRequestControl(sharing: sharing, request: request)
                         }
+                        GuestRequestStatus(session: session, sharing: sharing)
                         if let participation {
-                            ParticipationCard(participation: participation, sharing: sharing)
+                            ParticipationCard(participation: participation, sharing: sharing, approved: session.matchApproved)
                                 .id(participation.proposal.id)
                         }
                         if !links.keys.isEmpty {
                             Label {
                                 if counted {
                                     Text("Only you can see your links. Each linked player counts once in Most played with.")
+                                } else if session.matchRoute != nil {
+                                    Text("Only you can see your links to saved players.")
                                 } else {
                                     Text("Your links are private. View-only sessions don’t count in your stats.")
                                 }
@@ -461,6 +464,7 @@ private struct ParticipationCard: View {
     @Environment(\.calendar) private var calendar
     let participation: SharedParticipation
     let sharing: SessionSharing
+    let approved: Bool
     @State private var reviewing = false
     @State private var duplicate: SharedParticipation?
     @State private var saving = false
@@ -480,20 +484,27 @@ private struct ParticipationCard: View {
             } else if participation.choice?.included == false && !reviewing {
                 Label("View only", systemImage: "eye").font(.headline)
                 Text("This session doesn’t count in your stats.").font(.subheadline)
-                statsAction("Review suggested player", icon: "person.text.rectangle",
+                statsAction(approved ? "Review stats choice" : "Review suggested player", icon: "person.text.rectangle",
                             hint: "Your stats won’t change until you confirm.", identifier: "review-player") {
                     reviewing = true
                 }
             } else {
-                Text("Did you play as \(participation.player.displayName)?")
-                    .font(.title3.bold())
-                    .accessibilityAddTraits(.isHeader)
-                let row = participation.proposal.row + 1
-                let score = participation.player.score.map { String(localized: "Score \($0)") } ?? String(localized: "No score")
-                Text("Player \(row) · \(score) · \(participation.play.resultLabel)")
-                    .font(.subheadline.weight(.medium))
-                Text("Your stats won’t change unless you confirm. Your choice stays private.")
-                    .font(.subheadline)
+                if approved {
+                    Label("Match approved", systemImage: "checkmark.circle.fill")
+                        .font(.headline).accessibilityAddTraits(.isHeader)
+                    Text("Your stats haven’t changed. Only you can see your choice.")
+                        .font(.subheadline).foregroundStyle(Theme.ink.opacity(0.86))
+                } else {
+                    Text("Did you play as \(participation.player.displayName)?")
+                        .font(.title3.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    let row = participation.proposal.row + 1
+                    let score = participation.player.score.map { String(localized: "Score \($0)") } ?? String(localized: "No score")
+                    Text("Player \(row) · \(score) · \(participation.play.resultLabel)")
+                        .font(.subheadline.weight(.medium))
+                    Text("Your stats won’t change unless you confirm. Your choice stays private.")
+                        .font(.subheadline)
+                }
                 if !participation.matches.isEmpty {
                     Label("You logged the same game that day.", systemImage: "exclamationmark.triangle")
                         .font(.subheadline.weight(.semibold))
@@ -506,7 +517,8 @@ private struct ParticipationCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("count-shared-session")
-                Button("Keep view only") { save(participation, include: false) }
+                Button(approved ? "Don’t count" : "Keep view only") { save(participation, include: false) }
+                    .font(approved ? .headline : .body)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityIdentifier("decline-participation")
             }

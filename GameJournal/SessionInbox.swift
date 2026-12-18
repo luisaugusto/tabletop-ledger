@@ -14,6 +14,7 @@ struct InboxInvitation: Identifiable, Equatable {
 struct InboxSnapshot {
     var invitations: [InboxInvitation] = []
     var incomplete = false
+    var deliveries: [String: PlayerRequestDelivery] = [:]
 }
 
 @MainActor protocol InboxTransport {
@@ -23,12 +24,18 @@ struct InboxSnapshot {
     func verifyRecap(_ item: ReceivedSession, account: CKRecord.ID) async throws -> ReceivedSession
     func received(previous: [ReceivedSession], account: CKRecord.ID) async throws -> [ReceivedSession]
     func answerConnection(_ expected: GuestConnection, connect: Bool, account: CKRecord.ID) async throws
+    func changeRequest(in session: ReceivedSession, offer: UUID?, account: CKRecord.ID) async throws -> ReceivedSession
+    func playerRequests(_ deliveries: [String: PlayerRequestDelivery], owned: CloudKitSessionSharing.OwnerInvitations,
+                        journal: JournalStore, account: CKRecord.ID) async throws -> [PlayerRequest]
+    func answerRequest(_ request: PlayerRequest, approve: Bool, journal: JournalStore,
+                       account: CKRecord.ID) async throws
 }
 
 @MainActor @Observable final class SessionInbox {
     enum Status { case checking, ready, signedOut, retry, withdrawn }
     private(set) var pending: [InboxInvitation] = []
     private(set) var status: Status = .checking
+    private(set) var deliveries: [String: PlayerRequestDelivery] = [:]
     private var opened: Set<String>
     private let readURL: URL?
     private var revision = 0
@@ -51,6 +58,7 @@ struct InboxSnapshot {
     }
 
     var unreadCount: Int { pending.filter(isUnread).count }
+    func isUnread(_ item: PlayerRequest) -> Bool { !opened.contains(item.id) }
     func isUnread(_ item: InboxInvitation) -> Bool { !opened.contains(item.id) }
 
     func markRead(_ id: String) {
@@ -85,6 +93,7 @@ struct InboxSnapshot {
     func reset(_ next: Status) {
         revision += 1
         pending = []
+        deliveries = [:]
         status = next
     }
 
@@ -93,6 +102,10 @@ struct InboxSnapshot {
         do {
             let incoming = try await transport.invitations(account: account)
             guard start == revision, !Task.isCancelled else { return }
+            let addressed = incoming.deliveries.filter { id, message in
+                message.address.id == id && message.address.recipient == account.recordName
+            }
+            if deliveries != addressed { deliveries = addressed }
             let seen = accepted()
             let eligible = incoming.invitations.filter { $0.address.recipient == account.recordName && !seen.contains($0.recapID) }
             let unique = Dictionary(eligible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

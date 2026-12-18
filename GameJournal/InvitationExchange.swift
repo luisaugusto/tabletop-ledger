@@ -25,17 +25,25 @@ struct InvitationAddress: Equatable {
     }
 
     func seal(_ url: URL, for publicKey: Data) throws -> Data {
-        let key = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: publicKey)
-        var sender = try HPKE.Sender(recipientKey: key, ciphersuite: .Curve25519_SHA256_ChachaPoly, info: context)
-        return try sender.encapsulatedKey + sender.seal(Data(url.absoluteString.utf8))
+        try sealData(Data(url.absoluteString.utf8), for: publicKey)
     }
 
-    func open(_ bytes: Data, using key: Curve25519.KeyAgreement.PrivateKey) throws -> URL {
+    func sealData(_ bytes: Data, for publicKey: Data) throws -> Data {
+        let key = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: publicKey)
+        var sender = try HPKE.Sender(recipientKey: key, ciphersuite: .Curve25519_SHA256_ChachaPoly, info: context)
+        return try sender.encapsulatedKey + sender.seal(bytes)
+    }
+
+    func openData(_ bytes: Data, using key: Curve25519.KeyAgreement.PrivateKey) throws -> Data {
         // The suite's encapsulated X25519 key is 32 bytes.
         guard (49...8192).contains(bytes.count) else { throw JournalCloudError.invalidRecord }
         var receiver = try HPKE.Recipient(privateKey: key, ciphersuite: .Curve25519_SHA256_ChachaPoly,
                                           info: context, encapsulatedKey: bytes.prefix(32))
-        let plaintext = try receiver.open(bytes.dropFirst(32))
+        return try receiver.open(bytes.dropFirst(32))
+    }
+
+    func open(_ bytes: Data, using key: Curve25519.KeyAgreement.PrivateKey) throws -> URL {
+        let plaintext = try openData(bytes, using: key)
         guard let value = String(data: plaintext, encoding: .utf8), let url = URL(string: value),
               url.scheme == "https", let host = url.host, host == "icloud.com" || host.hasSuffix(".icloud.com"),
               url.user == nil, url.password == nil, url.port == nil else { throw JournalCloudError.invalidRecord }
@@ -56,8 +64,8 @@ struct InvitationAddress: Equatable {
 extension CloudKitSessionSharing {
     static let dispatchType = "LedgerInboxDispatch"
     static let dispatchField = "shareName"
-    private static let messageType = "LedgerInboxEnvelope"
-    private static let publicKeyField = "ledgerInboxKeyV1"
+    static let messageType = "LedgerInboxEnvelope"
+    static let publicKeyField = "ledgerInboxKeyV1"
 
     // Only the two explicitly addressed creation flows enqueue work. This
     // unshared sibling commits with the share and survives interrupted delivery.
@@ -262,7 +270,7 @@ extension CloudKitSessionSharing {
 }
 
 extension CloudKitSessionSharing: InboxTransport {
-    private func inboxKey(account: CKRecord.ID) async throws -> Curve25519.KeyAgreement.PrivateKey {
+    func inboxKey(account: CKRecord.ID) async throws -> Curve25519.KeyAgreement.PrivateKey {
         let id = CKRecord.ID(recordName: "inbox-" + Self.opaqueKey([containerID, account.recordName]))
         let database = container.privateCloudDatabase
         let key: Curve25519.KeyAgreement.PrivateKey
@@ -313,6 +321,12 @@ extension CloudKitSessionSharing: InboxTransport {
                       let bytes = record["sealedURL"] as? Data else { continue }
                 let address = InvitationAddress(container: containerID, sender: creator.recordName,
                                                 recipient: account.recordName, id: id.recordName)
+                if id.recordName.hasPrefix("match-") {
+                    if let intent = try? PlayerRequestEnvelope.open(bytes, address: address, key: key) {
+                        snapshot.deliveries[address.id] = PlayerRequestDelivery(address: address, intent: intent)
+                    }
+                    continue
+                }
                 guard let url = try? address.open(bytes, using: key) else { continue }
                 references.append((address, url, date))
             }

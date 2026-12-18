@@ -45,7 +45,7 @@ enum SessionCreationSource: String, Encodable {
 
 // Editor-only attribution. The event carries no query, title or catalog identity.
 enum GameNameEntry: Equatable {
-    enum Outcome: String {
+    enum Outcome: String, CaseIterable {
         case notSearched = "not_searched"
         case pending, unavailable
         case rateLimited = "rate_limited"
@@ -130,12 +130,100 @@ struct FeatureAdoption: Equatable {
     }
 }
 
+enum EditorStage: String, CaseIterable {
+    case gameLookup = "game_lookup"
+    case players, scoring, review
+}
+
+enum UsageSurface: String, CaseIterable {
+    case inbox, recap
+    case inviteLink = "invite_link"
+    case connections = "sharing_connections"
+}
+
+enum InviteFailure: String, CaseIterable {
+    case account, offline, unavailable, conflict, invalid, unknown
+
+    init(_ error: Error) {
+        switch error as? JournalCloudError {
+        case .signedOut, .accountChanged: self = .account
+        case .offline: self = .offline
+        case .unavailable: self = .unavailable
+        case .conflict: self = .conflict
+        case .invalidRecord: self = .invalid
+        default: self = .unknown
+        }
+    }
+}
+
+enum RequestKind: String, CaseIterable {
+    case connection
+    case playerMatch = "player_match"
+}
+enum RequestAction: String, CaseIterable {
+    case requested, approved, accepted, declined, withdrawn, disconnected
+}
+enum UsagePrompt: String, CaseIterable {
+    case sync
+    case displayName = "display_name"
+}
+enum PromptAction: String, CaseIterable {
+    case shown, accept, skip, cancel
+    case continued = "continue"
+}
+
+enum FilterType: String, CaseIterable {
+    case game, outcome, player, date, shared
+}
+
+extension SessionFilters {
+    var activeTypes: [FilterType] {
+        var types: [FilterType] = []
+        if gameTitle != nil { types.append(.game) }
+        if outcome != nil { types.append(.outcome) }
+        if playerID != nil { types.append(.player) }
+        if playDate != nil { types.append(.date) }
+        if sharedOnly { types.append(.shared) }
+        return types
+    }
+}
+
+// One lifetime per presented editor, including when a child sheet covers it.
+struct EditorUsage {
+    private var started = false
+    private var finished = false
+    var stage: EditorStage = .gameLookup
+
+    mutating func start(new: Bool, source: SessionCreationSource) -> ProductEvent? {
+        guard !started else { return nil }
+        started = true
+        return new ? .draftStarted(source) : nil
+    }
+
+    mutating func finish(selected: Bool, outcome: GameNameEntry.Outcome) -> ProductEvent? {
+        guard !finished else { return nil }
+        finished = true
+        return .catalogSummary(selected ? nil : outcome)
+    }
+}
+
 enum ProductEvent: Equatable {
+    case inviteCreated
+    case inviteShareCompleted
+    case inviteAcceptance(UsageSurface, InviteFailure?)
+    case receivedRecapOpened
+    case receivedStats(Bool)
+    case request(RequestKind, RequestAction, UsageSurface)
+    case draftStarted(SessionCreationSource)
+    case catalogSummary(GameNameEntry.Outcome?) // nil denotes a catalog selection
+    case expansionSelected(catalog: Bool)
+    case filtersApplied([FilterType])
+    case prompt(UsagePrompt, PromptAction)
     case featureAdoption(FeatureAdoption)
     case profileNameChanged
     case sessionCreated(source: SessionCreationSource, scoreMode: ScoreFormat, gameName: GameNameEntry, catalogLinked: Bool)
     case playAgainUsed
-    case sessionEditorDiscarded(source: SessionCreationSource)
+    case sessionEditorDiscarded(source: SessionCreationSource, stage: EditorStage? = nil)
     case recapShareCompleted
 }
 
@@ -171,6 +259,36 @@ struct ProductAnalytics {
 }
 
 extension ProductEvent {
+    static let usageFields: [String: [String: [String]]] = [
+        "private_invite_created": [:], "private_invite_share_completed": [:], "received_recap_opened": [:],
+        "private_invite_acceptance": ["surface": ["inbox", "invite_link"], "outcome": ["accepted", "failed"],
+                                      "failure_category": InviteFailure.allCases.map { $0.rawValue }],
+        "received_stats_changed": ["state": ["enabled", "disabled"]],
+        "sharing_request": ["kind": RequestKind.allCases.map { $0.rawValue },
+                            "action": RequestAction.allCases.map { $0.rawValue },
+                            "surface": UsageSurface.allCases.map { $0.rawValue }],
+        "session_draft_started": ["source": ["manual", "play_again"]],
+        "session_editor_discarded": ["source": ["manual", "play_again"], "stage": EditorStage.allCases.map { $0.rawValue }],
+        "catalog_search_summary": ["outcome": GameNameEntry.Outcome.allCases.map { $0.rawValue } + ["selected"]],
+        "expansion_selected": ["source": ["manual", "catalog"]],
+        "session_filters_applied": [:],
+        "feature_prompt": ["kind": UsagePrompt.allCases.map { $0.rawValue },
+                           "action": PromptAction.allCases.map { $0.rawValue }]
+    ]
+
+    static func usageProperties(_ name: String, _ input: [String: Any]) -> [String: Any] {
+        if name == "session_filters_applied" {
+            let raw = input["filter_types"] as? [String] ?? []
+            let types = FilterType.allCases.filter { raw.contains($0.rawValue) }
+            return ProductEvent.filtersApplied(types).sdkCapture.properties
+        }
+        var result: [String: Any] = [:]
+        for (key, allowed) in usageFields[name] ?? [:] {
+            if let value = input[key] as? String, allowed.contains(value) { result[key] = value }
+        }
+        return result
+    }
+
     var sdkCapture: (name: String, properties: [String: Any]) {
         switch self {
         case let .featureAdoption(state):
@@ -183,8 +301,33 @@ extension ProductEvent {
             ) { _, value in value })
         case .playAgainUsed:
             ("play_again_used", [:])
-        case let .sessionEditorDiscarded(source):
-            ("session_editor_discarded", ["source": source.rawValue])
+        case let .sessionEditorDiscarded(source, stage):
+            ("session_editor_discarded", ["source": source.rawValue].merging(
+                stage.map { ["stage": $0.rawValue] } ?? [:]) { _, value in value })
+        case .inviteCreated:
+            ("private_invite_created", [:])
+        case .inviteShareCompleted:
+            ("private_invite_share_completed", [:])
+        case let .inviteAcceptance(surface, failure):
+            ("private_invite_acceptance", ["surface": surface.rawValue,
+                "outcome": failure == nil ? "accepted" : "failed"].merging(
+                    failure.map { ["failure_category": $0.rawValue] } ?? [:]) { _, value in value })
+        case .receivedRecapOpened:
+            ("received_recap_opened", [:])
+        case let .receivedStats(enabled):
+            ("received_stats_changed", ["state": enabled ? "enabled" : "disabled"])
+        case let .request(kind, action, surface):
+            ("sharing_request", ["kind": kind.rawValue, "action": action.rawValue, "surface": surface.rawValue])
+        case let .draftStarted(source):
+            ("session_draft_started", ["source": source.rawValue])
+        case let .catalogSummary(outcome):
+            ("catalog_search_summary", ["outcome": outcome?.rawValue ?? "selected"])
+        case let .expansionSelected(catalog):
+            ("expansion_selected", ["source": catalog ? "catalog" : "manual"])
+        case let .filtersApplied(types):
+            ("session_filters_applied", ["filter_count": types.count, "filter_types": types.map { $0.rawValue }])
+        case let .prompt(prompt, action):
+            ("feature_prompt", ["kind": prompt.rawValue, "action": action.rawValue])
         case .recapShareCompleted:
             ("recap_share_completed", [:])
         }
@@ -244,7 +387,7 @@ private final class PostHogConsentSink: AnalyticsSink {
                 "score_format_changed", "score_category_added", "session_recap_opened",
                 "session_recap_share_tapped", "recap_share_completed", "session_filters_applied", "profile_name_changed"
             ]
-            guard issuedEvents.contains(event.event) else { return nil }
+            guard issuedEvents.contains(event.event) || ProductEvent.usageFields[event.event] != nil else { return nil }
             let keys: Set<String> = [
                 "$lib", "$lib_version", "$app_version", "$app_build", "$os_name", "$os_version",
                 "$screen_name", "from_background", "source", "score_mode", "is_edit", "player_count",
@@ -253,6 +396,9 @@ private final class PostHogConsentSink: AnalyticsSink {
                 "$exception_list", "$exception_level", "$exception_source", "$debug_images"
             ]
             var properties = event.properties.filter { keys.contains($0.key) }
+            if ProductEvent.usageFields[event.event] != nil {
+                properties = ProductEvent.usageProperties(event.event, event.properties)
+            }
             if event.event == FeatureAdoption.eventName {
                 guard let state = FeatureAdoption.sanitizedProperties(event.properties) else { return nil }
                 properties = state

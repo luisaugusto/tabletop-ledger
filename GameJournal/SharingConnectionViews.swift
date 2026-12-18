@@ -90,7 +90,7 @@ private struct OwnerConnectionCard: View {
 
     private func update() {
         Task {
-            do { try await sharing.updateConnection(link) }
+            do { try await sharing.updateConnection(link, surface: inSession ? .recap : .connections) }
             catch { sharing.reportOwnerError(error) }
         }
     }
@@ -136,7 +136,7 @@ struct InboxOwnerConnection: View {
 
     private func update(_ action: SessionSharing.OwnerAction = .manage) {
         Task {
-            do { try await sharing.updateConnection(link, action: action) }
+            do { try await sharing.updateConnection(link, action: action, surface: .inbox) }
             catch { sharing.reportOwnerError(error) }
         }
     }
@@ -168,6 +168,7 @@ private struct InboxConnectionContext: View {
 }
 
 struct GuestConnectionPrompt: View {
+    var surface: UsageSurface = .recap
     let sharing: SessionSharing
     let link: GuestConnection
     var includesRecap = false
@@ -235,7 +236,7 @@ struct GuestConnectionPrompt: View {
     private func answer(_ connect: Bool) {
         Task {
             do {
-                try await sharing.answerConnection(link, connect: connect)
+                try await sharing.answerConnection(link, connect: connect, surface: surface)
                 if connect { onConnected?() }
             } catch { sharing.reportOwnerError(error) }
         }
@@ -402,16 +403,18 @@ struct SharingConnectionsView: View {
         let guests = sharing.guestConnections.values.filter(\.accepted).sorted { $0.day > $1.day }
         if sharing.updatingConnection {
             ProgressView("Updating connection…")
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
         } else if owners.isEmpty && guests.isEmpty && incoming.isEmpty && outgoing.isEmpty && remembered.isEmpty {
             Text(sharing.checkedOwned ? "No sharing connections yet." : "Sharing connections are unavailable. Check iCloud and try again.")
         }
         if !incoming.isEmpty || !toReview.isEmpty {
             section("Needs your reply") {
                 ForEach(toReview) { request in
-                    OwnerRequestCard(sharing: sharing, link: request)
+                    OwnerRequestCard(surface: .connections, sharing: sharing, link: request)
                 }
                 ForEach(incoming) { link in
-                    GuestConnectionPrompt(sharing: sharing, link: link, includesRecap: true)
+                    GuestConnectionPrompt(surface: .connections, sharing: sharing, link: link, includesRecap: true)
                 }
             }
         }
@@ -419,7 +422,7 @@ struct SharingConnectionsView: View {
         if !sent.isEmpty || !outgoing.isEmpty {
             section("Sent requests") {
                 ForEach(outgoing) { request in
-                    GuestRequestControl(sharing: sharing, request: request)
+                    GuestRequestControl(surface: .connections, sharing: sharing, request: request)
                 }
                 ownerCards(sent, sharing)
             }
@@ -434,13 +437,13 @@ struct SharingConnectionsView: View {
                 ForEach(remembered) { request in
                     guestCard(sharing, owner: request.ownerName, game: request.context.game,
                               day: request.context.day, player: request.context.player.displayName) {
-                        try await sharing.changeGuestRequest(request)
+                        try await sharing.changeGuestRequest(request, surface: .connections)
                     }
                 }
                 ForEach(guests) { link in
                     guestCard(sharing, owner: link.ownerName, game: link.game, day: link.day,
                               player: link.player.displayName) {
-                        try await sharing.answerConnection(link, connect: false)
+                        try await sharing.answerConnection(link, connect: false, surface: .connections)
                     }
                 }
             }

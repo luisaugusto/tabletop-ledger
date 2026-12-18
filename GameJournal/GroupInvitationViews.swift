@@ -1239,6 +1239,7 @@ private struct InvitationDelivery: View {
                 let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
                 controller.completionWithItemsHandler = { [id = guest.id] activity, completed, _, error in
                     guard let activity, completed, error == nil else { return }
+                    journal.analytics.capture(.inviteShareCompleted)
                     linkActions[id] = activity == .copyToPasteboard ? .copied : .shared
                 }
                 #if DEBUG && targetEnvironment(simulator)

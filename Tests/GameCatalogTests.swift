@@ -50,6 +50,7 @@ extension StoreTests {
 
     static func testGameCatalog(in root: URL) async throws {
         let matches = try await testTitleSearch()
+        try await testSearchIndicator()
         try await testShortTitle(in: root)
         try await testBackendSearch(in: root)
         try await testBackendExpansions()
@@ -277,6 +278,64 @@ extension StoreTests {
         print("PASS: saved selections, offline edits, failures, new plays, base changes, grouping and synthetic sync")
     }
 
+    private static func testSearchIndicator() async throws {
+        let search = GameTitleSearch { _ in }
+        let late = Gate()
+        let current = Gate()
+        var calls = 0
+        let client = BGDBClient(report: { _ in }) { request in
+            calls += 1
+            switch calls {
+            case 1:
+                await late.pause()
+                return response(request, sample)
+            case 2:
+                await current.pause()
+                throw URLError(.timedOut)
+            default:
+                await current.pause()
+                return response(request, calls == 3 ? sample : #"{"data":[]}"#)
+            }
+        }
+
+        func waitForProgress(_ gate: Gate) async throws {
+            await gate.waitUntilPaused()
+            try check(!search.isSearching, "A request starts without flashing progress")
+            for _ in 0..<100 {
+                if search.isSearching { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try check(false, "Show progress for a slow request")
+        }
+
+        search.update("Replace", catalog: client)
+        let first = search.pending
+        try await waitForProgress(late)
+        search.update("Failure", catalog: client)
+        try check(!search.isSearching, "Replacement immediately dismisses progress")
+        try await waitForProgress(current)
+        late.resume()
+        await first?.value
+        try check(search.isSearching && search.matches.isEmpty, "A stale response cannot end the new search")
+        current.resume()
+        await search.pending?.value
+        try check(!search.isSearching, "Failure dismisses progress")
+
+        for title in ["Results", "Empty", "Clear"] {
+            search.update(title, catalog: client)
+            let request = search.pending
+            try await waitForProgress(current)
+            if title == "Clear" {
+                search.update("", catalog: client)
+                try check(!search.isSearching, "Clearing immediately dismisses progress")
+            }
+            current.resume()
+            await request?.value
+            try check(!search.isSearching, "Completion or cancellation dismisses progress")
+        }
+        print("PASS: delayed title search progress, replacement, success, failure, empty and clear")
+    }
+
     private static func testTitleSearch() async throws -> [GameTitleSuggestion] {
         var calls: [URLRequest] = []
         var failures: [CatalogFailure] = []
@@ -307,7 +366,7 @@ extension StoreTests {
         search.update("Parks Europe", catalog: client)
         let first = search.pending
         await clock.waitUntilPaused()
-        try check(calls.isEmpty, "No request before debounce expires")
+        try check(calls.isEmpty && !search.isSearching, "No request or progress during debounce")
         clock.resume()
         await late.waitUntilPaused()
         try check(search.gameNameEntry(for: "Parks Europe") == .manual(.pending), "An in-flight request has no result")
@@ -655,7 +714,8 @@ extension StoreTests {
         try check(search.gameNameEntry(for: " Empty ") == .manual(.noResults), "A filtered live response can be empty")
         search.update("Empty", catalog: client)
         await search.pending?.value
-        try check(search.gameNameEntry(for: "Empty") == .manual(.noResults, cached: true) && calls == 1,
+        try await Task.sleep(for: .milliseconds(200))
+        try check(!search.isSearching && search.gameNameEntry(for: "Empty") == .manual(.noResults, cached: true) && calls == 1,
                   "An empty cache hit stays out of the live denominator")
 
         search.update("Late", catalog: client)
@@ -701,6 +761,8 @@ extension StoreTests {
             try check(search.matches.isEmpty, "Failures and empty results leave the field available")
             search.cancel()
             let entry = search.gameNameEntry(for: manual.game)
+            try check(search.searchOutcome == outcome && !search.selectedCatalog,
+                      "Discarding after cancellation keeps the last eligible lookup for the summary")
             try check(entry == .manual(outcome), "Keep failures, cancelled searches and filtered empty results distinct")
             try store.save(manual, players: [], gameName: entry)
             try check(JournalStore(url: url).data.sessions == [manual] && manual.bgdb == nil,
@@ -739,6 +801,8 @@ extension StoreTests {
         search.didShowMatches()
         let game = search.matches[0]
         search.select(game, from: .catalog, in: &draft)
+        try check(search.searchOutcome == .resultsShown && search.selectedCatalog,
+                  "Selection survives the dismissal of suggestions")
         try check(events.isEmpty, "Typing, responses, display and selection emit no creation")
         try save(draft, using: search)
         let replay = draft.playAgainDraft()

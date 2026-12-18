@@ -247,6 +247,8 @@ struct SyncOfferPresentation: ViewModifier {
 }
 
 private struct SyncOfferSheet: View {
+    @Environment(JournalStore.self) private var store
+    @State private var reported = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var checking = false
@@ -266,7 +268,10 @@ private struct SyncOfferSheet: View {
                     Text("You can also turn on sync in Me → Settings.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.ink.opacity(0.75))
-                    Button { checking = true } label: {
+                    Button {
+                        store.analytics.capture(.prompt(.sync, .accept))
+                        checking = true
+                    } label: {
                         if checking {
                             ProgressView("Checking iCloud…")
                                 .tint(.white)
@@ -279,6 +284,7 @@ private struct SyncOfferSheet: View {
                     .disabled(checking)
                     .padding(.top, 6)
                     Button(role: .cancel) {
+                        store.analytics.capture(.prompt(.sync, .skip))
                         checking = false
                         dismiss()
                     } label: {
@@ -301,6 +307,11 @@ private struct SyncOfferSheet: View {
         .presentationBackground(Theme.cream)
         .presentationDragIndicator(.visible)
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(height), .large])
+        .onAppear {
+            guard !reported else { return }
+            reported = true
+            store.analytics.capture(.prompt(.sync, .shown))
+        }
         .task(id: checking) {
             if checking { await enable() }
         }

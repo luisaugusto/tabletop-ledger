@@ -7,9 +7,21 @@ final class GameTitleSearch {
     enum Selection { case recent, catalog }
 
     private(set) var matches: [GameTitleSuggestion] = []
+    private(set) var isSearching = false
+    @ObservationIgnored private var indicatorDelay: Task<Void, Never>?
     @ObservationIgnored private var cached = false
     @ObservationIgnored private var query: String?
-    @ObservationIgnored private var entry: GameNameEntry?
+    @ObservationIgnored private(set) var selectedCatalog = false
+    @ObservationIgnored private(set) var searchOutcome: GameNameEntry.Outcome = .notSearched
+    @ObservationIgnored private var entry: GameNameEntry? {
+        didSet {
+            switch entry {
+            case .catalogSearch: selectedCatalog = true
+            case let .manual(outcome, _) where outcome != .notSearched: searchOutcome = outcome
+            default: break
+            }
+        }
+    }
     @ObservationIgnored private(set) var pending: Task<Void, Never>?
     private let sleep: (Duration) async throws -> Void
 
@@ -30,9 +42,16 @@ final class GameTitleSearch {
             do { try await sleep(.milliseconds(300)) }
             catch { return }
             guard !Task.isCancelled else { return }
+            self?.indicatorDelay = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(150)) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                self?.isSearching = true
+            }
             let results = await catalog.suggestions(for: query)
             // Even a transport that ignores cancellation cannot replace a newer result.
             guard !Task.isCancelled, let self else { return }
+            self.hideIndicator()
             switch results {
             case let .games(games, cached):
                 self.cached = cached
@@ -66,10 +85,17 @@ final class GameTitleSearch {
         return query == BGDBClient.query(from: title) ? entry : .manual(.notSearched)
     }
 
+    private func hideIndicator() {
+        indicatorDelay?.cancel()
+        indicatorDelay = nil
+        isSearching = false
+    }
+
     // Blur and Done dismiss the choices, but the save still needs the final outcome.
     func cancel() {
         pending?.cancel()
         pending = nil
+        hideIndicator()
         matches = []
     }
 }

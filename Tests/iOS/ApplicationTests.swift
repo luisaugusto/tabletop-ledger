@@ -1051,7 +1051,9 @@ final class ApplicationTests: XCTestCase {
 
     func testInboxPendingReadStateAndOneOffAcceptance() async throws {
         let file = try scratch().appending(path: "viewer.json")
-        let (journal, _, _) = try fixture(journalURL: file)
+        _ = try fixture(journalURL: file)
+        var events: [ProductEvent] = []
+        let journal = JournalStore(url: file, analytics: ProductAnalytics { events.append($0) })
         let original = try Data(contentsOf: file)
         let transport = UITestJournal.SyntheticInbox()
         let path = try scratch().appending(path: "removals")
@@ -1086,6 +1088,7 @@ final class ApplicationTests: XCTestCase {
             XCTFail("An old review cannot accept a second time")
         } catch { XCTAssertEqual(error as? JournalCloudError, .unavailable) }
         XCTAssertEqual(reopened.received.count, 1)
+        XCTAssertEqual(events, [.inviteAcceptance(.inbox, nil), .inviteAcceptance(.inbox, .unavailable)])
     }
 
     func testInboxPartialRefreshAndAcceptanceOnAnotherDevice() async throws {

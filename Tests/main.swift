@@ -141,16 +141,17 @@ assert(breakdown.entries[0].isWinner, "Score changes keep the selected winner")
 print("PASS: score parsing, blank and zero totals, signed sums, overflow, format switching, category rename and removal")
 
 func testSharedSessionRecap() throws {
-    let category = ScoreCategory(name: "Synthetic private category")
+    let category = ScoreCategory(name: "Base")
+    let penalty = ScoreCategory(name: "Penalty")
     let blankPlayer = Player(name: "Synthetic third player")
     let date = Date(timeIntervalSince1970: 1_704_078_000) // 2024-01-01 03:00 UTC
     let session = GameSession(
         game: "Synthetic shared game", date: date,
-        entries: [Entry(playerID: friend.id, score: "Synthetic old score", isWinner: true, subtotals: [category.id: "27"]),
+        entries: [Entry(playerID: friend.id, score: "Synthetic old score", isWinner: true, subtotals: [category.id: "29", penalty.id: "-2"]),
                   Entry(playerID: me.id, isWinner: true, subtotals: [category.id: "0"]),
                   Entry(playerID: blankPlayer.id)],
         rating: 4, notes: "Synthetic private note", photos: [SessionPhoto(data: Data([12, 13]))],
-        scoreFormat: .breakdown, scoreCategories: [category]
+        scoreFormat: .breakdown, scoreCategories: [category, penalty]
     )
     let names = [me.id: me.name, friend.id: friend.name, blankPlayer.id: blankPlayer.name]
     let recap = SharedSessionRecap(session: session, playerName: { names[$0] ?? "Unknown player" },
@@ -163,7 +164,19 @@ func testSharedSessionRecap() throws {
     let decoded = try JSONDecoder().decode(SharedSessionRecap.self, from: payload)
     assert(decoded == recap)
     let object = try JSONSerialization.jsonObject(with: payload) as! [String: Any]
-    assert(Set(object.keys) == ["game", "day", "players"])
+    assert(Set(object.keys) == ["game", "day", "players", "breakdown"])
+    assert(decoded.breakdown == [.init(name: "Base", points: [29, 0, nil]),
+                                 .init(name: "Penalty", points: [-2, nil, nil])])
+    var legacy = object
+    legacy.removeValue(forKey: "breakdown")
+    let old = try JSONDecoder().decode(SharedSessionRecap.self, from: JSONSerialization.data(withJSONObject: legacy))
+    assert(old.breakdown == nil && old.players == recap.players)
+    assert(recap.updating(old) == old)
+    assert(recap.updating(nil) == recap && recap.updating(decoded) == recap)
+    var single = session
+    single.scoreFormat = .single
+    assert(SharedSessionRecap(session: single, playerName: { _ in "Player" }).breakdown == nil)
+    assert(!String(decoding: payload, as: UTF8.self).contains(category.id.uuidString))
     let rows = object["players"] as! [[String: Any]]
     assert(Set(rows[0].keys) == ["displayName", "score", "isWinner"])
     assert(Set(rows[2].keys) == ["displayName", "isWinner"])

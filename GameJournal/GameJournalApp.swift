@@ -944,7 +944,15 @@ struct SessionDetail: View {
                         if !session.photos.isEmpty { SessionGallery(photos: session.photos) }
                         VStack(alignment: .leading, spacing: 14) {
                             Text("Players & scores").font(.headline)
-                            ForEach(session.entries) { entry in
+                            RecapScores(
+                                players: session.entries.map {
+                                    .init(displayName: store.playerLabel($0.playerID),
+                                          score: session.finalScore(for: $0), isWinner: $0.isWinner)
+                                },
+                                categories: SharedSessionRecap.Category.rows(for: session),
+                                spacing: 14
+                            ) { index in
+                                let entry = session.entries[index]
                                 let finalScore = session.finalScore(for: entry)
                                 let stacked = textSize.isAccessibilitySize && UIDevice.current.userInterfaceIdiom == .pad
                                 let row = stacked
@@ -963,7 +971,6 @@ struct SessionDetail: View {
                                         .font(finalScore == nil ? .caption : .title3.weight(.semibold))
                                         .foregroundStyle(finalScore == nil ? .secondary : Theme.ink)
                                 }
-                                if entry.id != session.entries.last?.id { Divider() }
                             }
                             if !session.entries.contains(where: \.isWinner) {
                                 Text("No winner recorded").font(.caption).foregroundStyle(.secondary)

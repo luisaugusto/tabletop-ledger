@@ -46,6 +46,32 @@ struct SharedSessionRecap: Codable, Equatable {
     let game: String
     let day: Date
     let players: [PlayerScore]
+
+    // Columns follow players. Never transmit category IDs or inactive editor fields.
+    struct Category: Codable, Equatable {
+        let name: String
+        let points: [Int?]
+
+        static func rows(for session: GameSession) -> [Category]? {
+            guard session.scoreFormat == .breakdown, !session.scoreCategories.isEmpty else { return nil }
+            return session.scoreCategories.map { category in
+                Category(name: category.name, points: session.entries.map { entry in
+                    guard case .points(let value) = entry.subtotal(for: category.id) else { return nil }
+                    return value
+                })
+            }
+        }
+    }
+
+    private(set) var breakdown: [Category]?
+
+    // Refreshes must not disclose categories to an existing totals-only recipient.
+    func updating(_ previous: SharedSessionRecap?) -> Self {
+        guard let previous, previous.breakdown == nil else { return self }
+        var copy = self
+        copy.breakdown = nil
+        return copy
+    }
     // Opaque tokens in score order. Legacy recaps remain readable without them.
     var rowIDs: [String]?
     // Random, share-specific child keys in gallery order. Absent on legacy and private galleries.
@@ -67,6 +93,7 @@ struct SharedSessionRecap: Codable, Equatable {
     }
 
     init(session: GameSession, playerName: (UUID) -> String, timeZone: TimeZone = .current, keepingDay: Date? = nil) {
+        breakdown = Category.rows(for: session)
         game = session.game
         // Store a calendar day at midnight UTC so recipients in other time zones see the same date.
         var localCalendar = Calendar(identifier: .gregorian)

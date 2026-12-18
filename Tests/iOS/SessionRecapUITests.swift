@@ -1646,24 +1646,20 @@ final class SessionRecapUITests: XCTestCase {
         let first = app.buttons["group-guest-0"]
         let second = app.buttons["group-guest-1"]
         let done = app.buttons["save-player-suggestion"]
-        tap(first)
-        XCTAssertFalse(app.buttons["group-player-0"].exists)
-        tap(app.buttons["group-player-1"])
-        tap(done)
-        tap(second)
-        let reserved = app.buttons["group-player-1"]
-        XCTAssertTrue(reserved.waitForExistence(timeout: 5))
-        XCTAssertFalse(reserved.isEnabled)
-        XCTAssertTrue(reserved.label.contains("Reserved for elm@example.com"))
-        tap(app.buttons["group-player-2"])
-        capture("issue-193-picker")
-        tap(done)
+        // The first two suggestions were already saved when the links were
+        // created. Assert that directly before making a meaningful correction.
         XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertTrue(first.label.contains("2. Robin · Score 87"))
         XCTAssertTrue(second.label.contains("3. Robin · Score 72"))
-        capture("issue-193-recipients")
         XCTAssertFalse(second.label.contains("Accepted") || second.label.contains("Pending"))
+        capture("issue-193-recipients")
         tap(second)
+        let reserved = app.buttons["group-player-1"]
+        XCTAssertTrue(reserved.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["group-player-0"].exists)
+        XCTAssertFalse(reserved.isEnabled)
+        XCTAssertTrue(reserved.label.contains("Reserved for elm@example.com"))
+        capture("issue-193-picker")
         tap(app.buttons["group-player-3"])
         tap(done)
         let change = app.buttons["confirm-player-change"]

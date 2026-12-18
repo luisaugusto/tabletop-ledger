@@ -329,6 +329,16 @@ struct SessionEditor: View {
                 }
                 .onDisappear { titleSearch.cancel() }
                 .focused($gameNameFocused)
+                .padding(.trailing, titleSearch.isSearching ? 22 : 0)
+                .overlay(alignment: .trailing) {
+                    if titleSearch.isSearching {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Theme.forest)
+                            .accessibilityLabel("Searching board games")
+                            .allowsHitTesting(false)
+                    }
+                }
                 .padding(13)
                 .background(.white.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
                 .overlay {

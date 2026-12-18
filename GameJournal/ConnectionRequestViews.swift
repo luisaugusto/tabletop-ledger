@@ -35,6 +35,7 @@ private struct ConsentNote: View {
 /// Keep navigation to the recap and review of the request separate. The
 /// snapshot presented in the sheet is the one checked again on submission.
 struct GuestRequestControl: View {
+    var surface: UsageSurface = .recap
     let sharing: SessionSharing
     let request: GuestRequest
     @State private var review: GuestRequest?
@@ -118,7 +119,7 @@ struct GuestRequestControl: View {
 
     private func change(_ snapshot: GuestRequest) {
         Task {
-            do { try await sharing.changeGuestRequest(snapshot) }
+            do { try await sharing.changeGuestRequest(snapshot, surface: surface) }
             catch { sharing.reportOwnerError(error) }
         }
     }
@@ -163,6 +164,7 @@ private struct GuestRequestReview: View {
 }
 
 struct OwnerRequestCard: View {
+    var surface: UsageSurface = .recap
     let sharing: SessionSharing
     let link: OwnerConnection
     var onApproval: (() -> Void)?
@@ -190,7 +192,7 @@ struct OwnerRequestCard: View {
     private func answer(_ approve: Bool) {
         Task {
             do {
-                try await sharing.updateConnection(link, approve: approve)
+                try await sharing.updateConnection(link, approve: approve, surface: surface)
                 if approve { onApproval?() }
             } catch { sharing.reportOwnerError(error) }
         }

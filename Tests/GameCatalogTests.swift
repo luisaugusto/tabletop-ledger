@@ -701,6 +701,8 @@ extension StoreTests {
             try check(search.matches.isEmpty, "Failures and empty results leave the field available")
             search.cancel()
             let entry = search.gameNameEntry(for: manual.game)
+            try check(search.searchOutcome == outcome && !search.selectedCatalog,
+                      "Discarding after cancellation keeps the last eligible lookup for the summary")
             try check(entry == .manual(outcome), "Keep failures, cancelled searches and filtered empty results distinct")
             try store.save(manual, players: [], gameName: entry)
             try check(JournalStore(url: url).data.sessions == [manual] && manual.bgdb == nil,
@@ -739,6 +741,8 @@ extension StoreTests {
         search.didShowMatches()
         let game = search.matches[0]
         search.select(game, from: .catalog, in: &draft)
+        try check(search.searchOutcome == .resultsShown && search.selectedCatalog,
+                  "Selection survives the dismissal of suggestions")
         try check(events.isEmpty, "Typing, responses, display and selection emit no creation")
         try save(draft, using: search)
         let replay = draft.playAgainDraft()

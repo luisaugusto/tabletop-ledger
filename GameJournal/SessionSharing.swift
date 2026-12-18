@@ -283,7 +283,17 @@ enum SessionInvitation: Identifiable {
         return (active + eligible).sorted { $0.context.day > $1.context.day }
     }
 
-    func changeGuestRequest(_ snapshot: GuestRequest) async throws {
+    func changeGuestRequest(_ snapshot: GuestRequest, surface: UsageSurface = .recap) async throws {
+        try await performChangeGuestRequest(snapshot)
+        let action: RequestAction = switch snapshot.state {
+        case .available: .requested
+        case .pending: .withdrawn
+        case .connected: .disconnected
+        }
+        journal.analytics.capture(.request(.connection, action, surface))
+    }
+
+    private func performChangeGuestRequest(_ snapshot: GuestRequest) async throws {
         guard let accountID, guestRequests.contains(snapshot) else { throw JournalCloudError.conflict }
         #if DEBUG && targetEnvironment(simulator)
         if cloud == nil {
@@ -312,7 +322,19 @@ enum SessionInvitation: Identifiable {
 
     enum OwnerAction { case manage, askFromInbox, dismissSuggestion }
 
-    func updateConnection(_ snapshot: OwnerConnection, action: OwnerAction = .manage, approve: Bool? = nil) async throws {
+    func updateConnection(_ snapshot: OwnerConnection, action: OwnerAction = .manage, approve: Bool? = nil, surface: UsageSurface = .recap) async throws {
+        try await performUpdateConnection(snapshot, action: action, approve: approve)
+        guard action != .dismissSuggestion else { return }
+        let result: RequestAction = switch snapshot.state {
+        case .available: .requested
+        case .pending: .withdrawn
+        case .connected: .disconnected
+        case .requested: approve == true ? .approved : .declined
+        }
+        journal.analytics.capture(.request(.connection, result, surface))
+    }
+
+    private func performUpdateConnection(_ snapshot: OwnerConnection, action: OwnerAction = .manage, approve: Bool? = nil) async throws {
         guard let accountID, ownerConnections.contains(snapshot), (snapshot.state == .requested) == (approve != nil),
               action == .manage || inboxSuggestions.contains(snapshot),
               snapshot.state != .requested || requestsToReview.contains(snapshot),
@@ -360,7 +382,13 @@ enum SessionInvitation: Identifiable {
         }
     }
 
-    func answerConnection(_ snapshot: GuestConnection, connect: Bool) async throws {
+    func answerConnection(_ snapshot: GuestConnection, connect: Bool, surface: UsageSurface = .recap) async throws {
+        try await performAnswerConnection(snapshot, connect: connect)
+        let action: RequestAction = snapshot.accepted ? .disconnected : (connect ? .accepted : .declined)
+        journal.analytics.capture(.request(.connection, action, surface))
+    }
+
+    private func performAnswerConnection(_ snapshot: GuestConnection, connect: Bool) async throws {
         guard let accountID, !offline, !updatingConnection, guestConnections[snapshot.id] == snapshot,
               snapshot.accepted ? !connect : incomingConnections.contains(snapshot) else { throw JournalCloudError.conflict }
         #if DEBUG && targetEnvironment(simulator)
@@ -539,6 +567,28 @@ enum SessionInvitation: Identifiable {
     /// Re-resolve on both review and consent. A sheet may remain up while
     /// the owner withdraws access or the viewer changes accounts.
     func openInvitation(_ item: InboxInvitation, accepting: Bool) async throws -> String? {
+        guard accepting else { return try await resolveInvitation(item, accepting: false) }
+        return try await trackAcceptance(.inbox) { try await resolveInvitation(item, accepting: true) }
+    }
+
+    private func trackAcceptance<T>(_ surface: UsageSurface, perform: () async throws -> T) async throws -> T {
+        do {
+            let result = try await perform()
+            journal.analytics.capture(.inviteAcceptance(surface, nil))
+            return result
+        } catch {
+            if !Task.isCancelled && !(error is CancellationError) {
+                journal.analytics.capture(.inviteAcceptance(surface, InviteFailure(error)))
+            }
+            throw error
+        }
+    }
+
+    func acceptLink(_ invitation: SessionInvitation) async throws -> String {
+        try await trackAcceptance(.inviteLink) { try await accept(invitation) }
+    }
+
+    private func resolveInvitation(_ item: InboxInvitation, accepting: Bool) async throws -> String? {
         let generation = accountGeneration
         guard let transport = inboxTransport, let account = accountID, !offline,
               item.address.recipient == account.recordName, inbox.pending.contains(item) else {
@@ -612,6 +662,7 @@ enum SessionInvitation: Identifiable {
                 throw JournalCloudError.conflict
             }
             setVerifiedSession(updated)
+            journal.analytics.capture(.request(.playerMatch, offer == nil ? .withdrawn : .requested, .recap))
         } catch {
             if SessionInbox.accountLost(error), matches(account, generation: generation) { accountChanged() }
             else {
@@ -641,6 +692,7 @@ enum SessionInvitation: Identifiable {
         await worker?.value
         await refresh()
         if let failure { throw failure }
+        journal.analytics.capture(.request(.playerMatch, approve ? .approved : .declined, .recap))
     }
 
     func markOpenedLink(_ invitation: SessionInvitation) async {
@@ -727,6 +779,7 @@ enum SessionInvitation: Identifiable {
               !review.additions.isEmpty else { throw JournalCloudError.conflict }
         try await saveGroup(review.group, replacing: review.previous, session: review.session,
                             includePhotos: review.includePhotos, targets: review.targets)
+        for _ in review.additions { journal.analytics.capture(.inviteCreated) }
     }
 
     func saveGroup(_ group: InvitationGroup, replacing previous: OwnedSessionShare?, session: GameSession,
@@ -884,6 +937,7 @@ enum SessionInvitation: Identifiable {
             throw JournalCloudError.conflict
         }
         receivedGeneration += 1
+        if participation.isCounted != include { journal.analytics.capture(.receivedStats(include)) }
         choices[id] = answer
         verifiedChoices.insert(id)
         if !include {

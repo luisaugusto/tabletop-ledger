@@ -18,6 +18,7 @@ struct OwnerSessionSharingRow: View {
 }
 
 struct ShareNameSheet: View {
+    @State private var reported = false
     @Environment(JournalStore.self) private var journal
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -49,7 +50,10 @@ struct ShareNameSheet: View {
                             .accessibilityHidden(true)
                     }
                     Spacer()
-                    Button { dismiss() } label: { circleIcon("xmark") }
+                    Button {
+                        journal.analytics.capture(.prompt(.displayName, .cancel))
+                        dismiss()
+                    } label: { circleIcon("xmark") }
                         .accessibilityLabel("Cancel")
                         .accessibilityIdentifier("cancel-share-name")
                 }
@@ -91,7 +95,10 @@ struct ShareNameSheet: View {
                         Button { editing = true } label: {
                             Text("Change name").modifier(PrimaryButton())
                         }
-                        Button(action: continueToPreview) {
+                        Button {
+                            journal.analytics.capture(.prompt(.displayName, .skip))
+                            continueToPreview()
+                        } label: {
                             Text("Continue without changing")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -103,6 +110,11 @@ struct ShareNameSheet: View {
             .padding(.horizontal, 24)
             .padding(.top, 26)
             .padding(.bottom, 16)
+        }
+        .onAppear {
+            guard !reported else { return }
+            reported = true
+            journal.analytics.capture(.prompt(.displayName, .shown))
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
@@ -130,6 +142,7 @@ struct ShareNameSheet: View {
         guard !cleanName.isEmpty else { return }
         do {
             try journal.renameMe(cleanName)
+            journal.analytics.capture(.prompt(.displayName, .continued))
             continueToPreview()
         } catch {
             saveFailed = true
@@ -353,6 +366,7 @@ struct SharedSessionBadge: View {
 
 struct ReceivedSessionView: View {
     @Environment(JournalStore.self) private var journal
+    @State private var opened = false
     @State private var editingLink: SharedPlayerLinkView.Target?
     @Environment(SessionSharing.self) private var sharing: SessionSharing?
     @Environment(\.dismiss) private var dismiss
@@ -376,6 +390,11 @@ struct ReceivedSessionView: View {
                         ) { row in
                             editingLink = .init(session: session, row: row, previous: links.players[row])
                         })
+                        .onAppear {
+                            guard !opened else { return }
+                            opened = true
+                            journal.analytics.capture(.receivedRecapOpened)
+                        }
                         if let link = sharing.incomingConnections.first(where: { $0.id == id }) {
                             GuestConnectionPrompt(sharing: sharing, link: link)
                         } else if let request = sharing.guestRequests.first(where: { $0.id == id }) {

@@ -105,9 +105,9 @@ struct SessionPhotoBaseline {
         return SavedSession(id: session.id, shouldOfferSync: shouldOffer)
     }
 
-    func recordDiscard(of draft: GameSession, creationSource: SessionCreationSource) {
+    func recordDiscard(of draft: GameSession, creationSource: SessionCreationSource, stage: EditorStage? = nil) {
         guard !data.sessions.contains(where: { $0.id == draft.id }) else { return }
-        analytics.capture(.sessionEditorDiscarded(source: creationSource))
+        analytics.capture(.sessionEditorDiscarded(source: creationSource, stage: stage))
     }
 
     func captureAdoption() {

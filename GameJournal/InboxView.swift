@@ -83,7 +83,7 @@ struct InboxView: View {
                             if hasRecaps { recapShortcut(proxy) }
                         }
                         ForEach(incoming) { link in
-                            GuestConnectionPrompt(sharing: sharing, link: link, openRecap: {
+                            GuestConnectionPrompt(surface: .inbox, sharing: sharing, link: link, openRecap: {
                                 if let session = sharing.received.first(where: { $0.id == link.id }) {
                                     reopen(session)
                                 }
@@ -91,13 +91,13 @@ struct InboxView: View {
                             .disabled(checking)
                         }
                         ForEach(requests) { request in
-                            OwnerRequestCard(sharing: sharing, link: request) { approved = request }
+                            OwnerRequestCard(surface: .inbox, sharing: sharing, link: request) { approved = request }
                                 .disabled(checking)
                         }
                         if !players.isEmpty { playerRequests(players) }
                         if !invitations.isEmpty { invitationList(invitations) }
                         ForEach(sent) { request in
-                            GuestRequestControl(sharing: sharing, request: request)
+                            GuestRequestControl(surface: .inbox, sharing: sharing, request: request)
                         }
                     }
                 }
@@ -197,7 +197,7 @@ struct InboxView: View {
                     }
                     .accessibilityIdentifier("accepted-recap")
                     if let request = requests.first(where: { $0.id == session.id && $0.state != .pending }) {
-                        GuestRequestControl(sharing: sharing, request: request)
+                        GuestRequestControl(surface: .inbox, sharing: sharing, request: request)
                             .padding(.horizontal, 14).padding(.bottom, 14)
                     }
                 }

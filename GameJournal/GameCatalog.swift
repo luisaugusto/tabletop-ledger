@@ -9,7 +9,17 @@ final class GameTitleSearch {
     private(set) var matches: [GameTitleSuggestion] = []
     @ObservationIgnored private var cached = false
     @ObservationIgnored private var query: String?
-    @ObservationIgnored private var entry: GameNameEntry?
+    @ObservationIgnored private(set) var selectedCatalog = false
+    @ObservationIgnored private(set) var searchOutcome: GameNameEntry.Outcome = .notSearched
+    @ObservationIgnored private var entry: GameNameEntry? {
+        didSet {
+            switch entry {
+            case .catalogSearch: selectedCatalog = true
+            case let .manual(outcome, _) where outcome != .notSearched: searchOutcome = outcome
+            default: break
+            }
+        }
+    }
     @ObservationIgnored private(set) var pending: Task<Void, Never>?
     private let sleep: (Duration) async throws -> Void
 

@@ -665,6 +665,39 @@ struct StoreTests {
         let store = JournalStore(url: root.appendingPathComponent("consent.json"), analytics: analytics)
         let unwritable = JournalStore(url: root.appendingPathComponent("missing/diagnostics.json"), analytics: analytics)
         let session = GameSession(game: "Synthetic private title", notes: "Synthetic private notes")
+        let usage: [ProductEvent] = [
+            .inviteCreated, .inviteShareCompleted, .inviteAcceptance(.inbox, .offline),
+            .inviteAcceptance(.inviteLink, nil), .receivedRecapOpened, .receivedStats(false),
+            .request(.connection, .approved, .connections), .request(.playerMatch, .requested, .recap),
+            .draftStarted(.playAgain), .sessionEditorDiscarded(source: .manual, stage: .players),
+            .catalogSummary(nil), .catalogSummary(.pending), .expansionSelected(catalog: true),
+            .filtersApplied(SessionFilters(gameTitle: session.game, playerID: UUID()).activeTypes),
+            .prompt(.sync, .skip), .prompt(.displayName, .cancel)
+        ]
+        for event in usage {
+            analytics.capture(event)
+            let (name, fields) = event.sdkCapture
+            var dirty = fields
+            dirty["query"] = session.game
+            let clean = ProductEvent.usageProperties(name, dirty)
+            try check(ProductEvent.usageFields[name] != nil && NSDictionary(dictionary: clean).isEqual(to: fields),
+                      "Only bounded fields survive for \(name)")
+        }
+        let invalid = ProductEvent.usageProperties("private_invite_acceptance",
+            ["surface": session.game, "failure_category": session.notes, "outcome": "accepted"])
+        try check(invalid as? [String: String] == ["outcome": "accepted"], "Reject raw errors and surfaces")
+        let filters = ProductEvent.usageProperties("session_filters_applied",
+            ["filter_types": ["game", session.game, "game"], "filter_count": 99])
+        try check(filters["filter_types"] as? [String] == ["game"] && filters["filter_count"] as? Int == 1,
+                  "Filter values and duplicates cannot escape")
+        var editor = EditorUsage()
+        try check(editor.start(new: true, source: .manual) == .draftStarted(.manual), "Draft starts once")
+        try check(editor.start(new: true, source: .manual) == nil, "Rerender cannot restart a draft")
+        try check(editor.finish(selected: false, outcome: .pending) == .catalogSummary(.pending), "Unfinished lookup")
+        try check(editor.finish(selected: false, outcome: .pending) == nil, "No duplicate summary on retry")
+        var edit = EditorUsage()
+        try check(edit.start(new: false, source: .manual) == nil, "Existing edits are not draft starts")
+        try check(edit.finish(selected: true, outcome: .resultsShown) == .catalogSummary(nil), "Selection wins")
         analytics.capture(.playAgainUsed)
         try store.save(session, players: [])
         try expectFailure { try unwritable.save(session, players: []) }
@@ -725,8 +758,11 @@ struct StoreTests {
         await sync.refresh()
         try check(sink.syncFailures.count == 3, "A failure after recovery is a new episode")
 
+        for event in usage { analytics.capture(event) }
+        try check(Array(sink.events.suffix(usage.count)) == usage, "Consented actions reach the synthetic sink")
         consent.setSharing(false)
         consent.setSharing(false)
+        for event in usage { analytics.capture(event) }
         try store.save(session.playAgainDraft(), players: [], gameName: .manual(.resultsShown))
         analytics.capture(.playAgainUsed)
         try expectFailure { try unwritable.renameMe("Synthetic private name") }

@@ -12,16 +12,18 @@ run_suite() {
   local name="$1"
   shift
   local binary="$output/$name"
+  # Use one frontend to compile the suite, without optimizing the debug code.
+  local compiler_flags=(-Onone -whole-module-optimization -module-cache-path "$output/ModuleCache")
   if [[ "${collect_coverage}" == yes ]]; then
     rm -f "$binary.profraw" "$binary.profdata" "$binary.lcov"
-    xcrun swiftc -profile-generate -profile-coverage-mapping \
-      -module-cache-path "$output/ModuleCache" "$@" -o "$binary"
+    xcrun swiftc "${compiler_flags[@]}" -profile-generate -profile-coverage-mapping \
+      "$@" -o "$binary"
     LLVM_PROFILE_FILE="$binary.profraw" TMPDIR="$output/scratch" "$binary" "$output/scratch"
     xcrun llvm-profdata merge -sparse "$binary.profraw" -o "$binary.profdata"
     xcrun llvm-cov export --format=lcov --instr-profile="$binary.profdata" \
       "$binary" > "$binary.lcov"
   else
-    xcrun swiftc -module-cache-path "$output/ModuleCache" "$@" -o "$binary"
+    xcrun swiftc "${compiler_flags[@]}" "$@" -o "$binary"
     TMPDIR="$output/scratch" "$binary" "$output/scratch"
   fi
 }

@@ -1,4 +1,5 @@
 # Case seconds from merge queue run 50196772254, attempt 1 (NoMac, iPhone 16 Pro).
+# The consolidated empty profile case uses the sum of the three previous weights until it has a fresh queue timing.
 GameJournalTests/ApplicationTests/testAddressedGuestsKeepIndependentRequestsAndStableRows()	0.1
 GameJournalTests/ApplicationTests/testAllSessionsRendersEmptyJournalAndUpdatesTotalWithActiveFilter()	2.3
 GameJournalTests/ApplicationTests/testAnalyticsPromptWrapsAtNarrowAccessibilityWidth()	0.1
@@ -93,7 +94,6 @@ GameJournalUITests/FirstSaveSyncTests/testDeclineAtLargerText()	25.8
 GameJournalUITests/FirstSaveSyncTests/testSignedOutExplainsRecoveryOnSavedDetail()	24.6
 GameJournalUITests/FirstSaveSyncTests/testSwipeDismissalAndRelaunchKeepFirstSave()	32.9
 GameJournalUITests/GamesPlayedUITests/testAccessibilityTextSizeKeepsLongTitlesAndRowDetailsReadable()	16.0
-GameJournalUITests/GamesPlayedUITests/testEmptyLedgerStillOpensGamesPlayed()	14.4
 GameJournalUITests/GamesPlayedUITests/testHistoryUpdatesWhenTheLastSessionChangesTitle()	32.2
 GameJournalUITests/GamesPlayedUITests/testProfileShowsGameTotalsAndOpensSessionHistory()	25.0
 GameJournalUITests/HistoryOverviewUITests/testEmptyOverviewAtAccessibilitySize()	13.0
@@ -103,11 +103,10 @@ GameJournalUITests/IPadSessionUITests/testBrowseAndFilterAcrossRotation()	0.2
 GameJournalUITests/IPadSessionUITests/testLogEditAndReopenLocally()	0.1
 GameJournalUITests/IPadSessionUITests/testPrimaryNavigationWithSharedAndLocalSessions()	0.1
 GameJournalUITests/ProfileNavigationTests/testPlayedWithSelectsPlayersTab()	15.5
-GameJournalUITests/ProfileNavigationTests/testPlayedWithZeroOpensPlayersEmptyState()	14.0
 GameJournalUITests/ProfileUITests/testAccessibilityTextShowsDatedWeeksAndSummary()	21.3
 GameJournalUITests/ProfileUITests/testAnalyticsSheetResistsSwipeAndSkipKeepsSharingOff()	32.4
 GameJournalUITests/ProfileUITests/testDeclineAndPolicyLinkAtAccessibilityTextSize()	28.3
-GameJournalUITests/ProfileUITests/testEmptyProfileKeepsTheAllSessionsLink()	14.7
+GameJournalUITests/ProfileUITests/testEmptyProfileKeepsStatsAndNavigationAvailable()	43.1
 GameJournalUITests/ProfileUITests/testExpandedAnalyticsConsentFromHistoryAndSettings()	27.4
 GameJournalUITests/ProfileUITests/testMeShowsActivityAndOpensUnfilteredSessions()	27.8
 GameJournalUITests/ScoringUITests/testEditingAndReopeningScoringFormats()	63.9

@@ -1,5 +1,6 @@
 #if DEBUG && targetEnvironment(simulator)
 import CloudKit
+import Observation
 import XCTest
 @testable import GameJournal
 
@@ -100,6 +101,63 @@ import XCTest
         XCTAssertNil(feeds.problem)
     }
 
+    func testDisconnectHidesRecapsWhileRefreshIsSuspendedAndReconnectSupersedesIt() async {
+        let store = ChangingAccountStore()
+        let feeds = PreviewFeeds(store: store)
+        await feeds.refresh()
+        XCTAssertEqual(feeds.snapshot.inbox.count, 1)
+
+        let started = expectation(description: "Refresh started")
+        var pending: CheckedContinuation<Void, Never>?
+        store.duringLoad = {
+            store.duringLoad = nil
+            await withCheckedContinuation { continuation in
+                pending = continuation
+                started.fulfill()
+            }
+        }
+        let (updates, path) = AsyncStream<Bool>.makeStream()
+        let monitor = Task { await feeds.monitorConnectivity(updates) }
+        path.yield(true)
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(feeds.busy)
+
+        let hidden = expectation(description: "Disconnected before the read returned")
+        withObservationTracking { _ = feeds.lastCheck } onChange: { hidden.fulfill() }
+        path.yield(false)
+        await fulfillment(of: [hidden], timeout: 2)
+        XCTAssertTrue(feeds.snapshot.inbox.isEmpty)
+        XCTAssertTrue(feeds.snapshot.hosting.isEmpty)
+        XCTAssertNil(feeds.lastCheck)
+        XCTAssertNotNil(feeds.problem)
+        XCTAssertFalse(feeds.busy)
+
+        let reconnected = expectation(description: "Reverified before the old read returned")
+        withObservationTracking { _ = feeds.lastCheck } onChange: { reconnected.fulfill() }
+        path.yield(true)
+        await fulfillment(of: [reconnected], timeout: 2)
+        let verified = feeds.snapshot.inbox
+        XCTAssertEqual(verified.count, 1)
+        XCTAssertNil(feeds.problem)
+        path.finish()
+        pending?.resume()
+        await monitor.value
+        XCTAssertEqual(feeds.snapshot.inbox, verified)
+        XCTAssertFalse(feeds.busy)
+    }
+
+    func testQueuedRefreshCannotStartAfterDisconnect() async {
+        let feeds = PreviewFeeds(store: SimulatedPreviewFeedStore())
+        let (updates, path) = AsyncStream<Bool>.makeStream()
+        path.yield(true)
+        path.yield(false)
+        path.finish()
+        await feeds.monitorConnectivity(updates)
+        XCTAssertNil(feeds.lastCheck)
+        XCTAssertTrue(feeds.snapshot.inbox.isEmpty)
+        XCTAssertNotNil(feeds.problem)
+    }
+
     func testAccountChangeAndLateRefreshCannotRestoreVisibility() async {
         let store = ChangingAccountStore()
         let feeds = PreviewFeeds(store: store)
@@ -119,11 +177,11 @@ import XCTest
 
 @MainActor private final class ChangingAccountStore: PreviewFeedStore {
     var id = CKRecord.ID(recordName: "original")
-    var duringLoad: (() -> Void)?
+    var duringLoad: (() async -> Void)?
 
     func account() async throws -> CKRecord.ID { id }
     func load(account: CKRecord.ID) async throws -> PreviewFeedSnapshot {
-        duringLoad?()
+        await duringLoad?()
         return try await SimulatedPreviewFeedStore().load(account: account)
     }
     func perform(_ action: PreviewFeedAction, account: CKRecord.ID) async throws { XCTFail("Unexpected write") }

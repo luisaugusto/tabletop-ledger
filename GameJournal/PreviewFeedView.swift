@@ -150,13 +150,8 @@ private struct PreviewFeedView: View {
                 await feeds.refresh()
                 return
             }
-            for await connected in sessionSharingConnectivity() {
-                if connected {
-                    await feeds.refresh()
-                } else {
-                    feeds.offline()
-                }
-            }
+            // Preserve a brief loss of access even when the path immediately recovers.
+            await feeds.monitorConnectivity(sessionSharingConnectivity(bufferingPolicy: .unbounded))
         }
         .onChange(of: phase) { _, phase in
             if phase == .background { feeds.reset() }

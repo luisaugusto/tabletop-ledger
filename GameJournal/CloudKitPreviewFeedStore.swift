@@ -102,13 +102,14 @@ import CloudKit
             }
         case .publish(let feed, let recap), .remove(let feed, let recap):
             guard PreviewFeed.nonce(in: feed.id) != nil else { throw JournalCloudError.invalidRecord }
+            // A delete carries only the recap ID. Read the share's change tag
+            // first so a later correction conflicts with the atomic write.
+            let (share, access) = try await checkedShare(in: feed.id, owner: true)
+            guard access == .accepted else { throw JournalCloudError.unavailable }
             let id = recap.recordID(in: feed.id)
             let previous = try await cloud.recordIfPresent(id, in: owned)
             let saved = try previous.map { try PreviewRecap(record: $0, zone: feed.id) }
             guard saved == feed.recaps.first(where: { $0.id == recap.id }) else { throw JournalCloudError.conflict }
-            let (share, access) = try await checkedShare(in: feed.id, owner: true)
-            guard access == .accepted else { throw JournalCloudError.unavailable }
-            // Include the checked share's change tag in the same atomic save.
             try await cloud.requireAccount(account)
             if case .remove = action {
                 guard saved == recap else { throw JournalCloudError.conflict }

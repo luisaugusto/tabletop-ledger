@@ -2,344 +2,187 @@ import SwiftUI
 
 struct OwnerSessionSharingRow: View {
     @Environment(SessionSharing.self) private var sharing: SessionSharing?
-    @Environment(JournalStore.self) private var journal
-    @State private var managingPhotos = false
     let session: GameSession
+    let invite: () -> Void
 
     var body: some View {
-        let sessionID = session.id
-        let connected = sharing?.connectionsByPlayer ?? [:]
-        let suggestions = session.entries.compactMap { connected[$0.playerID] }
-        if let share = sharing?.owned[sessionID] {
-            VStack(spacing: share.group == nil ? 16 : 10) {
-                if share.group != nil {
-                    NavigationLink {
-                        GroupInvitationView(sessionID: sessionID, includePhotos: share.includesPhotos)
-                    } label: {
-                        SessionSharingRow(title: Text("Player suggestions"), detail: Text("Manage access and invitations"),
-                                          icon: "person.2.badge.plus")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("manage-group-invitations")
-                } else {
-                    SessionSharingControlsButton(sessionID: sessionID) {
-                        SessionSharingRow(title: Text("Manage access"), detail: Text("Private, read-only access"), icon: "person.badge.plus")
-                    }
-                    .accessibilityIdentifier("manage-session-access")
-                }
-                if !session.photos.isEmpty || share.includesPhotos {
-                    Button { managingPhotos = true } label: {
-                        SessionSharingRow(title: Text("Photo sharing"), detail: photoStatus(share), icon: "photo.stack")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("manage-session-photos")
-                    .sheet(isPresented: $managingPhotos) {
-                        ManageSessionPhotos(session: session, share: share)
-                    }
-                }
-                if let sharing { OwnerConnectionPrompt(sharing: sharing, session: session) }
-            }
-        } else if !suggestions.isEmpty {
-            VStack(spacing: 10) {
-                ForEach(suggestions) { link in
-                    NavigationLink(value: SessionRoute.inviteToSession(sessionID, suggestedConnectionID: link.requestID)) {
-                        SessionSharingRow(title: Text("Invite \(journal.playerLabel(link.playerID))"),
-                                          detail: Text("Review a read-only invitation"), icon: "person.badge.plus")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("invite-connected-player")
-                }
-            }
-        } else {
-            NavigationLink(value: SessionRoute.inviteToSession(sessionID)) {
-                SessionSharingRow(title: Text("Invite to session"), detail: Text("Private, read-only access"), icon: "person.badge.plus")
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("invite-to-session")
+        let managing = sharing?.legacyShares[session.id] != nil || sharing?.groups[session.id] != nil
+        Button(action: invite) {
+            SessionSharingRow(title: Text("Invite to session"),
+                              detail: managing ? Text("Manage access or invite more people") : Text("Choose players or add a viewer"),
+                              icon: "person.badge.plus", emphasizedIcon: true)
         }
-    }
-
-    private func photoStatus(_ share: OwnedSessionShare) -> Text {
-        guard let count = share.photoCount else { return Text("Off · Photos stay private") }
-        if count == 0 { return Text("On · Future photos included") }
-        return count == 1 ? Text("On · 1 photo") : Text("On · All \(count) photos")
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("invite-to-session")
     }
 }
 
-struct InviteToSessionView: View {
+struct ShareNameSheet: View {
     @Environment(JournalStore.self) private var journal
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(SessionSharing.self) private var sharing: SessionSharing?
     @Environment(\.dismiss) private var dismiss
-    @State private var nomination: SessionShareDraft.Nomination?
-    @State private var includePhotos = false
-    @State private var choosingAnother = false
-    @State private var invitingGroup = false
-    let sessionID: UUID
-    var suggestedConnectionID: UUID?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var editing = false
+    @State private var name = ""
+    @State private var saveFailed = false
+    @FocusState private var nameFocused: Bool
+    let continueToPreview: () -> Void
 
-    private var recipient: OwnerConnection? {
-        guard !choosingAnother, let suggestedConnectionID else { return nil }
-        return sharing?.connectionsByPlayer.values.first { $0.requestID == suggestedConnectionID }
-    }
+    private var cleanName: String { PlayerSearch.trimmedName(name) }
 
-    @ViewBuilder var body: some View {
-        if invitingGroup {
-            // Keep the published group on the same navigation level as the
-            // preview. Back then returns directly to the saved session.
-            let composing = sharing?.owned[sessionID] == nil
-            GroupInvitationView(sessionID: sessionID, includePhotos: includePhotos)
-                .navigationBarBackButtonHidden(composing)
-                .toolbar {
-                    if composing {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Back", systemImage: "chevron.left") { invitingGroup = false }
-                        }
-                    }
-                }
-        } else {
-            invitation
-        }
-    }
-
-    private var invitation: some View {
-        Group {
-            if let session = journal.data.sessions.first(where: { $0.id == sessionID }) {
-                let draft = SessionShareDraft(session: session, journal: journal, nomination: nomination,
-                                              includePhotos: includePhotos)
-                if suggestedConnectionID != nil, !choosingAnother,
-                   recipient == nil || !session.entries.contains(where: { $0.playerID == recipient?.playerID }) {
-                    ContentUnavailableView("Connection unavailable", systemImage: "link.badge.plus",
-                                           description: Text("Go back and review the latest players and connections."))
-                } else {
-                    preview(session, draft: draft)
-                        .onChange(of: session.photos.isEmpty) { _, empty in
-                            if empty { includePhotos = false }
-                        }
-                }
-            } else {
-                ContentUnavailableView("Session unavailable", systemImage: "calendar.badge.exclamationmark")
-            }
-        }
-        .background(Theme.cream)
-        .navigationTitle("Invite to session")
-        .toolbar(.hidden, for: .tabBar)
-        .onChange(of: sharing?.owned[sessionID], initial: true) { _, share in
-            if share != nil { dismiss() }
-        }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(Theme.cream, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-    }
-
-    private func preview(_ session: GameSession, draft: SessionShareDraft) -> some View {
+    var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if let recipient {
-                        Label("Invite \(journal.playerLabel(recipient.playerID))", systemImage: "link")
-                            .font(.headline).foregroundStyle(Theme.forest)
-                            .accessibilityIdentifier("review-connected-invite")
-                        Text("Only this connected iCloud account can accept. Create the invitation, then choose how to send its link.")
-                            .font(.subheadline).foregroundStyle(Theme.ink)
-                        Button("Choose someone else") {
-                            choosingAnother = true
-                            nomination = nil
-                        }
-                        .frame(minHeight: 44)
-                    }
-                    Text("What they’ll see")
-                        .font(.title2.bold())
-                        .foregroundStyle(Theme.forest)
-                        .accessibilityAddTraits(.isHeader)
-                    SharedRecapCard(recap: draft.recap)
-                }
-                if !session.photos.isEmpty {
-                    GalleryShareOption(photos: session.photos, includePhotos: $includePhotos)
-                }
-                if session.entries.contains(where: { $0.playerID != journal.me.id }) {
-                    playerSelection(session, draft: draft)
-                }
-                if typeSize.isAccessibilitySize { accessNotice(for: draft) }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 20)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 12) {
-                if !typeSize.isAccessibilitySize { accessNotice(for: draft) }
-                SessionSharingControlsButton(sessionID: sessionID, draft: draft, recipient: recipient) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "person.badge.plus").accessibilityHidden(true)
-                        Text(recipient == nil ? "Choose how to invite" : "Create private invitation")
-                    }
-                    .modifier(PrimaryButton())
-                }
-                // Cancel a slow presentation if either invitation option changes while iCloud opens.
-                .id(recipient?.requestID)
-                .id(draft.source.nomination?.id)
-                .id(draft.gallery != nil)
-                .accessibilityIdentifier("choose-how-to-invite")
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background(Theme.cream)
-            .overlay(alignment: .top) { Divider().accessibilityHidden(true) }
-        }
-    }
-
-    private func playerSelection(_ session: GameSession, draft: SessionShareDraft) -> some View {
-        let selection = session.entries.firstIndex { $0.id == draft.source.nomination?.entryID }
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("Player suggestions").font(.headline).foregroundStyle(Theme.forest)
-            Menu {
-                Button("View only", systemImage: "eye") { nomination = nil }
-                ForEach(session.entries.indices, id: \.self) { index in
-                    let entry = session.entries[index]
-                    if entry.playerID != journal.me.id && (recipient == nil || entry.playerID == recipient?.playerID) {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack {
+                    if editing {
                         Button {
-                            nomination = .init(id: UUID(), entryID: entry.id, playerID: entry.playerID)
+                            nameFocused = false
+                            editing = false
                         } label: {
-                            Text(draft.recap.playerLabel(at: index))
+                            circleIcon("chevron.backward")
                         }
-                        .accessibilityIdentifier("invite-player-\(index)")
-                    }
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: selection == nil ? "eye" : "person.crop.circle").accessibilityHidden(true)
-                    if let selection {
-                        Text(draft.recap.playerLabel(at: selection))
+                        .accessibilityLabel("Back")
                     } else {
-                        Text("View only")
+                        Image(systemName: "person.text.rectangle")
+                            .font(.system(size: 25, weight: .semibold))
+                            .frame(width: 52, height: 52)
+                            .background(Theme.sage, in: .rect(cornerRadius: 16))
+                            .accessibilityHidden(true)
                     }
                     Spacer()
-                    Image(systemName: "chevron.up.chevron.down").font(.footnote).accessibilityHidden(true)
+                    Button { dismiss() } label: { circleIcon("xmark") }
+                        .accessibilityLabel("Cancel")
+                        .accessibilityIdentifier("cancel-share-name")
                 }
-                .font(.body.weight(.medium))
-                .multilineTextAlignment(.leading)
-                .foregroundStyle(Theme.forest)
-                .padding(14)
-                .background(.white.opacity(0.76), in: .rect(cornerRadius: 14))
-            }
-            .accessibilityIdentifier("invite-player")
-            if selection == nil {
-                Text(recipient == nil
-                     ? "Choose a player to let one guest confirm they played and count this session in their stats. After they accept, you can ask to connect for future invites."
-                     : "Choose this player to let them confirm they played and count this session in their stats.")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if recipient == nil {
-                Button { invitingGroup = true } label: {
-                    HStack {
-                        Label("Suggest players for a group", systemImage: "person.2.badge.plus")
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(editing ? "Edit display name" : "Your name on recaps")
+                        .font(.title.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text(editing
+                         ? "This updates your profile and the name shown in all your sessions."
+                         : "Other players might think “Me” means them. Pick a name they’ll recognize.")
+                        .foregroundStyle(Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if editing {
+                    TextField("Name or nickname", text: $name)
+                        .textInputAutocapitalization(.words)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(Theme.ink)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 54)
+                        .background(.white.opacity(0.85), in: .rect(cornerRadius: 14))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14)
+                                .strokeBorder(Theme.forest.opacity(nameFocused ? 0.8 : 0.25), lineWidth: 2)
+                        }
+                        .focused($nameFocused)
+                        .onAppear { nameFocused = true }
+                        .submitLabel(.done)
+                        .accessibilityIdentifier("share-display-name")
+                    Button(action: save) {
+                        Text("Save and preview").modifier(PrimaryButton())
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.forest)
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
+                    .disabled(cleanName.isEmpty)
+                    .opacity(cleanName.isEmpty ? 0.5 : 1)
+                } else {
+                    VStack(spacing: 8) {
+                        Button { editing = true } label: {
+                            Text("Change name").modifier(PrimaryButton())
+                        }
+                        Button(action: continueToPreview) {
+                            Text("Continue without changing")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(.rect)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("invite-group")
             }
+            .padding(.horizontal, 24)
+            .padding(.top, 26)
+            .padding(.bottom, 16)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDismissesKeyboard(.interactively)
+        .foregroundStyle(Theme.forest)
+        .buttonStyle(.plain)
+        .presentationBackground(Theme.cream)
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(Theme.sheetCornerRadius)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(editing ? 341 : 321)])
+        .alert("Couldn’t save your name", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your name hasn’t changed. Please try again.")
         }
     }
 
-    private func accessNotice(for draft: SessionShareDraft) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "lock")
-                .font(.headline)
-                .foregroundStyle(Theme.forest)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Private, read-only access").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.forest)
-                Group {
-                    if draft.source.nomination != nil {
-                        Text(recipient == nil
-                             ? "Invite one person to confirm they played. Use the group option to suggest different players."
-                             : "Invite this player to confirm they played.")
-                    }
-                    if draft.gallery != nil {
-                        Text("Notes stay private. Invitees can keep screenshots and copies outside the app.")
-                    } else if draft.source.nomination != nil {
-                        Text("Notes and photos stay private.")
-                    } else {
-                        Text("Only invitees can view the recap. Notes and photos stay private.")
-                    }
-                }
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.ink)
-            }
-            .fixedSize(horizontal: false, vertical: true)
+    private func circleIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.headline)
+            .frame(width: 44, height: 44)
+            .background(.white.opacity(0.68), in: Circle())
+    }
+
+    private func save() {
+        guard !cleanName.isEmpty else { return }
+        do {
+            try journal.renameMe(cleanName)
+            continueToPreview()
+        } catch {
+            saveFailed = true
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Theme.sage.opacity(0.76), in: .rect(cornerRadius: 18))
     }
 }
 
-private struct SessionSharingControlsButton<Content: View>: View {
-    @Environment(SessionSharing.self) private var sharing: SessionSharing?
+struct LegacyAccessButton: View {
+    @Environment(SessionSharing.self) private var sharing
     @State private var presenter = SharePresenter()
     @State private var opening = false
-    @State private var confirming = false
-    @Environment(JournalStore.self) private var journal
     let sessionID: UUID
-    var draft: SessionShareDraft? = nil
-    var recipient: OwnerConnection?
-    @ViewBuilder let label: () -> Content
 
     var body: some View {
-        Button {
-            if recipient == nil { opening = true }
-            else { confirming = true }
-        } label: { label() }
-            .buttonStyle(.plain)
-            .alert("Create private invitation?", isPresented: $confirming, presenting: recipient) { _ in
-                Button("Cancel", role: .cancel) {}
-                Button("Create invitation") { opening = true }
-            } message: { link in
-                Text("Invite \(journal.playerLabel(link.playerID)) to view this session? The invitation will remain active even if you cancel sending the link. You can revoke it in Manage access.")
-            }
-            .disabled(opening)
-            .overlay(alignment: .trailing) {
-                if opening { ProgressView().padding(.trailing, 16).accessibilityLabel("Opening iCloud sharing") }
-            }
-            .background(SharePresentationAnchor(presenter: presenter))
-            .task(id: opening) {
-                guard opening, let sharing else { return }
-                defer { opening = false }
-                do {
-                    let controller = try await sharing.controls(for: sessionID, draft: draft, recipient: recipient)
-                    try Task.checkCancellation()
-                    presenter.present(controller)
-                } catch where !Task.isCancelled {
-                    sharing.reportOwnerError(error)
-                } catch { }
-            }
+        Button { opening = true } label: {
+            SessionSharingRow(title: Text("Manage access"), detail: Text("Original iCloud invitation"),
+                              icon: "person.2")
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("manage-session-access")
+        .disabled(opening)
+        .overlay { if opening { ProgressView().accessibilityLabel("Opening iCloud sharing") } }
+        .background(SharePresentationAnchor(presenter: presenter))
+        .task(id: opening) {
+            guard opening else { return }
+            defer { opening = false }
+            do {
+                let controller = try await sharing.controls(for: sessionID)
+                try Task.checkCancellation()
+                presenter.present(controller)
+            } catch where !Task.isCancelled {
+                sharing.reportOwnerError(error)
+            } catch { }
+        }
     }
 }
 
 struct SessionSharingRow: View {
     let title: Text
     var detail: Text? = nil
-    let icon: String
+    let icon: String?
+    var emphasizedIcon = false
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Theme.forest)
-                .frame(width: 38, height: 38)
-                .background(Theme.sage, in: .rect(cornerRadius: 11))
-                .accessibilityHidden(true)
+            if let icon {
+                Image(systemName: icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(emphasizedIcon ? .white : Theme.forest)
+                    .frame(width: 38, height: 38)
+                    .background(emphasizedIcon ? Theme.forest : Theme.sage, in: .rect(cornerRadius: 11))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 title.font(.headline).foregroundStyle(Theme.forest)
                 if let detail { detail.font(.subheadline).foregroundStyle(.secondary) }
@@ -461,7 +304,7 @@ struct SharedRecapCard: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color(red: 0.45, green: 0.30, blue: 0.10))
             }
-            if recap.proposal?.row == index, linking?.counted != true {
+            if recap.proposal?.row == index, linking?.showsYou != true {
                 SharingLabel(String(localized: "Suggested for you"), icon: "person.crop.circle")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.forest)
@@ -527,25 +370,28 @@ struct ReceivedSessionView: View {
                 let links = sharing.playerLinks(for: session)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        SharingLabel(String(localized: "Read-only session"), icon: "eye")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.forest)
+                        PlayerRequestHeader(session: session, sharing: sharing)
                         SharedRecapCard(recap: session.recap, linking: RecapLinkControls(
-                            links: links, roster: journal.data.players, counted: counted
+                            links: links, roster: journal.data.players, showsYou: counted || session.matchApproved
                         ) { row in
                             editingLink = .init(session: session, row: row, previous: links.players[row])
                         })
-                        if let link = sharing.guestConnections[id], !link.accepted, !sharing.offline {
+                        if let link = sharing.incomingConnections.first(where: { $0.id == id }) {
                             GuestConnectionPrompt(sharing: sharing, link: link)
+                        } else if let request = sharing.guestRequests.first(where: { $0.id == id }) {
+                            GuestRequestControl(sharing: sharing, request: request)
                         }
+                        GuestRequestStatus(session: session, sharing: sharing)
                         if let participation {
-                            ParticipationCard(participation: participation, sharing: sharing)
+                            ParticipationCard(participation: participation, sharing: sharing, approved: session.matchApproved)
                                 .id(participation.proposal.id)
                         }
                         if !links.keys.isEmpty {
                             Label {
                                 if counted {
                                     Text("Only you can see your links. Each linked player counts once in Most played with.")
+                                } else if session.matchRoute != nil {
+                                    Text("Only you can see your links to saved players.")
                                 } else {
                                     Text("Your links are private. View-only sessions don’t count in your stats.")
                                 }
@@ -588,7 +434,7 @@ struct ReceivedSessionView: View {
         }
         .background(Theme.cream)
         .navigationTitle("Shared session")
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(UIDevice.current.userInterfaceIdiom == .pad ? .visible : .hidden, for: .tabBar)
         .onChange(of: sharing?.receivedIDs.contains(id), initial: true) { _, available in
             if available == false { dismiss() }
         }
@@ -618,6 +464,7 @@ private struct ParticipationCard: View {
     @Environment(\.calendar) private var calendar
     let participation: SharedParticipation
     let sharing: SessionSharing
+    let approved: Bool
     @State private var reviewing = false
     @State private var duplicate: SharedParticipation?
     @State private var saving = false
@@ -630,25 +477,34 @@ private struct ParticipationCard: View {
                     .font(.headline)
                 Text("You played as \(participation.player.displayName) (player \(participation.proposal.row + 1)). Your stats follow the owner’s updates.")
                     .font(.subheadline)
-                Button("Stop counting") { save(participation, include: false) }
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("stop-counting")
+                statsAction("Stop counting in my stats", icon: "minus.circle",
+                            hint: "You can still view this recap.", identifier: "stop-counting") {
+                    save(participation, include: false)
+                }
             } else if participation.choice?.included == false && !reviewing {
                 Label("View only", systemImage: "eye").font(.headline)
                 Text("This session doesn’t count in your stats.").font(.subheadline)
-                Button("Review suggested player") { reviewing = true }
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("review-player")
+                statsAction(approved ? "Review stats choice" : "Review suggested player", icon: "person.text.rectangle",
+                            hint: "Your stats won’t change until you confirm.", identifier: "review-player") {
+                    reviewing = true
+                }
             } else {
-                Text("Did you play as \(participation.player.displayName)?")
-                    .font(.title3.bold())
-                    .accessibilityAddTraits(.isHeader)
-                let row = participation.proposal.row + 1
-                let score = participation.player.score.map { String(localized: "Score \($0)") } ?? String(localized: "No score")
-                Text("Player \(row) · \(score) · \(participation.play.resultLabel)")
-                    .font(.subheadline.weight(.medium))
-                Text("Your stats won’t change unless you confirm. Your choice stays private.")
-                    .font(.subheadline)
+                if approved {
+                    Label("Match approved", systemImage: "checkmark.circle.fill")
+                        .font(.headline).accessibilityAddTraits(.isHeader)
+                    Text("Your stats haven’t changed. Only you can see your choice.")
+                        .font(.subheadline).foregroundStyle(Theme.ink.opacity(0.86))
+                } else {
+                    Text("Did you play as \(participation.player.displayName)?")
+                        .font(.title3.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    let row = participation.proposal.row + 1
+                    let score = participation.player.score.map { String(localized: "Score \($0)") } ?? String(localized: "No score")
+                    Text("Player \(row) · \(score) · \(participation.play.resultLabel)")
+                        .font(.subheadline.weight(.medium))
+                    Text("Your stats won’t change unless you confirm. Your choice stays private.")
+                        .font(.subheadline)
+                }
                 if !participation.matches.isEmpty {
                     Label("You logged the same game that day.", systemImage: "exclamationmark.triangle")
                         .font(.subheadline.weight(.semibold))
@@ -661,7 +517,8 @@ private struct ParticipationCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("count-shared-session")
-                Button("Keep view only") { save(participation, include: false) }
+                Button(approved ? "Don’t count" : "Keep view only") { save(participation, include: false) }
+                    .font(approved ? .headline : .body)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityIdentifier("decline-participation")
             }
@@ -686,6 +543,39 @@ private struct ParticipationCard: View {
         } message: {
             Text("Check the latest recap and your connection, then try again.")
         }
+    }
+
+    private func statsAction(_ title: LocalizedStringKey, icon: String, hint: LocalizedStringKey,
+                             identifier: String, action: @escaping () -> Void) -> some View {
+        let accent = participation.isCounted ? Color(red: 0.65, green: 0.15, blue: 0.16) : Theme.forest
+        let fill = participation.isCounted ? Color(red: 1, green: 0.95, blue: 0.93) : Color.white.opacity(0.35)
+        let shape = RoundedRectangle(cornerRadius: 14)
+
+        return VStack(spacing: 8) {
+            Button(action: action) {
+                // An inline symbol lets each line of the title center independently as it wraps.
+                Text("\(Image(systemName: icon))  \(Text(title))")
+                    .font(.headline)
+                    .foregroundStyle(accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(fill, in: shape)
+                    .overlay { shape.strokeBorder(accent, lineWidth: 1.5) }
+                    .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityHint(hint)
+            .accessibilityIdentifier(identifier)
+            Text(hint)
+                .font(.footnote)
+                .foregroundStyle(Theme.ink.opacity(0.8))
+                .accessibilityHidden(true)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.top, 4)
     }
 
     private func save(_ snapshot: SharedParticipation, include: Bool) {

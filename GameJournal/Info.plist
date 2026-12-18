@@ -24,7 +24,7 @@
 	<key>JournalCloudContainer</key>
 	<string>$(ICLOUD_CONTAINER_IDENTIFIER)</string>
 	<key>NSContactsUsageDescription</key>
-	<string>Search contact names when adding players. Your journal keeps only the names of contacts you select and save as players.</string>
+	<string>Search names on this device to add players and find email addresses for invitations. Ledger uses only the player names you save and the addresses you add as recipients.</string>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

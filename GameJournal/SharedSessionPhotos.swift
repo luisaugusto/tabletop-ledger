@@ -2,11 +2,28 @@ import CloudKit
 import ImageIO
 import UIKit
 
+enum InvitationStatus: Equatable {
+    case pending, accepted
+}
+
 struct OwnedSessionShare: Equatable {
     let id: CKRecord.ID
-    let photoCount: Int?
-    var connection: OwnerConnection?
+    var photoCount: Int?
+    var connections: [OwnerConnection] = []
+    var reservedEntryIDs: Set<UUID> = []
     var group: InvitationGroup?
+
+    // A participant can accept while the owner is editing. Only the saved
+    // settings participate in conflict checks and invalidate open editors.
+    var invitationStatuses: [UUID: InvitationStatus] = [:]
+    var settings: Self {
+        var snapshot = self
+        snapshot.invitationStatuses = [:]
+        // A group stores the actual request bindings in its suggestions.
+        // Rechecking the participants can change the derived links alone.
+        if group != nil { snapshot.connections = [] }
+        return snapshot
+    }
 
     var includesPhotos: Bool { photoCount != nil }
 }

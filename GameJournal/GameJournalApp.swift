@@ -20,6 +20,7 @@ extension EnvironmentValues {
 @main struct GameJournalApp: App {
     @UIApplicationDelegateAdaptor(SessionSharingAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
+    @State private var wasBackgrounded = false
     @State private var store: JournalStore
     @State private var sync: JournalSync
     @State private var sharing: SessionSharing
@@ -98,7 +99,13 @@ extension EnvironmentValues {
                 await sharing.refresh()
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { sharing.movedToBackground() }
+                if phase == .background {
+                    wasBackgrounded = true
+                    sharing.movedToBackground()
+                } else if phase == .active && wasBackgrounded {
+                    wasBackgrounded = false
+                    store.captureAdoption()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
                 sharing.accountChanged()
@@ -124,7 +131,10 @@ extension EnvironmentValues {
 @MainActor private final class SimulatorJournalCloud: JournalCloud {
     private var records: [JournalRecordKey: JournalChange] = [:]
 
-    func currentAccount() async throws -> String? { "synthetic-simulator-account" }
+    func currentAccount() async throws -> String? {
+        if ProcessInfo.processInfo.environment["TABLETOP_LEDGER_TEST_ICLOUD"] == "signed-out" { return nil }
+        return "synthetic-simulator-account"
+    }
     func versions(account: String) async throws -> [JournalRecordKey: JournalVersion] { records.mapValues(\.version) }
     func read(_ key: JournalRecordKey, account: String) async throws -> JournalChange {
         guard let record = records[key] else { throw JournalCloudError.conflict }
@@ -194,7 +204,7 @@ extension SessionLink {
 }
 
 struct JournalTabs: View {
-    private enum Tab: Hashable { case history, players, profile }
+    private enum Tab: Hashable { case history, players, inbox, profile }
 
     @State private var selectedTab: Tab = .history
     @State private var historyPath: [SessionRoute] = []
@@ -202,18 +212,21 @@ struct JournalTabs: View {
     @State private var selection: SessionSelection? = UIDevice.current.userInterfaceIdiom == .pad ? SessionSelection() : nil
     @State private var accepting: SessionInvitation?
     @State private var invitationFailed = false
+    @State private var syncOffer = FirstSaveSyncOffer()
     let sync: JournalSync
     let sharing: SessionSharing
 
     var body: some View {
-        let inbox = SessionSharingAppDelegate.inbox
-        let canPrompt = inbox.invitation == nil && accepting == nil && !invitationFailed
+        let link = SessionSharingAppDelegate.inbox
+        let canPrompt = link.invitation == nil && accepting == nil && !invitationFailed
         TabView(selection: $selectedTab) {
-            HistoryView(path: $historyPath, isSelected: selectedTab == .history && canPrompt) {
+            HistoryView(path: $historyPath, isSelected: selectedTab == .history && canPrompt && !syncOffer.isPresenting) {
                 profileNavigationID = UUID()
                 selectedTab = .profile
             }
             .environment(selection)
+            .environment(syncOffer)
+            .modifier(SyncOfferPresentation(offer: syncOffer, sync: sync))
             .postHogScreenView("History")
             .tabItem { Label("History", systemImage: "calendar") }
             .tag(Tab.history)
@@ -221,6 +234,10 @@ struct JournalTabs: View {
                 .postHogScreenView("Players")
                 .tabItem { Label("Players", systemImage: "person.2") }
                 .tag(Tab.players)
+            InboxView(sharing: sharing)
+                .tabItem { Label("Inbox", systemImage: "tray") }
+                .badge(sharing.inboxActionCount)
+                .tag(Tab.inbox)
             ProfileView(sync: sync, navigationID: profileNavigationID,
                         showAllSessions: selection == nil ? nil : showAllSessions) { selectedTab = .players }
                 .postHogScreenView("Me")
@@ -232,9 +249,9 @@ struct JournalTabs: View {
         #endif
         .environment(\.openSavedSession) { showSession(.session($0)) }
         .alert("Session invitation", isPresented: Binding(
-            get: { inbox.invitation != nil && accepting == nil },
-            set: { if !$0 { inbox.invitation = nil } }
-        ), presenting: inbox.invitation) { invitation in
+            get: { link.invitation != nil && accepting == nil && !syncOffer.isPresenting },
+            set: { if !$0 { link.invitation = nil } }
+        ), presenting: link.invitation) { invitation in
             Button("Accept invitation") { accepting = invitation }
             Button("Not now", role: .cancel) { }
         } message: { _ in
@@ -251,6 +268,9 @@ struct JournalTabs: View {
                     .padding(24)
                     .background(.regularMaterial, in: .rect(cornerRadius: 18))
             }
+        }
+        .task(id: link.invitation?.id) {
+            if let invitation = link.invitation { await sharing.markOpenedLink(invitation) }
         }
         .task(id: accepting?.id) {
             guard let accepting else { return }
@@ -282,9 +302,8 @@ struct JournalTabs: View {
 }
 enum SessionRoute: Hashable {
     case session(UUID, keepsNavigationAfterEdit: Bool = false)
-    case inviteToSession(UUID, suggestedConnectionID: UUID? = nil)
     case sharedSession(String)
-    case allSessions
+    case allSessions, allSharedSessions
     case gamesPlayed(window: Range<Date>? = nil)
     case gameHistory(String, window: Range<Date>? = nil)
     case players(window: Range<Date>)
@@ -294,12 +313,10 @@ enum SessionRoute: Hashable {
         switch self {
         case .session(let id, let keepsNavigationAfterEdit):
             SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit).postHogScreenView("Session Detail")
-        case .inviteToSession(let id, let requestID):
-            InviteToSessionView(sessionID: id, suggestedConnectionID: requestID)
         case .sharedSession(let id):
             ReceivedSessionView(id: id)
-        case .allSessions:
-            AllSessionsView().postHogScreenView("All Sessions")
+        case .allSessions, .allSharedSessions:
+            AllSessionsView(sharedOnly: self == .allSharedSessions).postHogScreenView("All Sessions")
         case .gamesPlayed(let window):
             GamesPlayedView(window: window)
         case .gameHistory(let key, let window):
@@ -326,7 +343,9 @@ struct HistoryView: View {
     var isSelected = true
     let openMe: () -> Void
     @State private var editing: GameSession?
-    @State private var savedSessionID: UUID?
+    @Environment(FirstSaveSyncOffer.self) private var syncOffer: FirstSaveSyncOffer?
+    @State private var savedSession: JournalStore.SavedSession?
+    @State private var splitVisibility = NavigationSplitViewVisibility.automatic
     @State private var analyticsPromptVisible = false
 
     private var isHistoryRoot: Bool { isSelected && path.isEmpty && editing == nil && selection?.editor == nil }
@@ -338,7 +357,7 @@ struct HistoryView: View {
         Group {
             if let selection {
                 @Bindable var selection = selection
-                NavigationSplitView(preferredCompactColumn: $selection.column) {
+                NavigationSplitView(columnVisibility: $splitVisibility, preferredCompactColumn: $selection.column) {
                     history(sessions)
                         .navigationSplitViewColumnWidth(min: 350, ideal: 400, max: 480)
                 } detail: {
@@ -364,8 +383,8 @@ struct HistoryView: View {
                 .fullScreenCover(item: $selection.editor, onDismiss: openNewSession) { draft in
                     NavigationStack {
                         SessionEditor(session: draft.session, players: store.data.players,
-                                      creationSource: draft.creationSource ?? .manual) { id in
-                            if draft.creationSource != nil { savedSessionID = id }
+                                      creationSource: draft.creationSource ?? .manual) { saved in
+                            if draft.creationSource != nil { savedSession = saved }
                         }
                     }
                 }
@@ -375,6 +394,12 @@ struct HistoryView: View {
         }
         .onChange(of: isHistoryRoot && launchFinished && scenePhase == .active && store.error == nil,
                   initial: true) { _, ready in
+            #if DEBUG && targetEnvironment(simulator)
+            if ready, let saved = UITestJournal.saveFirstSessionIfRequested(in: store) {
+                savedSession = saved
+                openNewSession()
+            }
+            #endif
             if ready, store.analytics.consent?.choice == .unprompted {
                 analyticsPromptVisible = true
             }
@@ -434,20 +459,25 @@ struct HistoryView: View {
             .safeAreaInset(edge: .bottom) { logGame }
             .sheet(item: $editing, onDismiss: openNewSession) { draft in
                 NavigationStack {
-                    SessionEditor(session: draft, players: store.data.players) { savedSessionID = $0 }
+                    SessionEditor(session: draft, players: store.data.players) { savedSession = $0 }
                 }
             }
         }
     }
 
     private func openNewSession() {
-        guard let savedSessionID else { return }
-        self.savedSessionID = nil
+        guard let savedSession else { return }
+        self.savedSession = nil
         if let selection {
             path = []
-            selection.open(.session(savedSessionID))
+            selection.open(.session(savedSession.id))
         } else {
-            path = [.session(savedSessionID)]
+            path = [.session(savedSession.id)]
+        }
+        if savedSession.shouldOfferSync, !store.syncEnabled, isSelected, !analyticsPromptVisible {
+            // On narrower iPads the open History sidebar overlays the saved detail and recovery message.
+            splitVisibility = .automatic
+            syncOffer?.present(for: savedSession.id)
         }
     }
 
@@ -849,14 +879,23 @@ struct SessionCard: View {
     }
 }
 struct SessionDetail: View {
+    private enum SharePreview: Hashable, Identifiable {
+        case image
+        case invite
+
+        var id: Self { self }
+    }
+
     private enum Sheet: Identifiable {
         case replay(GameSession)
         case recap(SessionRecap)
+        case invite(UUID)
 
         var id: UUID {
             switch self {
             case .replay(let draft): draft.id
             case .recap(let recap): recap.id
+            case .invite(let sessionID): sessionID
             }
         }
     }
@@ -864,15 +903,19 @@ struct SessionDetail: View {
     @Environment(JournalStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openSavedSession) private var openSavedSession
+    @Environment(FirstSaveSyncOffer.self) private var syncOffer: FirstSaveSyncOffer?
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(SessionSelection.self) private var selection: SessionSelection?
     @State private var confirmingDeletion = false
     @State private var deletionError: String?
     @State private var sheet: Sheet?
+    @State private var namePrompt: SharePreview?
+    @State private var previewAfterPrompt: SharePreview?
     @State private var sessionToEdit: GameSession?
     @State private var savedSessionID: UUID?
     let sessionID: UUID
     var keepsNavigationAfterEdit = false
+    var playerRequestID: String?
     private var session: GameSession? { store.data.sessions.first { $0.id == sessionID } }
     var body: some View {
         Group {
@@ -888,7 +931,12 @@ struct SessionDetail: View {
                         }
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        OwnerSessionSharingRow(session: session)
+                        if let syncOffer, syncOffer.sessionID == sessionID, !store.syncEnabled,
+                           let problem = syncOffer.problem {
+                            SyncOfferProblem(status: problem) { syncOffer.problem = nil }
+                        }
+                        HostPlayerRequests(sessionID: sessionID, requestID: playerRequestID)
+                        OwnerSessionSharingRow(session: session) { requestPreview(.invite) }
                         if !session.expansions.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Label("Expansions played", systemImage: "square.3.layers.3d.top.filled")
@@ -956,8 +1004,7 @@ struct SessionDetail: View {
                             .accessibilityHint("Opens a new session with the same game and players")
 
                             Button("Share recap", systemImage: "square.and.arrow.up") {
-                                PostHogSDK.shared.capture("session_recap_opened", properties: ["has_photo": !session.photos.isEmpty])
-                                sheet = .recap(SessionRecap(session: session, store: store))
+                                requestPreview(.image)
                             }
 
                             Button("Edit", systemImage: "pencil") {
@@ -1007,7 +1054,14 @@ struct SessionDetail: View {
             // the same update can leave the old list behind the saved detail.
             .fullScreenCover(item: $sessionToEdit, onDismiss: openSavedDetail) { session in
                 NavigationStack {
-                    SessionEditor(session: session, players: store.data.players) { savedSessionID = $0 }
+                    SessionEditor(session: session, players: store.data.players) { savedSessionID = $0.id }
+                }
+            }
+            .sheet(item: $namePrompt, onDismiss: resumePreview) { preview in
+                ShareNameSheet {
+                    UserDefaults.standard.set(true, forKey: shareNameChoiceKey)
+                    previewAfterPrompt = preview
+                    namePrompt = nil
                 }
             }
             .sheet(item: $sheet, onDismiss: openSavedDetail) { sheet in
@@ -1015,15 +1069,48 @@ struct SessionDetail: View {
                 case .replay(let draft):
                     NavigationStack {
                         SessionEditor(session: draft, players: store.data.players, creationSource: .playAgain) {
-                            savedSessionID = $0
+                            savedSessionID = $0.id
                         }
                     }
+                case .invite(let sessionID):
+                    GroupInvitationView(sessionID: sessionID)
+                        .presentationDragIndicator(.visible)
                 case .recap(let recap):
                     SessionRecapSheet(recap: recap, analytics: store.analytics)
                         .presentationDetents([.large])
                         .presentationDragIndicator(.visible)
                 }
             }
+    }
+
+    // One local decision per self-player, shared by all sessions and both formats.
+    private var shareNameChoiceKey: String { "sessionShareNameChosen.\(store.me.id.uuidString)" }
+
+    private func requestPreview(_ preview: SharePreview) {
+        if store.me.usesDefaultSelfName && !UserDefaults.standard.bool(forKey: shareNameChoiceKey) {
+            namePrompt = preview
+        } else {
+            openPreview(preview)
+        }
+    }
+
+    // Wait for the name prompt to dismiss before presenting either share sheet.
+    // Closing or swiping down without choosing leaves no preview queued.
+    private func resumePreview() {
+        guard let preview = previewAfterPrompt else { return }
+        previewAfterPrompt = nil
+        openPreview(preview)
+    }
+
+    private func openPreview(_ preview: SharePreview) {
+        guard let session else { return }
+        switch preview {
+        case .image:
+            PostHogSDK.shared.capture("session_recap_opened", properties: ["has_photo": !session.photos.isEmpty])
+            sheet = .recap(SessionRecap(session: session, store: store))
+        case .invite:
+            sheet = .invite(session.id)
+        }
     }
 
     private func openSavedDetail() {
@@ -1052,25 +1139,25 @@ private struct PlayersList: View {
         let logged = window.map { _ in PlayerStats.companionSessionCounts(store.me.id, sessions: sessions) }
         let shared = sharing?.confirmedPlays(calendar: .current, in: window) ?? []
         let linked = PlayerStats.sharedCompanionCounts(store.me.id, shared: shared)
+        let connectedPlayerIDs = window == nil ? (sharing?.connectedPlayerIDs ?? []) : []
         let players = store.data.players
             .filter { !$0.isMe && (logged == nil || logged?[$0.id] != nil || linked[$0.id] != nil) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
         List(players) { player in
             let local = logged.map { $0[player.id, default: 0] } ?? PlayerStats.calculate(player.id, sessions: sessions).played
+            let name = player.displayName(in: store.data.players)
+            let count = linked[player.id].map { Text("\(local) logged · \($0) shared") } ?? Text("\(local) games together")
             NavigationLink(value: SessionRoute.player(player, window: window)) {
-                HStack {
-                    Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(Theme.forest)
-                    VStack(alignment: .leading) {
-                        Text(player.displayName(in: store.data.players)).font(.headline)
-                        Group {
-                            if let received = linked[player.id] {
-                                Text("\(local) logged · \(received) shared")
-                            } else {
-                                Text("\(local) games together")
-                            }
+                if connectedPlayerIDs.contains(player.id) {
+                    ConnectedPlayerRow(name: name, count: count)
+                } else {
+                    HStack {
+                        Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(Theme.forest)
+                        VStack(alignment: .leading) {
+                            Text(name).font(.headline)
+                            count.font(.caption).foregroundStyle(.secondary)
                         }
-                        .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -1087,6 +1174,66 @@ private struct PlayersList: View {
         .navigationTitle("Players")
         .navigationBarTitleDisplayMode(.inline)
         .historyStatsSubtitle(for: window)
+    }
+}
+
+private struct ConnectedPlayerRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var iconSize: CGFloat = 34
+    let name: String
+    let count: Text
+
+    var body: some View {
+        let title = Text(name).font(.headline)
+        let connection = Text("Connected for sharing")
+        let status = connection.fontWeight(.semibold).foregroundStyle(Theme.forest)
+        let games = count.foregroundStyle(.secondary)
+        let stacked = VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? 6 : 2) {
+            status
+            games
+        }
+
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        linkIcon
+                        title
+                    }
+                    stacked
+                }
+            } else {
+                HStack {
+                    linkIcon.padding(3)
+                    VStack(alignment: .leading) {
+                        title
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 4) {
+                                status
+                                Text("·").foregroundStyle(.secondary)
+                                games
+                            }
+                            stacked
+                        }
+                    }
+                }
+            }
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(name))
+        .accessibilityValue(Text("\(connection), \(count)"))
+    }
+
+    private var linkIcon: some View {
+        let size = min(iconSize, 50)
+        return Image(systemName: "link")
+            .font(.body.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .foregroundStyle(Theme.forest)
+            .frame(width: size, height: size)
+            .background(Theme.sage, in: Circle())
     }
 }
 

@@ -25,8 +25,18 @@ struct SessionPhotoBaseline {
         do {
             if FileManager.default.fileExists(atPath: url.path) {
                 data = try JSONDecoder().decode(JournalData.self, from: Data(contentsOf: url))
+                // Even after sync is disabled, the account binding persists. A bound
+                // journal's profile and its version may have come from another device.
+                if data.hasRenamedLocally == nil, syncAccount == nil, !syncEnabled,
+                   let profile = data.players.first(where: \.isMe),
+                   profile.name != "Me" || version(for: .profile) != nil {
+                    data.hasRenamedLocally = true
+                }
                 if data.players.isEmpty { data.players = JournalData().players }
-            } else { data = JournalData() }
+            } else {
+                data = JournalData(hasRenamedLocally: false)
+            }
+            analytics.consent?.whenSharingEnabled { [weak self] in self?.captureAdoption() }
         } catch {
             data = JournalData()
             self.error = "Your journal could not be opened. Your existing file has not been changed. \(error.localizedDescription)"
@@ -44,8 +54,22 @@ struct SessionPhotoBaseline {
 
     func name(_ id: UUID) -> String { data.players.first { $0.id == id }?.name ?? "Unknown player" }
 
+    struct SavedSession {
+        let id: UUID
+        let shouldOfferSync: Bool
+    }
+
+    private var shouldOfferSyncOnSave: Bool {
+        guard !syncEnabled, data.sessions.isEmpty, data.hasOfferedSync != true else { return false }
+        // Older journals can have a deletion record even when the session list is empty.
+        return !syncKeys.contains { key in
+            if case .session = key { true } else { false }
+        }
+    }
+
+    @discardableResult
     func save(_ draft: GameSession, players: [Player], creationSource: SessionCreationSource = .manual,
-              gameName: GameNameEntry? = nil, photoBaseline: SessionPhotoBaseline? = nil) throws {
+              gameName: GameNameEntry? = nil, photoBaseline: SessionPhotoBaseline? = nil) throws -> SavedSession {
         var next = data
         let key = JournalRecordKey.session(draft.id)
         guard version(for: key)?.deleted != true else { throw CocoaError(.fileNoSuchFile) }
@@ -68,6 +92,9 @@ struct SessionPhotoBaseline {
             put(session, in: &next.sessions)
             if existingSession?.withoutPhotos != session.withoutPhotos { mark(key, in: &next) }
         }
+        // Commit the offer marker and session together so a failed write consumes neither.
+        let shouldOffer = shouldOfferSyncOnSave
+        if shouldOffer { next.hasOfferedSync = true }
         try persist(next, operation: .saveSession)
         localRevision += 1
         if existingSession == nil {
@@ -75,6 +102,7 @@ struct SessionPhotoBaseline {
             analytics.capture(.sessionCreated(source: creationSource, scoreMode: session.scoreFormat,
                                               gameName: entry, catalogLinked: session.bgdb != nil))
         }
+        return SavedSession(id: session.id, shouldOfferSync: shouldOffer)
     }
 
     func recordDiscard(of draft: GameSession, creationSource: SessionCreationSource) {
@@ -82,14 +110,22 @@ struct SessionPhotoBaseline {
         analytics.capture(.sessionEditorDiscarded(source: creationSource))
     }
 
+    func captureAdoption() {
+        guard error == nil, let consent = analytics.consent, consent.isSharing else { return }
+        let state = FeatureAdoption(syncEnabled: syncEnabled, hasRenamedLocally: data.hasRenamedLocally)
+        consent.capture(.featureAdoption(state))
+    }
+
     func renameMe(_ name: String) throws {
         var next = data
-        if let index = next.players.firstIndex(where: \.isMe), next.players[index].name != name {
-            next.players[index].name = name
-            mark(.profile, in: &next)
-        }
+        guard let index = next.players.firstIndex(where: \.isMe), next.players[index].name != name else { return }
+        next.players[index].name = name
+        next.hasRenamedLocally = true
+        mark(.profile, in: &next)
         try persist(next, operation: .renameProfile)
         localRevision += 1
+        analytics.consent?.capture(.profileNameChanged)
+        captureAdoption()
     }
 
     func deleteSession(_ id: UUID) throws {
@@ -144,10 +180,10 @@ struct SessionPhotoBaseline {
         var sync = next.sync ?? JournalSyncMetadata()
         sync.account = account
         sync.enabled = true
-        if !next.players.contains(where: \.isMe) { next.players.insert(Player(name: "Me", isMe: true), at: 0) }
+        if !next.players.contains(where: \.isMe) { next.players.insert(Player(name: Player.defaultSelfName, isMe: true), at: 0) }
         for player in next.players {
             // The placeholder on a fresh device must not overwrite a saved profile name.
-            if player.isMe && player.name == "Me" { continue }
+            if player.usesDefaultSelfName { continue }
             let key = player.isMe ? JournalRecordKey.profile : .player(player.id)
             if sync.versions[key.name] == nil { sync.versions[key.name] = .next(after: nil) }
         }
@@ -338,6 +374,8 @@ struct SessionPhotoBaseline {
             if let operation { analytics.captureWriteFailure(operation) }
             throw error
         }
+        let wasSyncEnabled = syncEnabled
         data = next
+        if syncEnabled != wasSyncEnabled { captureAdoption() }
     }
 }

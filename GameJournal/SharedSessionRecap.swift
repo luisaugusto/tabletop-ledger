@@ -24,8 +24,25 @@ struct SharedSessionRecap: Codable, Equatable {
         let url: URL
     }
 
+    /// Per-invitation row offers. The owner rotates an offer when the row
+    /// stops being available. No account or saved player IDs enter the recap.
+    struct Matches: Codable, Equatable {
+        struct Answer: Codable, Equatable {
+            let requestID: UUID
+            let rowToken: String?
+            let proposalID: UUID?
+        }
+
+        var offers: [String: UUID] = [:]
+        var answers: [String: Answer] = [:]
+    }
+
+    var matches: Matches?
     var proposal: Proposal?
     var connectionOffer: ConnectionOffer?
+    // Opaque acknowledgment of one guest request. Only the addressed
+    // participant can match it to a request and tell which answer it carries.
+    var connectionReceipt: String?
     let game: String
     let day: Date
     let players: [PlayerScore]

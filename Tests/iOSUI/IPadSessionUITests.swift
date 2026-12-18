@@ -13,7 +13,7 @@ final class IPadSessionUITests: XCTestCase {
         #endif
     }
 
-    private func launch() throws -> (XCUIApplication, GameSession) {
+    private func launch(invitation: Bool = false) throws -> (XCUIApplication, GameSession) {
         let host = Player(name: "Robin", isMe: true)
         let guest = Player(name: "Rowan")
         let latest = GameSession(game: "Copper Canopy", date: Date.now.addingTimeInterval(-86400),
@@ -27,11 +27,67 @@ final class IPadSessionUITests: XCTestCase {
         let journal = JournalData(players: [host, guest], sessions: [older, latest])
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
+        if invitation { app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITATION"] = "1" }
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_JSON"] = String(decoding: try JSONEncoder().encode(journal), as: UTF8.self)
         app.launch()
+        if invitation {
+            let accept = app.alerts["Session invitation"].buttons["Accept invitation"]
+            XCTAssertTrue(accept.wait(for: \.isHittable, toEqual: true, timeout: 15))
+            accept.tap()
+        }
         XCTAssertTrue(app.buttons["Log game"].wait(for: \.isHittable, toEqual: true, timeout: 15))
         return (app, older)
+    }
+
+    func testPrimaryNavigationWithSharedAndLocalSessions() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let (app, local) = try launch(invitation: true)
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+
+        // iPad's floating tabs expose nested buttons without a TabBar ancestor.
+        let history = app.buttons["History"].firstMatch
+        let players = app.buttons["Players"].firstMatch
+        let me = app.buttons["Me"].firstMatch
+        let shared = app.buttons["history-shared-session"]
+        let sharedActions = app.buttons["shared-session-actions"]
+        let game = app.staticTexts["shared-game"]
+        XCTAssertTrue(sharedActions.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        XCTAssertTrue(shared.isSelected)
+        XCTAssertLessThanOrEqual(shared.frame.maxX, game.frame.minX)
+        XCTAssertEqual(game.label, "Lantern Grove")
+        XCTAssertTrue(app.staticTexts["Read-only session"].exists)
+        XCTAssertFalse(app.buttons["session-actions"].exists)
+        capture("Shared from invitation")
+        players.tap()
+        XCTAssertTrue(app.navigationBars["Players"].waitForExistence(timeout: 8))
+        history.tap()
+        XCTAssertTrue(shared.wait(for: \.isSelected, toEqual: true, timeout: 8))
+
+        let recent = app.buttons["history-session-\(local.id.uuidString)"]
+        recent.tap()
+        XCTAssertTrue(app.buttons["session-actions"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.staticTexts[local.notes].exists)
+        capture("Local from History")
+        me.tap()
+        XCTAssertTrue(app.buttons["profile-settings"].waitForExistence(timeout: 8))
+        history.tap()
+        XCTAssertTrue(recent.wait(for: \.isSelected, toEqual: true, timeout: 8))
+
+        shared.tap()
+        XCTAssertTrue(sharedActions.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertLessThan(app.frame.width, app.frame.height)
+        XCTAssertEqual(game.label, "Lantern Grove")
+        XCTAssertTrue(sharedActions.isHittable)
+        capture("Shared from History")
+        me.tap()
+        XCTAssertTrue(app.buttons["profile-settings"].waitForExistence(timeout: 8))
     }
 
     func testBrowseAndFilterAcrossRotation() throws {

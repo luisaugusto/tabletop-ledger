@@ -1,9 +1,13 @@
 import Foundation
 
 struct Player: Identifiable, Codable, Hashable {
+    static let defaultSelfName = "Me"
+
     var id = UUID()
     var name: String
     var isMe = false
+
+    var usesDefaultSelfName: Bool { isMe && name == Self.defaultSelfName }
 
     func displayName(in roster: [Player]) -> String {
         let name = self.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -453,11 +457,15 @@ struct SessionFilters {
 }
 
 struct JournalData: Codable {
-    var players: [Player] = [Player(name: "Me", isMe: true)]
+    var players: [Player] = [Player(name: Player.defaultSelfName, isMe: true)]
     var sessions: [GameSession] = []
     var sync: JournalSyncMetadata?
+    // Local to this journal. Older files have no offer marker.
+    var hasOfferedSync: Bool?
     // Only recipient-scoped row hashes and local, non-profile player IDs.
     var sharedPlayerLinks: [String: UUID]?
+    // Local to this journal, never part of a CloudKit record. Missing on older installs.
+    var hasRenamedLocally: Bool?
 
     func sessions(in window: Range<Date>?) -> [GameSession] {
         guard let window else { return sessions }

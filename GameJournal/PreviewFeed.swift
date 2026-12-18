@@ -208,6 +208,25 @@ enum PreviewFeedAction {
         problem = nil
     }
 
+    func monitorConnectivity(_ updates: AsyncStream<Bool>) async {
+        await withDiscardingTaskGroup { group in
+            for await connected in updates {
+                guard !Task.isCancelled else { break }
+                guard connected else {
+                    offline()
+                    continue
+                }
+                // Keep consuming path changes while CloudKit is suspended. A
+                // disconnect also invalidates refreshes that have yet to start.
+                let request = generation
+                group.addTask { @MainActor in
+                    guard !Task.isCancelled, request == self.generation else { return }
+                    await self.refresh()
+                }
+            }
+        }
+    }
+
     func offline() {
         reset()
         problem = "Offline. Recaps are hidden until access can be verified."
@@ -229,6 +248,7 @@ enum PreviewFeedAction {
                 if case .accept = action { invitation = nil }
             }
             let next = try await store.load(account: current)
+            guard request == generation else { return }
             guard try await store.account() == current else { throw JournalCloudError.accountChanged }
             guard request == generation else { return }
             account = current

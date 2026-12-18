@@ -13,6 +13,7 @@ struct InboxView: View {
     @State private var checking = false
     @State private var connected: GuestConnection?
     @Environment(\.calendar) private var calendar
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric private var headerHeight: CGFloat = 147
 
     private static let sentDate: DateFormatter = {
@@ -25,76 +26,21 @@ struct InboxView: View {
 
     private var inbox: SessionInbox { sharing.inbox }
 
+    private enum Anchor { case recaps }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 0) {
-                    header
-                    VStack(alignment: .leading, spacing: 24) {
-                        status
-                        connections
-                        if !sharing.playerRequests.isEmpty {
-                            section("Player requests", items: sharing.playerRequests) { request in
-                                Button {
-                                    inbox.markRead(request.id)
-                                    reviewSession = RequestDestination(sessionID: request.sessionID, requestID: request.id)
-                                } label: {
-                                    let day = request.date.formatted(.dateTime.month(.abbreviated).day())
-                                    InboxRow(title: Text(verbatim: request.game),
-                                             subtitle: Text("\(request.guestName) · \(day)"),
-                                             unread: inbox.isUnread(request), icon: "person.crop.circle.badge.questionmark")
-                                }
-                                .accessibilityIdentifier("player-request")
-                            }
-                        }
-                        if !inbox.pending.isEmpty {
-                            section("Pending invitations", items: inbox.pending) { item in
-                                Button { open(item) } label: {
-                                    let unread = inbox.isUnread(item)
-                                    InboxRow(title: item.sender.map { Text("From \($0)") } ?? Text("Session invitation"),
-                                             subtitle: Text(verbatim: Self.sentDate.string(from: item.date)), unread: unread,
-                                             icon: unread ? "envelope.fill" : "envelope.open")
-                                }
-                                .accessibilityIdentifier("pending-invitation")
-                            }
-                        }
-                        if !sharing.received.isEmpty && inbox.status != .checking {
-                            let requests = Dictionary(uniqueKeysWithValues: sharing.guestRequests.map { ($0.id, $0) })
-                            section("Accepted recaps", items: sharing.received) { session in
-                                Button { reopen(session) } label: {
-                                    let date = session.recap.date(in: calendar) ?? session.recap.day
-                                    let day = date.formatted(.dateTime.month(.abbreviated).day())
-                                    InboxRow(title: Text(verbatim: session.recap.game),
-                                             subtitle: Text(verbatim: session.senderName.map { "\(day) · \($0)" } ?? day),
-                                             unread: false, icon: "eye")
-                                }
-                                .accessibilityIdentifier("accepted-recap")
-                                if let request = requests[session.id] {
-                                    GuestRequestControl(sharing: sharing, request: request)
-                                        .padding(.horizontal, 14).padding(.bottom, 14)
-                                }
-                            }
-                        }
-                        Label {
-                            Text("If you received a link in Messages or Mail, open it there to review your invitation.")
-                        } icon: {
-                            Image(systemName: "link").foregroundStyle(Theme.forest)
-                        }
-                        .font(.footnote)
-                        .foregroundStyle(Theme.ink.opacity(0.78))
-                        .padding(.horizontal, 6)
-                    }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.cream, in: Theme.sheetShape)
-                    .padding(.top, -26)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    contents(proxy)
                 }
+                .background(Theme.cream)
+                .refreshable { await sharing.refresh() }
             }
-            .background(Theme.cream)
-            .refreshable { await sharing.refresh() }
             .onDisappear { connected = nil }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: SessionRoute.self) { $0.destination }
             .navigationDestination(item: $detail) { id in ReceivedSessionView(id: id) }
             .navigationDestination(item: $reviewSession) { target in
                 SessionDetail(sessionID: target.sessionID, playerRequestID: target.requestID)
@@ -112,18 +58,179 @@ struct InboxView: View {
         }
     }
 
+    private func contents(_ proxy: ScrollViewProxy) -> some View {
+        let incoming = sharing.incomingConnections
+        let requests = sharing.requestsToReview
+        let players = sharing.playerRequests
+        let invitations = inbox.invitationsForReview
+        let sentConnections = sharing.sentConnections
+        let suggestions = sharing.inboxSuggestions
+        let guestRequests = sharing.guestRequests
+        let sent = guestRequests.filter { $0.state == .pending }
+        let pending = !incoming.isEmpty || !requests.isEmpty || !players.isEmpty || !invitations.isEmpty || !sent.isEmpty
+        let hasRecaps = !sharing.received.isEmpty && inbox.status != .checking
+
+        let empty = !pending && sentConnections.isEmpty && suggestions.isEmpty && !hasRecaps && approvalNotice == nil
+
+        return VStack(spacing: 0) {
+            header(caughtUp: !pending && !empty, requestCount: incoming.count + requests.count)
+            VStack(alignment: .leading, spacing: 24) {
+                status(empty: empty)
+                connectionNotices
+                if pending {
+                    VStack(alignment: .leading, spacing: 12) {
+                        heading("Pending") {
+                            if hasRecaps { recapShortcut(proxy) }
+                        }
+                        ForEach(incoming) { link in
+                            GuestConnectionPrompt(sharing: sharing, link: link, openRecap: {
+                                if let session = sharing.received.first(where: { $0.id == link.id }) {
+                                    reopen(session)
+                                }
+                            }, onConnected: { connected = link })
+                            .disabled(checking)
+                        }
+                        ForEach(requests) { request in
+                            OwnerRequestCard(sharing: sharing, link: request) { approved = request }
+                                .disabled(checking)
+                        }
+                        if !players.isEmpty { playerRequests(players) }
+                        if !invitations.isEmpty { invitationList(invitations) }
+                        ForEach(sent) { request in
+                            GuestRequestControl(sharing: sharing, request: request)
+                        }
+                    }
+                }
+                ownerSection(sentConnections.count == 1 ? "Sent request" : "Sent requests", links: sentConnections)
+                ownerSection("Suggestions", links: suggestions)
+                if hasRecaps {
+                    recentRecaps(guestRequests)
+                        .id(Anchor.recaps)
+                }
+                Label {
+                    Text("If you received a link in Messages or Mail, open it there to review your invitation.")
+                } icon: {
+                    Image(systemName: "link").foregroundStyle(Theme.forest)
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.ink.opacity(0.78))
+                .padding(.horizontal, 6)
+            }
+            .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.cream, in: Theme.sheetShape)
+            .padding(.top, -26)
+        }
+    }
+
+    private func recapShortcut(_ proxy: ScrollViewProxy) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .default) {
+                proxy.scrollTo(Anchor.recaps, anchor: .top)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("Recent recaps")
+                Image(systemName: "arrow.down").font(.footnote.weight(.semibold)).accessibilityHidden(true)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.forest)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .padding(.vertical, -6)
+        .accessibilityIdentifier("jump-to-recaps")
+    }
+
+    private func playerRequests(_ requests: [PlayerRequest]) -> some View {
+        card {
+            ForEach(requests) { request in
+                if request.id != requests.first?.id { divider }
+                Button {
+                    inbox.markRead(request.id)
+                    reviewSession = RequestDestination(sessionID: request.sessionID, requestID: request.id)
+                } label: {
+                    InboxRow(title: Text("Player request"), subtitle: Text("\(request.guestName) · \(request.game)"),
+                             unread: inbox.isUnread(request), icon: "person.crop.circle.badge.questionmark")
+                }
+                .accessibilityIdentifier("player-request")
+            }
+        }
+    }
+
+    private func invitationList(_ items: [InboxInvitation]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading("Session invitations", font: .headline) { Text("\(items.count) pending") }
+                .padding(.top, 6)
+            card {
+                ForEach(items) { item in
+                    if item.id != items.first?.id { divider }
+                    Button { open(item) } label: {
+                        let unread = inbox.isUnread(item)
+                        InboxRow(title: item.sender.map { Text("From \($0)") } ?? Text("Session invitation"),
+                                 subtitle: Text(verbatim: Self.sentDate.string(from: item.date)), unread: unread,
+                                 icon: unread ? "envelope.fill" : "envelope.open")
+                    }
+                    .accessibilityIdentifier("pending-invitation")
+                }
+            }
+        }
+    }
+
+    private func recentRecaps(_ requests: [GuestRequest]) -> some View {
+        // Received sessions already use play-date order. Limit only this view.
+        let recent = sharing.received.prefix(3)
+        let hasMore = sharing.received.count > recent.count
+        return VStack(alignment: .leading, spacing: 10) {
+            heading("Recent recaps") {
+                if hasMore { Text("\(recent.count) of \(sharing.received.count)") }
+            }
+            card {
+                ForEach(recent) { session in
+                    if session.id != recent.first?.id { divider }
+                    Button { reopen(session) } label: {
+                        let date = session.recap.date(in: calendar) ?? session.recap.day
+                        let day = date.formatted(.dateTime.month(.abbreviated).day())
+                        InboxRow(title: Text(verbatim: session.recap.game),
+                                 subtitle: Text(verbatim: session.senderName.map { "\(day) · \($0)" } ?? day),
+                                 unread: false, icon: "eye")
+                    }
+                    .accessibilityIdentifier("accepted-recap")
+                    if let request = requests.first(where: { $0.id == session.id && $0.state != .pending }) {
+                        GuestRequestControl(sharing: sharing, request: request)
+                            .padding(.horizontal, 14).padding(.bottom, 14)
+                    }
+                }
+                if hasMore {
+                    divider
+                    NavigationLink(value: SessionRoute.allSharedSessions) {
+                        HStack {
+                            Text("See all shared sessions").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+                        }
+                        .foregroundStyle(Theme.forest)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 50)
+                        .contentShape(Rectangle())
+                    }
+                }
+            }
+        }
+    }
+
     private var approvalNotice: OwnerConnection? {
         guard let approved, let link = sharing.connectionsByPlayer[approved.playerID],
               link.requestID == approved.requestID, link.recipient == approved.recipient else { return nil }
         return link
     }
 
-    private var header: some View {
+    private func header(caughtUp: Bool, requestCount: Int) -> some View {
         ZStack(alignment: .topLeading) {
             ForestArtwork()
             VStack(alignment: .leading, spacing: 4) {
                 Text("Inbox").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                summary.font(.subheadline)
+                summary(caughtUp: caughtUp, requests: requestCount).font(.subheadline)
             }
             .foregroundStyle(Theme.ink)
             .padding(.horizontal, 20)
@@ -132,14 +239,7 @@ struct InboxView: View {
         .frame(height: max(147, headerHeight))
     }
 
-    private var isEmpty: Bool {
-        inbox.pending.isEmpty && sharing.received.isEmpty && sharing.playerRequests.isEmpty &&
-            sharing.requestsToReview.isEmpty && sharing.inboxSuggestions.isEmpty &&
-            sharing.sentConnections.isEmpty && approvalNotice == nil
-    }
-
-    private var summary: Text {
-        let requests = sharing.incomingConnections.count + sharing.requestsToReview.count
+    private func summary(caughtUp: Bool, requests: Int) -> Text {
         let unread = sharing.unreadCount
         if requests > 0 && unread == 0 {
             return requests == 1 ? Text("1 request to review") : Text("\(requests) requests to review")
@@ -154,41 +254,22 @@ struct InboxView: View {
             return Text("\(replies) · \(invites)")
         }
         guard inbox.status == .ready else { return Text("Invitations and requests") }
-        return isEmpty || !inbox.pending.isEmpty || !sharing.playerRequests.isEmpty ? Text("0 unread") : Text("You’re all caught up")
+        return caughtUp ? Text("You’re all caught up") : Text("0 unread")
     }
 
-    @ViewBuilder private var connections: some View {
+    @ViewBuilder private var connectionNotices: some View {
         if let approvalNotice { OwnerApprovalNotice(link: approvalNotice) }
         if let connected, let current = sharing.guestConnections[connected.id],
            current.accepted, current.offer == connected.offer {
             let owner = current.ownerName.map { Text("Connected with \($0)") } ?? Text("Connected for sharing")
             notice(owner, "Your recaps and stats are unchanged.", "checkmark.circle")
         }
-        let requests = sharing.incomingConnections
-        let reviews = sharing.requestsToReview
-        if !requests.isEmpty || !reviews.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                heading("Connection requests")
-                ForEach(reviews) { request in
-                    OwnerRequestCard(sharing: sharing, link: request) { approved = request }
-                }
-                ForEach(requests) { link in
-                    GuestConnectionPrompt(sharing: sharing, link: link, openRecap: {
-                        if let recap = sharing.received.first(where: { $0.id == link.id }) { reopen(recap) }
-                    }, onConnected: { connected = link })
-                }
-            }
-            .disabled(checking)
-        }
-        let sent = sharing.sentConnections
-        ownerSection(sent.count == 1 ? "Sent request" : "Sent requests", links: sent)
-        ownerSection("Suggestions", links: sharing.inboxSuggestions)
     }
 
     @ViewBuilder private func ownerSection(_ title: LocalizedStringKey, links: [OwnerConnection]) -> some View {
         if !links.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                heading(title)
+                heading(title) { EmptyView() }
                 ForEach(links) { link in
                     InboxOwnerConnection(sharing: sharing, link: link)
                 }
@@ -197,11 +278,7 @@ struct InboxView: View {
         }
     }
 
-    private func heading(_ title: LocalizedStringKey) -> some View {
-        Text(title).font(.title2.bold()).foregroundStyle(Theme.forest).accessibilityAddTraits(.isHeader)
-    }
-
-    @ViewBuilder private var status: some View {
+    @ViewBuilder private func status(empty: Bool) -> some View {
         if sharing.updatingConnection {
             ProgressView("Updating connection…")
         } else if sharing.offline {
@@ -217,7 +294,7 @@ struct InboxView: View {
             case .withdrawn:
                 notice(Text("Invitation unavailable"), "The sender may have removed your access.", "envelope.badge")
             case .ready:
-                if isEmpty {
+                if empty {
                     notice(Text("No invitations yet"), "You can review invitations addressed to your iCloud account here.", "tray")
                 }
             }
@@ -239,21 +316,31 @@ struct InboxView: View {
         .background(Theme.sage.opacity(0.65), in: .rect(cornerRadius: 16))
     }
 
-    private func section<Item: Identifiable, Content: View>(_ title: LocalizedStringKey, items: [Item],
-                                                           @ViewBuilder row: @escaping (Item) -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            heading(title)
-            VStack(spacing: 0) {
-                ForEach(items) { item in
-                    if item.id != items.first?.id { Divider().padding(.horizontal, 16) }
-                    row(item)
-                }
+    private func heading<Accessory: View>(_ title: LocalizedStringKey, font: Font = .title2.bold(),
+                                           @ViewBuilder accessory: () -> Accessory) -> some View {
+        let label = Text(title).font(font).foregroundStyle(Theme.forest).accessibilityAddTraits(.isHeader)
+        let trailing = accessory().font(.subheadline).foregroundStyle(connectionSecondary)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                label
+                Spacer(minLength: 10)
+                trailing
             }
+            VStack(alignment: .leading, spacing: 4) {
+                label
+                trailing
+            }
+        }
+    }
+
+    private var divider: some View { Divider().padding(.horizontal, 16) }
+
+    private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0, content: content)
             .buttonStyle(.plain)
             .disabled(checking || sharing.offline)
             .background(.white.opacity(0.55), in: .rect(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Theme.ink.opacity(0.08)))
-        }
     }
 
     private func open(_ item: InboxInvitation) {

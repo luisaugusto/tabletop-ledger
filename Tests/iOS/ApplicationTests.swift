@@ -1664,6 +1664,53 @@ final class ApplicationTests: XCTestCase {
         XCTAssertTrue(sharing.incomingConnections.isEmpty)
     }
 
+    func testInboxSuggestionUsesVerifiedPairAcrossInvitationsAndAccounts() async throws {
+        let file = try scratch().appending(path: "sender.json")
+        let (journal, player, first) = try fixture(journalURL: file)
+        let original = try Data(contentsOf: file)
+        let second = try XCTUnwrap(journal.data.sessions.first { $0.date > first.date })
+        let path = try scratch().appending(path: "removals")
+        let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: path)
+        func link(_ session: GameSession, guest: String = "recipient") -> OwnerConnection {
+            let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: session.entries[1].id,
+                                                         playerID: player.id, recipient: "bound")
+            let recap = SessionShareDraft(session: session, journal: journal, nomination: nomination).recap
+            return OwnerConnection(sessionID: session.id, nomination: nomination, recipient: CKRecord.ID(recordName: guest),
+                                   state: .available, context: ConnectionContext(recap))
+        }
+        let old = link(first)
+        let latest = link(second)
+        sharing.simulateOwner(first.id, photoCount: nil, connections: [old])
+        sharing.simulateOwner(second.id, photoCount: nil, connections: [latest])
+        XCTAssertEqual(sharing.inboxSuggestions, [latest])
+        XCTAssertEqual(sharing.inboxActionCount, 0)
+        try await sharing.updateConnection(latest, action: .dismissSuggestion)
+        XCTAssertTrue(sharing.inboxSuggestions.isEmpty)
+        XCTAssertEqual(sharing.playersToAsk, [latest], "Manual initiation remains available")
+        let reopened = SessionSharing(journal: journal, containerID: nil, removalsURL: path)
+        reopened.simulateOwner(first.id, photoCount: nil, connections: [link(first)])
+        XCTAssertTrue(reopened.inboxSuggestions.isEmpty, "A new share must not repeat a dismissed suggestion")
+        let replacement = link(first, guest: "other-recipient")
+        reopened.simulateOwner(first.id, photoCount: nil, connections: [replacement])
+        XCTAssertEqual(reopened.inboxSuggestions, [replacement])
+        reopened.simulateOwner(first.id, photoCount: nil)
+        do {
+            try await reopened.updateConnection(replacement, action: .askFromInbox)
+            XCTFail("A withdrawn match cannot start a request")
+        } catch JournalCloudError.conflict {}
+        reopened.simulateRefresh([], account: CKRecord.ID(recordName: "other-owner"))
+        reopened.simulateOwner(first.id, photoCount: nil, connections: [old])
+        XCTAssertEqual(reopened.inboxSuggestions, [old])
+        try await reopened.updateConnection(old, action: .askFromInbox)
+        let pending = try XCTUnwrap(reopened.ownerConnections.first)
+        XCTAssertEqual(pending.state, .pending)
+        XCTAssertTrue(reopened.inboxSuggestions.isEmpty)
+        XCTAssertEqual(reopened.inboxActionCount, 0)
+        try await reopened.updateConnection(pending)
+        XCTAssertTrue(reopened.inboxSuggestions.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
     func testAddressedGuestsKeepIndependentRequestsAndStableRows() async throws {
         var (journal, session, group) = try groupFixture()
         XCTAssertTrue(group.guests.compactMap(\.boundNomination).isEmpty)
@@ -2354,6 +2401,7 @@ final class ApplicationTests: XCTestCase {
         let request = try XCTUnwrap(pending.connection)
         sharing.simulateRefresh([pending, pending])
         XCTAssertEqual(sharing.incomingConnections, [request])
+        XCTAssertEqual(sharing.inboxActionCount, 1)
         var wrong = ReceivedSession(id: pending.id, zone: zone, recap: pending.recap, recipientKey: "another", rootID: root)
         wrong.connection = request
         sharing.simulateRefresh([wrong])
@@ -2361,6 +2409,8 @@ final class ApplicationTests: XCTestCase {
         sharing.simulateRefresh([pending])
         sharing.simulateRefresh([received()])
         XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        XCTAssertEqual(sharing.inboxActionCount, 0, "Withdrawal removes the badge without removing the recap")
+        XCTAssertEqual(sharing.receivedIDs, [pending.id])
         do {
             try await sharing.answerConnection(request, connect: true)
             XCTFail("A withdrawn request should not work")
@@ -2370,6 +2420,7 @@ final class ApplicationTests: XCTestCase {
         try await sharing.answerConnection(request, connect: false)
         sharing.simulateRefresh(sharing.received)
         XCTAssertTrue(sharing.incomingConnections.isEmpty)
+        XCTAssertEqual(sharing.inboxActionCount, 0)
         XCTAssertEqual(sharing.receivedIDs, [pending.id])
         XCTAssertEqual(sharing.confirmedPlays(calendar: .current).count, 1)
         let next = SharedSessionRecap.ConnectionOffer(id: UUID(), url: offer.url)
@@ -2383,6 +2434,7 @@ final class ApplicationTests: XCTestCase {
         sharing.simulateRefresh([received(offer: next, accepted: true)])
         XCTAssertTrue(sharing.incomingConnections.isEmpty)
         XCTAssertEqual(sharing.guestConnections[pending.id]?.accepted, true)
+        XCTAssertEqual(sharing.inboxActionCount, 0)
         XCTAssertEqual(choices.saved, saved)
         XCTAssertEqual(sharing.confirmedPlays(calendar: .current).count, 1)
         XCTAssertTrue(viewer.data.sessions.isEmpty)

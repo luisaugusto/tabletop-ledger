@@ -470,7 +470,7 @@ enum SessionInvitation: Identifiable {
         var checkedReceived = false
         do {
             // First reconcile shares accepted on another device. They should
-            // move to Accepted recaps without a withdrawal notice.
+            // leave Pending without a withdrawal notice.
             checkedReceived = try await refreshReceived(transport, account: account, generation: generation)
             guard matches(account, generation: generation) else { return }
             try await inbox.refresh(using: transport, account: account) { receivedIDs }
@@ -666,7 +666,7 @@ enum SessionInvitation: Identifiable {
         #if DEBUG && targetEnvironment(simulator)
         case .fixture(let fixture):
             precondition(cloud == nil)
-            setAccount(CKRecord.ID(recordName: "synthetic-viewer"))
+            setAccount(expectedAccount ?? CKRecord.ID(recordName: "synthetic-viewer"))
             session = fixture
         #endif
         }

@@ -579,7 +579,7 @@ final class SessionRecapUITests: XCTestCase {
         app.terminate()
         app.launch()
         app.tabBars.buttons["Inbox"].tap()
-        XCTAssertTrue(app.staticTexts["Accepted recaps"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Recent recaps"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["Ask to connect"].exists)
         app.tabBars.buttons["Me"].tap()
         app.buttons["profile-sharing-connections"].tap()
@@ -600,7 +600,7 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "Connect").count, 1)
         XCTAssertTrue(app.staticTexts["1 request · 1 unread invite"].exists)
         XCTAssertTrue(app.buttons["Decline"].exists)
-        XCTAssertLessThan(connect.frame.maxY, app.staticTexts["Pending invitations"].frame.minY)
+        XCTAssertLessThan(connect.frame.maxY, app.staticTexts["Session invitations"].frame.minY)
         XCTAssertTrue(app.buttons["View recap for Birch Isles"].exists)
         XCTAssertTrue(app.staticTexts["Hazel Brooke wants to remember you as Rowan for future invites."].exists)
         captureInbox("inline", issue: 225)
@@ -628,7 +628,7 @@ final class SessionRecapUITests: XCTestCase {
         decline.tap()
         XCTAssertTrue(decline.waitForNonExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["1 unread invite"].exists)
-        XCTAssertFalse(app.staticTexts["Connection requests"].exists)
+        XCTAssertFalse(app.buttons["View recap for Birch Isles"].exists)
         app.tabBars.buttons["Me"].tap()
         app.buttons["profile-sharing-connections"].tap()
         XCTAssertTrue(app.navigationBars["Sharing connections"].waitForExistence(timeout: 6))
@@ -653,7 +653,7 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["count-shared-session"].exists)
         bar.buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["1 unread invite"].waitForExistence(timeout: 6))
-        XCTAssertFalse(app.staticTexts["Connection requests"].exists)
+        XCTAssertFalse(app.buttons["View recap for Birch Isles"].exists)
         XCTAssertEqual(app.buttons.matching(identifier: "accepted-recap").count, 2)
     }
 
@@ -940,6 +940,182 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertFalse(item.exists)
     }
 
+    private func launchLongInbox(caughtUp: Bool = false, textSize: UIContentSizeCategory? = nil) throws -> XCUIApplication {
+        let roster = [Player(name: "Holly", isMe: true), Player(name: "Sam"), Player(name: "Finch"), Player(name: "Ash")]
+        let sessions = ["Lantern Grove", "Pine Valley", "Autumn Lake"].enumerated().map { index, title in
+            let entries = zip(roster, ["56", "72", "63", "39"]).map {
+                Entry(playerID: $0.id, score: $1, isWinner: $1 == "72")
+            }
+            let date = Calendar.current.date(byAdding: .day, value: -index, to: .now)!
+            return GameSession(game: title, date: date, entries: entries)
+        }
+        let app = try launch(journalWith: sessions, roster: roster, textSize: textSize,
+                             environment: ["TABLETOP_LEDGER_TEST_INBOX": caughtUp ? "caught-up" : "mixed"])
+        let tab = app.tabBars.buttons["Inbox"]
+        XCTAssertTrue(tab.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertEqual(app.buttons["Games played"].value as? String, "3")
+        tab.tap()
+        return app
+    }
+
+    private func captureLongInbox(_ state: String) {
+        let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        image.name = "issue-239-\(state)"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    func testMixedInboxAcceptsOlderInviteAndOpensAllSharedSessions() throws {
+        let app = try launchLongInbox()
+        defer { app.terminate() }
+        let invitations = app.buttons.matching(identifier: "pending-invitation")
+        let player = app.buttons["player-request"]
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(app.staticTexts["4 to review"].waitForExistence(timeout: 8))
+        XCTAssertTrue(connect.isHittable && app.buttons["Decline"].isHittable)
+        XCTAssertTrue(player.label.contains("Unread") && player.label.contains("Lantern Grove"))
+        XCTAssertLessThan(connect.frame.maxY, player.frame.minY)
+        XCTAssertLessThan(player.frame.maxY, invitations.firstMatch.frame.minY)
+        captureLongInbox("pending")
+        connect.tap()
+        XCTAssertTrue(app.staticTexts["3 unread"].waitForExistence(timeout: 5))
+        XCTAssertFalse(connect.exists)
+        XCTAssertEqual(invitations.count, 12)
+        XCTAssertTrue(invitations.firstMatch.label.contains("Sage Ash"))
+        let oldUnread = invitations.element(boundBy: 1)
+        XCTAssertTrue(oldUnread.label.contains("Mira Vale") && oldUnread.label.contains("Unread"))
+        XCTAssertFalse(invitations.element(boundBy: 2).label.contains("Unread"))
+        XCTAssertTrue(invitations.element(boundBy: 11).label.contains("Luna Field"))
+        captureLongInbox("invitations")
+        oldUnread.tap()
+        app.buttons["Accept invitation"].tap()
+        let detail = app.navigationBars["Shared session"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["shared-game"].label, "Lunar Market")
+        detail.buttons["Back"].tap()
+        XCTAssertTrue(app.staticTexts["11 pending"].waitForExistence(timeout: 5))
+        XCTAssertEqual(invitations.count, 11)
+        XCTAssertFalse(invitations.matching(NSPredicate(format: "label CONTAINS 'Mira Vale'")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["2 unread"].exists && player.exists)
+        app.buttons["jump-to-recaps"].tap()
+        let all = app.buttons["See all shared sessions"]
+        XCTAssertTrue(all.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.buttons["Ask to connect"].isHittable && app.buttons["Dismiss"].isHittable)
+        XCTAssertTrue(app.staticTexts["3 of 8"].exists)
+        let recaps = app.buttons.matching(identifier: "accepted-recap")
+        XCTAssertEqual(recaps.count, 3)
+        for (index, game) in ["Willow Ferry", "Clover Cove", "Amber Trail"].enumerated() {
+            XCTAssertTrue(recaps.element(boundBy: index).label.contains(game))
+        }
+        captureLongInbox("recent-recaps")
+        all.tap()
+        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["remove-filter-shared"].exists)
+        XCTAssertEqual(app.staticTexts["session-result-count"].label, "8 of 11 sessions")
+        captureLongInbox("all-shared")
+        let shared = app.buttons.matching(identifier: "all-sessions-shared-session")
+        let oldest = shared.matching(NSPredicate(format: "label CONTAINS 'Lunar Market'")).firstMatch
+        XCTAssertTrue(app.revealBySwipingUp(oldest, maxSwipes: 4))
+        XCTAssertTrue(shared.matching(NSPredicate(format: "label CONTAINS 'Birch Isles'")).firstMatch.exists)
+        oldest.tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["shared-game"].label, "Lunar Market")
+        detail.buttons["All Sessions"].tap()
+        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["History"].tap()
+        XCTAssertEqual(app.buttons["Games played"].value as? String, "3")
+    }
+
+    func testMixedInboxDeclineAndAskUseExistingConnections() throws {
+        let app = try launchLongInbox()
+        defer { app.terminate() }
+        let decline = app.buttons["Decline"]
+        XCTAssertTrue(decline.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        app.buttons["View recap for Birch Isles"].tap()
+        let detail = app.navigationBars["Shared session"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["shared-game"].label, "Birch Isles")
+        XCTAssertTrue(decline.exists)
+        detail.buttons["Back"].tap()
+        XCTAssertTrue(app.staticTexts["4 to review"].waitForExistence(timeout: 5))
+        decline.tap()
+        XCTAssertTrue(app.staticTexts["3 unread"].waitForExistence(timeout: 5))
+        app.buttons["jump-to-recaps"].tap()
+        let ask = app.buttons["Ask to connect"]
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "Ask to connect").count, 1)
+        XCTAssertTrue(app.staticTexts["Remember Sam for future invites?"].exists)
+        ask.tap()
+        XCTAssertTrue(ask.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["3 of 7"].exists)
+        app.tabBars.buttons["Me"].tap()
+        let link = app.buttons["profile-sharing-connections"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        XCTAssertEqual(link.value as? String ?? "", "")
+        link.tap()
+        let cancel = app.buttons["Cancel request for Sam"]
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.tabBars.buttons["Inbox"].tap()
+        XCTAssertFalse(ask.exists)
+        XCTAssertFalse(decline.exists)
+        XCTAssertTrue(app.staticTexts["3 unread"].exists)
+    }
+
+    func testMixedInboxDismissalSurvivesRelaunch() throws {
+        let app = try launchLongInbox()
+        defer { app.terminate() }
+        app.buttons["jump-to-recaps"].tap()
+        let dismiss = app.buttons["Dismiss"]
+        XCTAssertTrue(dismiss.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+        app.launch()
+        app.tabBars.buttons["Inbox"].tap()
+        XCTAssertTrue(app.staticTexts["4 to review"].waitForExistence(timeout: 8))
+        app.buttons["jump-to-recaps"].tap()
+        XCTAssertTrue(app.buttons["See all shared sessions"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(dismiss.exists || app.buttons["Ask to connect"].exists)
+        XCTAssertTrue(app.staticTexts["3 of 7"].exists)
+    }
+
+    func testMixedInboxAtAccessibilitySize() throws {
+        let app = try launchLongInbox(textSize: .accessibilityExtraExtraExtraLarge)
+        defer { app.terminate() }
+        let decline = app.buttons["Decline"]
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(decline.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.revealBySwipingUp(decline, maxSwipes: 6))
+        XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
+        XCTAssertLessThan(decline.frame.maxY, connect.frame.minY)
+        XCTAssertLessThanOrEqual(connect.frame.maxX, app.frame.maxX)
+        decline.tap()
+        XCTAssertTrue(decline.waitForNonExistence(timeout: 5))
+        let jump = app.buttons["jump-to-recaps"]
+        for _ in 0..<6 where !jump.isHittable { app.swipeDown() }
+        jump.tap()
+        XCTAssertTrue(app.revealBySwipingUp(app.buttons["See all shared sessions"], maxSwipes: 6))
+    }
+
+    func testCaughtUpInboxKeepsAllSharedSessionsReachable() throws {
+        let app = try launchLongInbox(caughtUp: true)
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["You’re all caught up"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Pending"].exists)
+        XCTAssertFalse(app.buttons["jump-to-recaps"].exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "accepted-recap").count, 3)
+        XCTAssertTrue(app.buttons["See all shared sessions"].isHittable)
+        captureLongInbox("caught-up")
+        app.buttons["See all shared sessions"].tap()
+        let filter = app.buttons["remove-filter-shared"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        filter.tap()
+        XCTAssertTrue(app.staticTexts["10 sessions · 7 shared"].waitForExistence(timeout: 5))
+        XCTAssertFalse(filter.exists)
+    }
+
     func testInboxReviewDeferAcceptAndReopen() throws {
         let app = try launchInbox()
         defer { app.terminate() }
@@ -968,9 +1144,10 @@ final class SessionRecapUITests: XCTestCase {
         app.buttons["Not now"].tap()
         XCTAssertTrue(app.staticTexts["1 unread invite"].waitForExistence(timeout: 5))
         XCTAssertEqual(pending.count, 3)
-        XCTAssertFalse(first.label.contains("Unread"))
-        XCTAssertTrue(pending.element(boundBy: 1).label.contains("Unread"))
-        first.tap()
+        XCTAssertTrue(first.label.contains("Piper Oak") && first.label.contains("Unread"))
+        let deferred = pending.element(boundBy: 1)
+        XCTAssertTrue(deferred.label.contains("Sage Ash") && !deferred.label.contains("Unread"))
+        deferred.tap()
         accept.tap()
         let detail = app.navigationBars["Shared session"]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
@@ -982,6 +1159,7 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(inbox.wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssertEqual(pending.count, 2)
         XCTAssertEqual(recaps.count, 3)
+        XCTAssertFalse(app.buttons["See all shared sessions"].exists)
         recaps.element(boundBy: 1).tap()
         XCTAssertTrue(detail.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["shared-game"].label, "Willow Ferry")
@@ -1004,8 +1182,10 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.revealBySwipingUp(later, maxSwipes: 5))
         XCTAssertTrue(app.buttons["Accept invitation"].isHittable)
         later.tap()
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
-        XCTAssertFalse(first.label.contains("Unread"))
+        let deferred = app.buttons.matching(identifier: "pending-invitation").element(boundBy: 1)
+        XCTAssertTrue(deferred.waitForExistence(timeout: 5))
+        XCTAssertTrue(deferred.label.contains("Sage Ash") && !deferred.label.contains("Unread"))
+        XCTAssertTrue(first.label.contains("Piper Oak") && first.label.contains("Unread"))
     }
 
     func testInvitationConsentRecentAndProfileSessions() throws {

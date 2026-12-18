@@ -28,12 +28,12 @@ struct AllSessionsView: View {
     @State private var filters: SessionFilters
     @State private var showingFilters = false
 
-    init(initialFilter: SessionFilter? = nil) {
+    init(initialFilter: SessionFilter? = nil, sharedOnly: Bool = false) {
+        var filters = SessionFilters(sharedOnly: sharedOnly)
         if case .gameTitle(let title)? = initialFilter {
-            _filters = State(initialValue: SessionFilters(gameTitle: JournalData.gameTitleLabel(title)))
-        } else {
-            _filters = State(initialValue: SessionFilters())
+            filters.gameTitle = JournalData.gameTitleLabel(title)
         }
+        _filters = State(initialValue: filters)
     }
 
     private var playCalendar: Calendar {

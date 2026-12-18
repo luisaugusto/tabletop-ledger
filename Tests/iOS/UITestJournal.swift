@@ -160,7 +160,12 @@ enum UITestJournal {
         func invitations(account: CKRecord.ID) async throws -> InboxSnapshot {
             guard user == account else { throw JournalCloudError.accountChanged }
             var snapshot = InboxSnapshot(invitations: items, incomplete: incomplete)
-            if let delivery = match?.delivery, delivery.address.recipient == account.recordName {
+            if let match, let delivery = match.delivery, delivery.address.recipient == account.recordName {
+                // A connection reply invalidates both sides. Recheck the fixture's
+                // owned share too, so the independent player request stays visible.
+                if let host, !host.checkedOwned, !match.revoked {
+                    host.simulateOwner(match.sessionID, photoCount: nil)
+                }
                 snapshot.deliveries[delivery.address.id] = delivery
             }
             return snapshot
@@ -264,7 +269,7 @@ enum UITestJournal {
             let roster = Dictionary(uniqueKeysWithValues: zip(entries.map(\.playerID), names))
             var recap = SharedSessionRecap(session: session, playerName: { roster[$0]! })
             recap.rowIDs = entries.map { _ in UUID().uuidString }
-            let zone = CKRecordZone.ID(zoneName: "fixture", ownerName: "synthetic-owner")
+            let zone = CKRecordZone.ID(zoneName: "fixture", ownerName: "synthetic-sender")
             let id = CloudKitSessionSharing.opaqueKey([game, user.recordName])
             var received = ReceivedSession(id: id, zone: zone, recap: recap)
             received.senderName = sender
@@ -341,6 +346,65 @@ enum UITestJournal {
         let previous = transport.add("Willow Ferry", from: "Ember Moss", daysAgo: 4)
         let older = transport.add("Clover Cove", from: "Bramble Lane", daysAgo: 8)
         sharing.simulateRefresh([previous, older].compactMap { transport.sessions[$0.recapID] })
+        return sharing
+    }
+
+    private static func longInbox(journal: JournalStore, url: URL, caughtUp: Bool) -> SessionSharing {
+        let transport = SyntheticInbox()
+        let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: url, inboxTransport: transport)
+        let match = SyntheticMatch(owner: journal, session: journal.data.sessions[0])
+        transport.user = CKRecord.ID(recordName: match.route.address.recipient)
+        transport.host = sharing
+        transport.match = match
+        let games = [("Meadow Wings", "Ivy Bloom", 11), ("Willow Ferry", "Ember Moss", 2),
+                     ("Azure Tiles", "Piper Oak", 15), ("Clover Cove", "Bram Lane", 4),
+                     ("Autumn Fields", "Jules West", 19), ("Amber Trail", "June Park", 7),
+                     ("Birch Isles", "Hazel Reed", 24)]
+        var accepted = games.map { game, sender, age in
+            let item = transport.add(game, from: sender, daysAgo: age)
+            return transport.sessions[item.recapID]!
+        }
+        if !caughtUp {
+            // The incoming connection belongs to the oldest recap, outside the preview.
+            let old = accepted.removeLast()
+            var recap = old.recap
+            let proposal = SharedSessionRecap.Proposal(id: UUID(), row: 1, recipient: "fixture-recipient")
+            let offer = SharedSessionRecap.ConnectionOffer(id: UUID(), url: URL(string: "https://example.invalid")!)
+            recap.proposal = proposal
+            recap.connectionOffer = offer
+            let root = CKRecord.ID(recordName: "fixture-root", zoneID: old.zone)
+            var session = ReceivedSession(id: old.id, zone: old.zone, recap: recap,
+                                          recipientKey: proposal.recipient, rootID: root)
+            session.senderName = old.senderName
+            session.connection = GuestConnection(id: old.id, root: root,
+                share: CKRecord.ID(recordName: "fixture-link", zoneID: old.zone), offer: offer, proposal: proposal,
+                player: recap.players[1], game: recap.game, day: recap.day, accepted: false, ownerName: old.senderName)
+            transport.sessions[old.id] = session
+            accepted.append(session)
+        }
+        sharing.simulateRefresh(accepted, account: transport.user)
+        guard !caughtUp else { return sharing }
+
+        do { try match.post(match.recap.requestRows[2]!) }
+        catch { preconditionFailure("Invalid synthetic player request") }
+        sharing.simulateOwner(match.sessionID, photoCount: nil)
+        for game in journal.data.sessions.dropFirst() {
+            let row = game.entries[1]
+            let nomination = SessionShareDraft.Nomination(id: row.id, entryID: row.id, playerID: row.playerID,
+                                                         recipient: "fixture-participant")
+            let recap = SessionShareDraft(session: game, journal: journal, nomination: nomination).recap
+            let link = OwnerConnection(sessionID: game.id, nomination: nomination,
+                                       recipient: CKRecord.ID(recordName: "fixture-guest"), state: .available,
+                                       context: ConnectionContext(recap))
+            sharing.simulateOwner(game.id, photoCount: nil, connections: [link])
+        }
+        _ = transport.add("Moonlit Harbor", from: "Sage Ash", daysAgo: 0)
+        _ = transport.add("Lunar Market", from: "Mira Vale", daysAgo: 45)
+        let opened = ["June Park", "Ivy Bloom", "Piper Oak", "Ember Moss", "Bram Lane",
+                      "Faye Brook", "Cedar Robin", "Wren Stone", "Ari Fern", "Luna Field"]
+        for (index, name) in opened.enumerated() {
+            sharing.inbox.markRead(transport.add("Open game \(index)", from: name, daysAgo: index + 1).id)
+        }
         return sharing
     }
 
@@ -434,6 +498,9 @@ enum UITestJournal {
             return sharing
         }
         if let mode = environment["TABLETOP_LEDGER_TEST_INBOX"] {
+            if mode == "mixed" || mode == "caught-up" {
+                return longInbox(journal: journal, url: url, caughtUp: mode == "caught-up")
+            }
             if mode == "sender" || mode == "guest" {
                 return requestFixture(journal: journal, url: url, owner: mode == "sender")
             }

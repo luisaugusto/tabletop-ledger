@@ -178,10 +178,13 @@ struct GuestConnectionPrompt: View {
         let name = Text(link.player.displayName).bold()
         let owner = link.ownerName.map { Text($0).bold() } ?? Text("The session owner").bold()
         let row = rowSummary(index: link.proposal.row, score: link.player.score, winner: link.player.isWinner)
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Connect for sharing?", systemImage: "link")
-                .font(.title3.bold()).accessibilityAddTraits(.isHeader)
+        let inInbox = openRecap != nil
+        VStack(alignment: .leading, spacing: inInbox ? 10 : 12) {
+            Label(inInbox ? "Connect for sharing" : "Connect for sharing?", systemImage: "link")
+                .font(inInbox ? .headline : .title3.bold())
+                .accessibilityAddTraits(.isHeader)
             Text("\(owner) wants to remember you as \(name) for future invites.")
+                .font(inInbox ? .subheadline : .body)
                 .foregroundStyle(Theme.ink)
             if let openRecap {
                 var date: Date.FormatStyle {
@@ -218,8 +221,10 @@ struct GuestConnectionPrompt: View {
             } else {
                 row.font(.subheadline.weight(.semibold))
             }
-            Text("Connecting won’t share other sessions or change your stats.")
-                .font(.subheadline).foregroundStyle(connectionSecondary)
+            Text(inInbox ? "No other sessions are shared. Your stats stay the same."
+                         : "Connecting won’t share other sessions or change your stats.")
+                .font(inInbox ? .footnote : .subheadline)
+                .foregroundStyle(connectionSecondary)
             ConnectionActions(secondary: "Decline", primary: "Connect",
                               cancel: { answer(false) }, confirm: { answer(true) })
         }

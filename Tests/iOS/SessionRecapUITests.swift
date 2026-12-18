@@ -514,6 +514,28 @@ final class SessionRecapUITests: XCTestCase {
         return app
     }
 
+    func testRetryOnlyEligiblePendingRecipients() throws {
+        let roster = [Player(name: "Sage Reed", isMe: true), Player(name: "Kai Rowan"),
+                      Player(name: "Finley Park"), Player(name: "Eden Cole")]
+        let games = ["Oak Island", "Maple Crossing"].map { game in
+            GameSession(game: game, date: .now, entries: roster.map { Entry(playerID: $0.id) })
+        }
+        let app = try launch(journalWith: games, roster: roster, environment: ["TABLETOP_LEDGER_TEST_AUTOMATIC": "retry"])
+        let row = historyRow(for: games[1], in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.revealBySwipingUp(row, maxSwipes: 4))
+        row.tap()
+        let retry = app.buttons["Retry sharing"]
+        XCTAssertTrue(app.revealBySwipingUp(retry, maxSwipes: 5))
+        XCTAssertTrue(app.staticTexts["Retry only for Kai Rowan."].exists)
+        captureInbox("retry", issue: 121)
+        retry.tap()
+        let receipts = app.buttons.matching(identifier: "Remove access")
+        XCTAssertTrue(receipts.firstMatch.waitForExistence(timeout: 6))
+        XCTAssertEqual(receipts.count, 1)
+        XCTAssertFalse(retry.exists)
+    }
+
     func testAutomaticInlineSelectionAndSave() throws {
         let app = try launchAutomatic("editor")
         let save = app.buttons["Save & share with 3 players"]

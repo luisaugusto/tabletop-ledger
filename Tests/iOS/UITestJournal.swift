@@ -459,6 +459,16 @@ enum UITestJournal {
             for link in links where link.feed != nil {
                 sharing.simulateAutomatic(mode == "sender" ? .pending : .enabled, for: link.requestID)
             }
+            if mode == "retry", let next = journal.data.sessions.last {
+                let targets = Array(sharing.automaticTargets(in: next).prefix(2))
+                sharing.simulateDeliveryFailure = true
+                sharing.shareSavedSession(next.id, with: targets)
+                Task {
+                    while sharing.sending.contains(next.id) { await Task.yield() }
+                    sharing.simulateDeliveryFailure = false
+                    if let withdrawn = targets.last { sharing.simulateAutomatic(.ended, for: withdrawn.connection) }
+                }
+            }
         }
         transport.items = []
         return sharing

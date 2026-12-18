@@ -266,8 +266,12 @@ struct AutomaticAccess: View {
                         let names = pending.map { journal.playerLabel($0.playerID) }.formatted()
                         Text("Session saved. Delivery to \(names) is unconfirmed. Check access or use Invite to session.")
                         let eligible = sharing.automaticTargets(in: session)
-                        if pending.allSatisfy(eligible.contains) {
-                            Button("Retry sharing") { sharing.shareSavedSession(session.id, with: pending) }
+                        let retry = pending.filter(eligible.contains)
+                        if !retry.isEmpty {
+                            if retry.count < pending.count {
+                                Text("Retry only for \(retry.map { journal.playerLabel($0.playerID) }.formatted()).")
+                            }
+                            Button("Retry sharing") { sharing.shareSavedSession(session.id, with: retry) }
                                 .fontWeight(.semibold).frame(minHeight: 44)
                         }
                     }

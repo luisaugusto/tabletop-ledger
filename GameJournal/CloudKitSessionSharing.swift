@@ -568,7 +568,9 @@ struct SessionShareDraft {
                         visible.append(session)
                     }
                 }
-                visible += try await automaticRecaps(in: records, account: account)
+                let feeds = try await automaticRecaps(in: records, account: account, previous: previous)
+                if !feeds.complete { complete = false }
+                visible += feeds.items
                 received += visible
             } catch where Self.accessLost(error) {
                 continue

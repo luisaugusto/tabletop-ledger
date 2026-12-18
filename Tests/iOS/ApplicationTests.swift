@@ -1385,6 +1385,28 @@ final class ApplicationTests: XCTestCase {
         XCTAssertFalse(sharing.connectedPlayerIDs.contains(player.id))
     }
 
+    func testAutomaticCacheRequiresCurrentFeedShareAndChild() async throws {
+        let (store, _, _) = try fixture()
+        let sharing = UITestJournal.automaticFixture("recap", journal: store, url: try scratch().appending(path: "inbox"))
+        await sharing.refresh()
+        let item = try XCTUnwrap(sharing.newRecaps.first)
+        let marker = try XCTUnwrap(item.feed).root(in: item.zone)
+        let share = try XCTUnwrap(item.shareID)
+        let child = try XCTUnwrap(item.rootID)
+        var sibling = item
+        sibling.feed = nil
+        func cached(_ code: CKError.Code, children: Set<CKRecord.ID>, id: CKRecord.ID) -> [ReceivedSession] {
+            CloudKitSessionSharing.cachedFeed([item, sibling], marker: marker, share: id, children: children,
+                                              after: CKError(code))
+        }
+        XCTAssertEqual(cached(.networkFailure, children: [child], id: share), [item])
+        XCTAssertTrue(cached(.serviceUnavailable, children: [], id: share).isEmpty)
+        XCTAssertTrue(cached(.networkFailure, children: [child], id: marker).isEmpty)
+        for code: CKError.Code in [.permissionFailure, .unknownItem, .notAuthenticated] {
+            XCTAssertTrue(cached(code, children: [child], id: share).isEmpty)
+        }
+    }
+
     func testAutomaticInboxReadStateIsSeparateFromPrivateParticipation() async throws {
         let (store, _, _) = try fixture()
         let path = try scratch().appending(path: "inbox")

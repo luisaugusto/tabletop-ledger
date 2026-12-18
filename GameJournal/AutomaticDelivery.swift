@@ -299,7 +299,19 @@ extension CloudKitSessionSharing {
         }
     }
 
-    func automaticRecaps(in records: [String: CKRecord], account: CKRecord.ID) async throws -> [ReceivedSession] {
+    static func cachedFeed(_ previous: [ReceivedSession], marker: CKRecord.ID, share: CKRecord.ID,
+                           children: Set<CKRecord.ID>, after error: Error) -> [ReceivedSession] {
+        guard error is CKError, !SessionInbox.accessEnded(error), !SessionInbox.accountLost(error) else { return [] }
+        return previous.filter { item in
+            guard let child = item.rootID else { return false }
+            return item.zone == marker.zoneID && item.feed?.root(in: item.zone) == marker &&
+                item.shareID == share && children.contains(child)
+        }
+    }
+
+    func automaticRecaps(in records: [String: CKRecord], account: CKRecord.ID,
+                         previous: [ReceivedSession]) async throws -> (items: [ReceivedSession], complete: Bool) {
+        var complete = true
         let children = records.values.filter { $0.recordID.recordName.hasPrefix("automatic-") && $0.parent != nil }
         var result: [ReceivedSession] = []
         for (parent, items) in Dictionary(grouping: children, by: { $0.parent?.recordID.recordName }) {
@@ -307,10 +319,15 @@ extension CloudKitSessionSharing {
             do { result += try await readFeed(marker, children: items, account: account) }
             catch {
                 if SessionInbox.accountLost(error) || Task.isCancelled { throw error }
-                // Failure on one hierarchy must not retain a revoked sibling.
+                guard !SessionInbox.accessEnded(error), let share = marker.share?.recordID else { continue }
+                complete = false
+                // Only retain children still present in this exact hierarchy.
+                let ids = items.filter { $0.parent?.recordID == marker.recordID }.map(\.recordID)
+                result += Self.cachedFeed(previous, marker: marker.recordID, share: share,
+                                          children: Set(ids), after: error)
             }
         }
-        return result
+        return (result, complete)
     }
 
     func verifyAutomaticRecap(_ item: ReceivedSession, account: CKRecord.ID) async throws -> ReceivedSession {

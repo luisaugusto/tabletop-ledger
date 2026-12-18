@@ -306,13 +306,6 @@ final class SessionEditorUITests: XCTestCase {
 
         app.returnToHistoryFromSession()
         startEntry()
-        // Reuse the same edition through Recents, without typing a query.
-        chooseEdition()
-        app.tapSaveSession()
-        XCTAssertTrue(app.navigationBars["Dune"].appears(within: 8))
-
-        app.returnToHistoryFromSession()
-        startEntry()
         title.typeText("Dusk")
         XCTAssertTrue(choice.becomesHittable(within: 5))
         app.keyboards.firstMatch.buttons["Done"].tap()
@@ -323,13 +316,14 @@ final class SessionEditorUITests: XCTestCase {
         app.terminate()
         app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_CATALOG")
         app.launchEnvironment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] = [
-            "session_created/manual/catalog_search", "session_created/manual/linked_recent",
-            "session_created/manual/manual/results_shown"
+            "session_created/manual/catalog_search", "session_created/manual/manual/results_shown"
         ].joined(separator: ",")
         app.launch()
         startEntry()
         XCTAssertTrue(app.staticTexts["Recent games"].appears(within: 5))
         XCTAssertFalse(app.buttons["Dune (2019)"].exists)
+        // This is the actual Recents selection, without typing a query. The
+        // Foundation catalog suite verifies saving the chosen link and analytics.
         chooseEdition()
     }
 

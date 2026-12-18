@@ -405,13 +405,12 @@ struct SessionEditor: View {
         }
         .onChange(of: selectedScoreFormat) { _, format in
             guard format != session.scoreFormat else { return }
-            usage.stage = .review
-        guard validateSubtotals() else {
+            usage.stage = .scoring
+            guard validateSubtotals() else {
                 selectedScoreFormat = session.scoreFormat
                 return
             }
             focusedSubtotal = nil
-            usage.stage = .scoring
             session.scoreFormat = format
             PostHogSDK.shared.capture("score_format_changed", properties: ["score_format": format.rawValue])
         }
@@ -675,6 +674,7 @@ struct SessionEditor: View {
     }
 
     private func save() {
+        usage.stage = .review
         guard !preparingPhotos else { return }
         session.game = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }

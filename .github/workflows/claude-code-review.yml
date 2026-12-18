@@ -43,7 +43,12 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           # Dependabot runs read this from the separately scoped Dependabot secret.
-          allowed_bots: 'dependabot[bot],posthog[bot]'
+          # Only allow the version-bump app for its own release-version branches.
+          allowed_bots: >-
+            ${{ github.event.pull_request.user.id == 369167707 &&
+                startsWith(github.event.pull_request.head.ref, 'automation/app-store-version-') &&
+                'dependabot[bot],posthog[bot],tabletop-ledger-version-bump[bot]' ||
+                'dependabot[bot],posthog[bot]' }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
           plugins: 'code-review@claude-code-plugins'

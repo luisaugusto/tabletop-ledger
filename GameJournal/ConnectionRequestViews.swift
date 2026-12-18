@@ -211,7 +211,7 @@ struct OwnerApprovalNotice: View {
                 Label("Connected for sharing", systemImage: "link").font(.headline)
                 Text("You can now invite \(guest) as \(Text(name).bold())\(period) You still choose each invite.")
                     .foregroundStyle(Theme.ink)
-                Text("Either of you can disconnect in Me → Sharing connections.")
+                Text("Either of you can disconnect in Me → Settings → Sharing connections.")
                     .font(.subheadline).foregroundStyle(connectionSecondary)
             }
             .connectionPanel(highlighted: true)

@@ -543,13 +543,9 @@ final class SessionEditorUITests: XCTestCase {
         let me = app.tabBars.buttons["Me"]
         XCTAssertTrue(me.wait(for: \.isHittable, toEqual: true, timeout: 12))
         me.tap()
-        let link = app.buttons["profile-sharing-connections"]
-        XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        XCTAssertEqual(link.value as? String ?? "", "", "Only Inbox should badge an incoming request")
         XCTAssertEqual(me.value as? String ?? "", "")
         if incoming { attachScreenshot(of: app, named: "issue-220-me") }
-        link.tap()
-        XCTAssertTrue(app.navigationBars["Sharing connections"].waitForExistence(timeout: 8))
+        app.openSharingSettings()
     }
 
     func testManualRequestRemainsAfterDismissingSuggestionAndCancelsFromSession() throws {
@@ -572,7 +568,8 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
         XCTAssertFalse(ask.exists)
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
-        XCTAssertEqual(app.buttons["profile-sharing-connections"].value as? String ?? "", "")
+        XCTAssertEqual(app.buttons["sharing-connections"].value as? String ?? "", "")
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
         app.tabBars.buttons["History"].tap()
         openSession(session, in: app)
         app.buttons["invite-to-session"].tap()
@@ -596,10 +593,11 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Needs your reply"].exists)
         XCTAssertTrue(app.buttons["Disconnect from Hazel Brooke"].exists)
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
-        let profileLink = app.buttons["profile-sharing-connections"]
-        XCTAssertTrue(profileLink.waitForExistence(timeout: 6))
-        XCTAssertEqual(profileLink.value as? String ?? "", "")
+        let settingsLink = app.buttons["sharing-connections"]
+        XCTAssertTrue(settingsLink.waitForExistence(timeout: 6))
+        XCTAssertEqual(settingsLink.value as? String ?? "", "")
         attachScreenshot(of: app, named: "issue-220-resolved")
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
         app.tabBars.buttons["History"].tap()
         let row = app.buttons["history-shared-session"]
         XCTAssertTrue(row.waitForExistence(timeout: 6))
@@ -611,14 +609,7 @@ final class SessionEditorUITests: XCTestCase {
 
     func testDeclineInlineAtAccessibilitySize() throws {
         let (app, _) = try connectionFixture("requests", largeText: true)
-        let me = app.tabBars.buttons["Me"]
-        XCTAssertTrue(me.wait(for: \.isHittable, toEqual: true, timeout: 12))
-        me.tap()
-        let link = app.buttons["profile-sharing-connections"]
-        XCTAssertTrue(link.waitForExistence(timeout: 6))
-        reveal(link, in: app)
-        XCTAssertEqual(link.value as? String ?? "", "", "Sharing connections must not duplicate the Inbox badge")
-        link.tap()
+        openConnections(in: app, incoming: false)
         let decline = app.buttons["Decline"]
         let connect = app.buttons["Connect"]
         XCTAssertTrue(decline.waitForExistence(timeout: 8))
@@ -631,6 +622,7 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Needs your reply"].exists)
         XCTAssertTrue(app.buttons["Ask to connect"].exists)
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        let link = app.buttons["sharing-connections"]
         XCTAssertTrue(link.waitForExistence(timeout: 6))
         XCTAssertEqual(link.value as? String ?? "", "")
     }
@@ -653,7 +645,7 @@ final class SessionEditorUITests: XCTestCase {
         cancel.tap()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 6))
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
-        XCTAssertEqual(app.buttons["profile-sharing-connections"].value as? String ?? "", "")
+        XCTAssertEqual(app.buttons["sharing-connections"].value as? String ?? "", "")
     }
 
     func testConnectAndDisconnectWithoutCounting() throws {

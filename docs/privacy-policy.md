@@ -30,7 +30,7 @@ To deliver a guest’s request or a reply declining a sender’s request, Ledger
 
 If you decline a sender’s request, Ledger saves that choice in your private iCloud database. If delivery of the encrypted reply is interrupted, the replying device can send a receipt with a random-looking identifier in the app’s public CloudKit database. Other authenticated users may see the identifier and CloudKit metadata such as your app-specific user identifier and the creation time. The receipt contains no names, session details or invitation link. Your device retries delivery and removes the receipt when it sees that the request is gone. The sender gets no separate notification.
 
-Picking a connected player never sends an invitation. You choose whether to create one for each session. Either person can disconnect in **Me → Sharing connections** or through Settings without changing stats or existing session access. To revoke access, open **Invite to session** on the saved session.
+Picking a connected player never sends an invitation. You choose whether to create one for each session. Either person can disconnect in **Me → Settings → Sharing connections** without changing stats or existing session access. To revoke access, open **Invite to session** on the saved session.
 
 Usage analytics and diagnostics are optional and off by default. If you agree to share them, we use PostHog to measure app launches, screen visits and feature use, and diagnose errors and crashes.
 

@@ -403,6 +403,8 @@ struct SharingConnectionsView: View {
         let guests = sharing.guestConnections.values.filter(\.accepted).sorted { $0.day > $1.day }
         if sharing.updatingConnection {
             ProgressView("Updating connection…")
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
         } else if owners.isEmpty && guests.isEmpty && incoming.isEmpty && outgoing.isEmpty && remembered.isEmpty {
             Text(sharing.checkedOwned ? "No sharing connections yet." : "Sharing connections are unavailable. Check iCloud and try again.")
         }

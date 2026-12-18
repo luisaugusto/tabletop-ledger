@@ -193,6 +193,13 @@ private struct PreviewFeedView: View {
                     }
                 } else if feed.recaps.isEmpty {
                     Text("No recaps shared yet.").foregroundStyle(.secondary)
+                } else if !feeds.isSimulation && feed.recaps == [PreviewRecap(.grove)] {
+                    Button("Run access check") { Task { await feeds.auditGuestAccess(feed) } }
+                    Text("Checks this sample’s fields and tries one score edit as a guest. CloudKit should deny it.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if let audit = feeds.guestAudit, audit.zone == feed.id {
+                        Text(audit.result.message).font(.footnote)
+                    }
                 }
             }
             Button(hosting ? "Revoke feed" : "Leave feed", role: .destructive) { ending = feed }

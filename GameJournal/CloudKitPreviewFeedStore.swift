@@ -36,6 +36,12 @@ import CloudKit
     /// Start from a nil token on every refresh. Inspect *all* application
     /// fields and every page before replacing the in-memory inbox.
     private func records(in zone: CKRecordZone.ID, database: CKDatabase) async throws -> [PreviewRecap] {
+        try await rawRecaps(in: zone, database: database).map {
+            try PreviewRecap(record: $0, zone: zone)
+        }.sorted { $0.game.day > $1.game.day }
+    }
+
+    private func rawRecaps(in zone: CKRecordZone.ID, database: CKDatabase) async throws -> [CKRecord] {
         var token: CKServerChangeToken?
         var rows: [CKRecord.ID: CKRecord] = [:]
         while true {
@@ -51,7 +57,7 @@ import CloudKit
             if !more { break }
             token = next
         }
-        return try rows.values.map { try PreviewRecap(record: $0, zone: zone) }.sorted { $0.game.day > $1.game.day }
+        return Array(rows.values)
     }
 
     private func checkedShare(in zone: CKRecordZone.ID, owner: Bool) async throws -> (CKShare, PreviewFeed.Access) {
@@ -73,6 +79,38 @@ import CloudKit
             return (share, .ended)
         }
         return (share, guest.acceptanceStatus == .accepted ? .accepted : .pending)
+    }
+
+    /// Inspect the selected zone without relying on the UI projection, then
+    /// ask CloudKit itself to enforce the existing read-only share permission.
+    func auditGuestAccess(_ feed: PreviewFeed, account: CKRecord.ID) async throws -> PreviewGuestAudit {
+        try await cloud.requireAccount(account)
+        let (_, access) = try await checkedShare(in: feed.id, owner: false)
+        guard access == .accepted else { throw JournalCloudError.unavailable }
+        let raw = try await rawRecaps(in: feed.id, database: received)
+        guard raw.count == 1, let record = raw.first,
+              let original = try? PreviewRecap(record: record, zone: feed.id),
+              original == PreviewRecap(.grove) else { return .unexpectedRecords }
+
+        // Use a valid alternate synthetic score and the fetched change tag:
+        // malformed data or a stale record must not count as a permission denial.
+        var correction = original
+        correction.corrected = true
+        try correction.write(to: record)
+        try await cloud.requireAccount(account)
+        let denied: Bool
+        do {
+            _ = try await received.save(record)
+            denied = false
+        } catch let error as CKError where error.code == .permissionFailure {
+            denied = true
+        }
+        try await cloud.requireAccount(account)
+        guard denied else { return .unexpectedWrite }
+        let fresh = try await received.record(for: record.recordID)
+        guard (try? PreviewRecap(record: fresh, zone: feed.id)) == original else { return .unexpectedWrite }
+        try await cloud.requireAccount(account)
+        return .passed
     }
 
     func perform(_ action: PreviewFeedAction, account: CKRecord.ID) async throws {

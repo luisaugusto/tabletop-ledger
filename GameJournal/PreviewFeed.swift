@@ -138,6 +138,19 @@ enum PreviewFeedAction {
     case leave(PreviewFeed)
 }
 
+enum PreviewGuestAudit {
+    case passed, unexpectedRecords, unexpectedWrite, inconclusive
+
+    var message: String {
+        switch self {
+        case .passed: "Passed: this guest can see only the Lantern Grove sample and its private share. CloudKit denied the score edit, and the score stayed unchanged."
+        case .unexpectedRecords: "No write was attempted. Use an accepted test feed containing only unedited Lantern Grove."
+        case .unexpectedWrite: "Failed: CloudKit accepted an edit or the sample score changed. Ask the host to check this test feed."
+        case .inconclusive: "Inconclusive: CloudKit did not return a verified permission denial and unchanged score. Refresh and check the connection before retrying."
+        }
+    }
+}
+
 @MainActor protocol PreviewFeedStore {
     func account() async throws -> CKRecord.ID
     func load(account: CKRecord.ID) async throws -> PreviewFeedSnapshot
@@ -174,6 +187,7 @@ enum PreviewFeedAction {
     private(set) var lastCheck: Date?
     private(set) var problem: String?
     private(set) var rejectedInvitation = false
+    private(set) var guestAudit: (zone: CKRecordZone.ID, result: PreviewGuestAudit)?
     var presented = false
     var invitation: PreviewFeedInvitation?
 
@@ -206,6 +220,7 @@ enum PreviewFeedAction {
         rejectedInvitation = false
         invitation = nil
         problem = nil
+        guestAudit = nil
     }
 
     func monitorConnectivity(_ updates: AsyncStream<Bool>) async {
@@ -230,6 +245,23 @@ enum PreviewFeedAction {
     func offline() {
         reset()
         problem = "Offline. Recaps are hidden until access can be verified."
+    }
+
+    func auditGuestAccess(_ feed: PreviewFeed) async {
+        guard !busy, let account, snapshot.inbox.contains(feed),
+              let liveStore = store as? CloudKitPreviewFeedStore else { return }
+        let request = generation
+        busy = true
+        guestAudit = nil
+        defer { if request == generation { busy = false } }
+        let result: PreviewGuestAudit
+        do {
+            result = try await liveStore.auditGuestAccess(feed, account: account)
+        } catch {
+            result = .inconclusive
+        }
+        guard request == generation else { return }
+        guestAudit = (feed.id, result)
     }
 
     func refresh(after action: PreviewFeedAction? = nil) async {

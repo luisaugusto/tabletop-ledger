@@ -493,10 +493,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func captureInbox(_ state: String, issue: Int = 120) {
-        let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        image.name = "issue-\(issue)-\(state)"
-        image.lifetime = .keepAlways
-        add(image)
+        captureEvidence("issue-\(issue)-\(state)", screenshot: XCUIScreen.main.screenshot())
     }
 
     private func connectionInbox(_ side: String, large: Bool = false) throws -> XCUIApplication {
@@ -676,10 +673,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func captureRequest(_ state: String) {
-        let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        image.name = "issue-228-\(state)"
-        image.lifetime = .keepAlways
-        add(image)
+        captureEvidence("issue-228-\(state)", screenshot: XCUIScreen.main.screenshot())
     }
 
     func testGuestReviewsDefersSendsAndWithdrawsFromInbox() throws {
@@ -781,10 +775,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func capturePlayerRequest(_ state: String) {
-        let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        image.name = "issue-223-\(state)"
-        image.lifetime = .keepAlways
-        add(image)
+        captureEvidence("issue-223-\(state)", screenshot: XCUIScreen.main.screenshot())
     }
 
     private func openGuestMatch(_ mode: String) throws -> XCUIApplication {
@@ -1763,11 +1754,7 @@ final class SessionRecapUITests: XCTestCase {
             XCTAssertEqual(element.value as? String, expected, line: line)
         }
         func captureState(_ name: String) {
-            let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation,
-                                      uniformTypeIdentifier: "public.png")
-            image.name = "link-\(name)"
-            image.lifetime = .keepAlways
-            add(image)
+            captureEvidence("link-\(name)", screenshot: XCUIScreen.main.screenshot())
         }
 
         tap(app.alerts["Session invitation"].buttons["Accept invitation"])
@@ -1990,10 +1977,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func capture(_ name: String) {
-        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        image.name = name
-        image.lifetime = .keepAlways
-        add(image)
+        captureEvidence(name, screenshot: XCUIScreen.main.screenshot())
     }
 
     private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,

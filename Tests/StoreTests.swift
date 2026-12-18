@@ -384,18 +384,27 @@ struct StoreTests {
         var session = GameSession(game: "Synthetic gallery", entries: [Entry(playerID: store.me.id)])
         for byte: UInt8 in [1, 2, 3, 4] { try session.appendPhoto(Data([byte])) }
         let original = session.photos
+        session.coverPhotoID = original[1].id
         try store.save(session, players: [])
         let saved = try Data(contentsOf: url)
         let baseline = SessionPhotoBaseline(session)
         let reopened = JournalStore(url: url)
         try check(reopened.data.sessions == [session], "Attachment order, identities and bytes survive reopening")
         var draft = reopened.data.sessions[0]
-        draft.photos.remove(at: 1)
+        var nonCoverDeletion = draft
+        nonCoverDeletion.removePhoto(original[0].id)
+        try check(nonCoverDeletion.photos.first == original[1] && nonCoverDeletion.coverPhotoID == original[1].id,
+                  "Removing another attachment leaves the explicit cover selected")
+        draft.removePhoto(original[1].id)
+        try check(draft.coverPhotoID == nil && draft.coverPhoto == original[0],
+                  "Removing the selected attachment falls back to the first remaining photo")
         try draft.appendPhoto(Data([5]))
         try check(draft.photos[1] == original[2], "Removing a middle attachment shifts its successor into place")
         store.recordDiscard(of: draft, creationSource: .manual)
         let discarded = try Data(contentsOf: url)
-        try check(saved == discarded && store.data.sessions == [session], "Discard isolates both removal and append")
+        try check(saved == discarded && store.data.sessions == [session] &&
+                  JournalStore(url: url).data.sessions.first?.coverPhoto == original[1],
+                  "Discard leaves the gallery bytes and the selected cover intact")
 
         // An attachment added since the editor opened is outside its removal baseline.
         try session.appendPhoto(Data([6]))

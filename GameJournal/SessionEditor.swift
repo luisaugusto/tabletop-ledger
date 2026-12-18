@@ -169,8 +169,7 @@ struct SessionEditor: View {
             SessionGallery(photos: session.photos, coverID: session.coverPhoto?.id) { id in
                 session.coverPhotoID = id
             } remove: { id in
-                session.photos.removeAll { $0.id == id }
-                if session.coverPhotoID == id { session.coverPhotoID = nil }
+                session.removePhoto(id)
             }
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))

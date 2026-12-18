@@ -68,7 +68,7 @@ final class FirstSaveSyncTests: XCTestCase {
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     func testCancelLeavesSyncOffAndSessionSaved() {
-        let app = saveFirstSession()
+        let app = launchAtSyncOffer()
         capture("offer")
         app.buttons["Enable iCloud Sync"].tap()
         let alert = app.alerts["Turn on iCloud Sync?"]
@@ -81,7 +81,7 @@ final class FirstSaveSyncTests: XCTestCase {
     }
 
     func testConfirmEnablesSync() {
-        let app = saveFirstSession()
+        let app = launchAtSyncOffer()
         app.buttons["Enable iCloud Sync"].tap()
         let turnOn = app.alerts["Turn on iCloud Sync?"].buttons["Turn On"]
         XCTAssertTrue(turnOn.wait(for: \.isHittable, toEqual: true, timeout: 8))
@@ -91,7 +91,7 @@ final class FirstSaveSyncTests: XCTestCase {
     }
 
     func testSignedOutExplainsRecoveryOnSavedDetail() {
-        let app = saveFirstSession(signedOut: true)
+        let app = launchAtSyncOffer(signedOut: true)
         app.buttons["Enable iCloud Sync"].tap()
         let problem = app.staticTexts["iCloud sign-in needed"]
         XCTAssertTrue(problem.waitForExistence(timeout: 8))
@@ -105,13 +105,14 @@ final class FirstSaveSyncTests: XCTestCase {
     }
 
     func testSwipeDismissalAndRelaunchKeepFirstSave() {
-        let app = saveFirstSession()
+        let app = launchAtSyncOffer()
         let grabber = app.buttons["Sheet Grabber"]
         XCTAssertTrue(grabber.wait(for: \.isHittable, toEqual: true, timeout: 5))
         grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.94)))
         assertSavedDetail(in: app)
         app.terminate()
+        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_FIRST_SAVE")
         app.launch()
         if !isPad {
             let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", game)).firstMatch
@@ -122,20 +123,35 @@ final class FirstSaveSyncTests: XCTestCase {
     }
 
     func testDeclineAtLargerText() {
-        let app = saveFirstSession(textSize: .accessibilityMedium)
+        // Keep the full Log game → Save path, including reachability at larger text.
+        let app = launch(textSize: .accessibilityMedium)
+        logFirstSession(in: app)
+        assertSyncOffer(in: app)
         capture("larger-text")
         app.buttons["Not now"].tap()
         assertSavedDetail(in: app)
     }
 
-    private func saveFirstSession(signedOut: Bool = false, textSize: UIContentSizeCategory = .large) -> XCUIApplication {
+    private func launchAtSyncOffer(signedOut: Bool = false) -> XCUIApplication {
+        let app = launch(firstSave: game, signedOut: signedOut)
+        assertSyncOffer(in: app)
+        return app
+    }
+
+    private func launch(firstSave: String? = nil, signedOut: Bool = false,
+                        textSize: UIContentSizeCategory = .large) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
                                "-UIPreferredContentSizeCategoryName", textSize.rawValue]
         app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = UUID().uuidString
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_FIRST_SAVE"] = firstSave
         if signedOut { app.launchEnvironment["TABLETOP_LEDGER_TEST_ICLOUD"] = "signed-out" }
         app.launch()
+        return app
+    }
+
+    private func logFirstSession(in app: XCUIApplication) {
         let log = app.buttons["Log game"]
         if isPad, !log.waitForExistence(timeout: 3) {
             let sidebar = app.buttons["Show Sidebar"]
@@ -149,13 +165,15 @@ final class FirstSaveSyncTests: XCTestCase {
         title.tap()
         title.typeText(game + "\n")
         app.tapSaveSession()
+    }
+
+    private func assertSyncOffer(in app: XCUIApplication) {
         XCTAssertTrue(app.buttons["Enable iCloud Sync"].wait(for: \.isHittable, toEqual: true, timeout: 10))
         XCTAssertTrue(app.staticTexts[isPad ? "Saved on this iPad only" : "Saved on this iPhone only"].exists)
         let decline = app.buttons["Not now"]
         XCTAssertTrue(decline.isHittable)
         XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
         XCTAssertFalse(app.scrollViews["session-editor-scroll"].exists)
-        return app
     }
 
     private func assertSavedDetail(in app: XCUIApplication) {

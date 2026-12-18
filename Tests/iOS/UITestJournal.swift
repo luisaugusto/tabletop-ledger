@@ -10,6 +10,22 @@ import UIKit
 @MainActor
 enum UITestJournal {
     #if targetEnvironment(simulator)
+    // Use the same atomic write and offer eligibility as the editor. Only a
+    // fresh, UUID-backed scratch journal can request this first save.
+    static func saveFirstSessionIfRequested(in store: JournalStore) -> JournalStore.SavedSession? {
+        let environment = ProcessInfo.processInfo.environment
+        guard let game = environment["TABLETOP_LEDGER_TEST_FIRST_SAVE"],
+              environment["TABLETOP_LEDGER_TEST_JOURNAL"].flatMap(UUID.init(uuidString:)) != nil,
+              store.data.sessions.isEmpty else { return nil }
+
+        let session = GameSession(game: game, entries: [Entry(playerID: store.me.id)])
+        do {
+            return try store.save(session, players: [store.me])
+        } catch {
+            preconditionFailure("Could not save the first UI test session")
+        }
+    }
+
     static var simulatesGroupInvitations: Bool {
         let environment = ProcessInfo.processInfo.environment
         return environment["TABLETOP_LEDGER_TEST_JOURNAL"] != nil &&

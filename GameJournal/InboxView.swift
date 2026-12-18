@@ -281,6 +281,8 @@ struct InboxView: View {
     @ViewBuilder private func status(empty: Bool) -> some View {
         if sharing.updatingConnection {
             ProgressView("Updating connection…")
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
         } else if sharing.offline {
             notice(Text("You’re offline"), "Reconnect to check invitations and open recaps.", "wifi.slash")
         } else {

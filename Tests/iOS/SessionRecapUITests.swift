@@ -540,10 +540,11 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertFalse(ask.exists)
         captureInbox("pending", issue: 225)
         app.tabBars.buttons["Me"].tap()
-        app.buttons["profile-sharing-connections"].tap()
+        app.openSharingSettings()
         XCTAssertTrue(cancel.waitForExistence(timeout: 6))
         XCTAssertFalse(ask.exists)
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
         app.tabBars.buttons["Inbox"].tap()
         cancel.tap()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
@@ -563,12 +564,13 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Recent recaps"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["Ask to connect"].exists)
         app.tabBars.buttons["Me"].tap()
-        app.buttons["profile-sharing-connections"].tap()
+        app.openSharingSettings()
         let ask = app.buttons["Ask to connect"]
         XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 5))
         ask.tap()
         XCTAssertTrue(app.buttons["Cancel request for Rowan"].waitForExistence(timeout: 5))
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
         app.tabBars.buttons["Inbox"].tap()
         XCTAssertTrue(app.staticTexts["Sent request"].waitForExistence(timeout: 5))
         XCTAssertFalse(dismiss.exists)
@@ -592,10 +594,11 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "accepted-recap").count, 2)
         captureInbox("connected", issue: 225)
         app.tabBars.buttons["Me"].tap()
-        app.buttons["profile-sharing-connections"].tap()
+        app.openSharingSettings()
         XCTAssertTrue(app.buttons["Disconnect from Hazel Brooke"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["Decline"].exists)
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
         app.tabBars.buttons["Inbox"].tap()
         app.buttons.matching(identifier: "accepted-recap").firstMatch.tap()
         XCTAssertTrue(app.buttons["count-shared-session"].waitForExistence(timeout: 6))
@@ -611,11 +614,11 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["1 unread invite"].exists)
         XCTAssertFalse(app.buttons["View recap for Birch Isles"].exists)
         app.tabBars.buttons["Me"].tap()
-        app.buttons["profile-sharing-connections"].tap()
-        XCTAssertTrue(app.navigationBars["Sharing connections"].waitForExistence(timeout: 6))
+        app.openSharingSettings()
         XCTAssertFalse(app.buttons["Connect"].exists)
         XCTAssertFalse(app.buttons["Disconnect from Hazel Brooke"].exists)
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
         app.tabBars.buttons["Inbox"].tap()
         app.buttons.matching(identifier: "accepted-recap").firstMatch.tap()
         XCTAssertTrue(app.buttons["count-shared-session"].waitForExistence(timeout: 6))
@@ -723,12 +726,13 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["stop-counting"].exists)
         detail.buttons["Back"].tap()
         app.tabBars.buttons["Me"].tap()
-        app.buttons["profile-sharing-connections"].tap()
+        app.openSharingSettings()
         XCTAssertTrue(app.staticTexts["Sent requests"].waitForExistence(timeout: 6))
         XCTAssertTrue(withdraw.isHittable)
         withdraw.tap()
         XCTAssertTrue(withdraw.waitForNonExistence(timeout: 5))
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
         app.tabBars.buttons["Inbox"].tap()
         XCTAssertTrue(ask.waitForExistence(timeout: 5))
         XCTAssertFalse(withdraw.exists)
@@ -751,12 +755,13 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["You can now invite Sam Rivera as Sam R. You still choose each invite."].exists)
         captureRequest("connected")
         app.tabBars.buttons["Me"].tap()
-        app.buttons["profile-sharing-connections"].tap()
+        app.openSharingSettings()
         let disconnect = app.buttons["Disconnect from Sam R."]
         XCTAssertTrue(disconnect.wait(for: \.isHittable, toEqual: true, timeout: 6))
         disconnect.tap()
         XCTAssertTrue(disconnect.waitForNonExistence(timeout: 5))
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
         app.tabBars.buttons["Inbox"].tap()
         XCTAssertTrue(app.staticTexts["0 unread"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Connected for sharing"].exists)
@@ -1024,15 +1029,13 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(ask.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["3 of 7"].exists)
         app.tabBars.buttons["Me"].tap()
-        let link = app.buttons["profile-sharing-connections"]
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
-        XCTAssertEqual(link.value as? String ?? "", "")
-        link.tap()
+        app.openSharingSettings()
         let cancel = app.buttons["Cancel request for Sam"]
         XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 6))
         cancel.tap()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.navigationBars["Settings"].buttons.firstMatch.tap()
         app.tabBars.buttons["Inbox"].tap()
         XCTAssertFalse(ask.exists)
         XCTAssertFalse(decline.exists)
@@ -2358,6 +2361,20 @@ private extension XCUIElement {
 
 @MainActor
 extension XCUIApplication {
+    func openSharingSettings() {
+        let settings = buttons["profile-settings"]
+        XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertFalse(buttons["profile-sharing-connections"].exists)
+        settings.tap()
+        let link = buttons["sharing-connections"]
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        if !link.isHittable { swipeUp() }
+        XCTAssertEqual(link.value as? String ?? "", "", "Only Inbox should badge an incoming request")
+        link.tap()
+        XCTAssertTrue(navigationBars["Sharing connections"].waitForExistence(timeout: 8))
+    }
+
+
     func openSessionActionsMenu(file: StaticString = #filePath, line: UInt = #line) {
         let bar = navigationBars.containing(.button, identifier: "session-actions").firstMatch
         let button = bar.buttons["session-actions"].firstMatch

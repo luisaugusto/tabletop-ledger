@@ -32,8 +32,6 @@ struct ProfileView: View {
                                     .font(.caption)
                                     .foregroundStyle(profileSecondary)
                                     .padding(.horizontal, 4)
-                                ProfileConnectionsLink()
-                                    .padding(.top, 4)
                             }
                             .frame(maxWidth: .infinity)
                             WeeklyActivityCard(weeks: stats.weeks, calendar: calendar)
@@ -195,31 +193,6 @@ struct AnalyticsConsentPrompt: View {
                 Text(detail)
             }
         }
-    }
-}
-
-private struct ProfileConnectionsLink: View {
-    var body: some View {
-        NavigationLink {
-            SharingConnectionsView()
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "link")
-                Text("Sharing connections")
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
-            }
-            .font(.headline)
-            .foregroundStyle(Theme.forest)
-            .multilineTextAlignment(.leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(Theme.sage.opacity(0.8), in: .rect(cornerRadius: 16))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Sharing connections")
-        .accessibilityIdentifier("profile-sharing-connections")
     }
 }
 

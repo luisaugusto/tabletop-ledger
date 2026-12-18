@@ -2106,6 +2106,7 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(pending.state, .requested)
         XCTAssertTrue(OwnerConnection.confirmed([pending]).isEmpty)
         let host = SessionSharing(journal: journal, containerID: nil)
+        host.simulateRefresh([], account: owner)
         host.simulateOwner(session.id, photoCount: nil, connections: [pending])
         XCTAssertEqual(host.inboxActionCount, 1)
         XCTAssertTrue(host.playersToAsk.isEmpty)

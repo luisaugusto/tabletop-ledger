@@ -5,6 +5,7 @@ import XCTest
 import SwiftUI
 import CloudKit
 import UniformTypeIdentifiers
+import UserNotifications
 @testable import GameJournal
 
 /// Hosted in the app on a newly created, disposable Simulator. All stores use
@@ -630,6 +631,8 @@ final class ApplicationTests: XCTestCase {
         let offer = try XCTUnwrap(original.recap.requestRows[2])
         try await guest.changeRequest(in: original, offer: offer)
         let pending = try XCTUnwrap(guest.received.first)
+        await guest.refresh()
+        XCTAssertEqual(guest.received, [pending])
         XCTAssertFalse(pending.canRequest)
         XCTAssertEqual(pending.pendingRequest?.offer, offer)
         do {
@@ -642,9 +645,11 @@ final class ApplicationTests: XCTestCase {
         await sharing.refresh()
         await sharing.refresh()
         XCTAssertEqual(sharing.unreadCount, 1)
+        XCTAssertEqual(sharing.inboxActionCount, 1)
         let withdrawn = try XCTUnwrap(sharing.playerRequests.first)
         sharing.inbox.markRead(withdrawn.id)
         XCTAssertEqual(sharing.unreadCount, 0)
+        XCTAssertEqual(sharing.inboxActionCount, 0)
         try await guest.changeRequest(in: pending, offer: nil)
         XCTAssertEqual(guest.received, [original])
         do {
@@ -1678,8 +1683,8 @@ final class ApplicationTests: XCTestCase {
         sharing.simulateOwner(first.id, photoCount: nil, connections: [old])
         sharing.simulateOwner(second.id, photoCount: nil, connections: [latest])
         XCTAssertEqual(sharing.inboxSuggestions, [latest])
-        XCTAssertEqual(sharing.inboxBadge, 0)
-        sharing.dismissSuggestion(latest)
+        XCTAssertEqual(sharing.inboxActionCount, 0)
+        try await sharing.updateConnection(latest, action: .dismissSuggestion)
         XCTAssertTrue(sharing.inboxSuggestions.isEmpty)
         XCTAssertEqual(sharing.playersToAsk, [latest], "Manual initiation remains available")
         let reopened = SessionSharing(journal: journal, containerID: nil, removalsURL: path)
@@ -1690,17 +1695,17 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(reopened.inboxSuggestions, [replacement])
         reopened.simulateOwner(first.id, photoCount: nil)
         do {
-            try await reopened.askFromInbox(replacement)
+            try await reopened.updateConnection(replacement, action: .askFromInbox)
             XCTFail("A withdrawn match cannot start a request")
         } catch JournalCloudError.conflict {}
         reopened.simulateRefresh([], account: CKRecord.ID(recordName: "other-owner"))
         reopened.simulateOwner(first.id, photoCount: nil, connections: [old])
         XCTAssertEqual(reopened.inboxSuggestions, [old])
-        try await reopened.askFromInbox(old)
+        try await reopened.updateConnection(old, action: .askFromInbox)
         let pending = try XCTUnwrap(reopened.ownerConnections.first)
         XCTAssertEqual(pending.state, .pending)
         XCTAssertTrue(reopened.inboxSuggestions.isEmpty)
-        XCTAssertEqual(reopened.inboxBadge, 0)
+        XCTAssertEqual(reopened.inboxActionCount, 0)
         try await reopened.updateConnection(pending)
         XCTAssertTrue(reopened.inboxSuggestions.isEmpty)
         XCTAssertEqual(try Data(contentsOf: file), original)
@@ -1721,10 +1726,12 @@ final class ApplicationTests: XCTestCase {
         sharing.simulateOwner(session.id, photoCount: nil, connections: available, group: group,
                               statuses: [a.id: .accepted, b.id: .accepted])
         XCTAssertEqual(sharing.connectionCandidates, available)
+        XCTAssertEqual(sharing.inboxSuggestions, available, "The two namesakes have separate verified recipients")
         XCTAssertEqual(Set(available.map(\.id)).count, 2)
         XCTAssertTrue(sharing.incomingConnections.isEmpty)
         try await sharing.updateConnection(available[0])
         XCTAssertEqual(sharing.connectionCandidates, [available[1]])
+        XCTAssertEqual(sharing.inboxSuggestions, [available[1]])
         XCTAssertEqual(sharing.candidate(for: session, guestID: b.id), available[1])
         XCTAssertNil(sharing.candidate(for: session), "A group request must not appear on the original share")
         let pending = try XCTUnwrap(sharing.ownerConnections.first { $0.state == .pending })
@@ -1763,6 +1770,270 @@ final class ApplicationTests: XCTestCase {
         try group.suggest(session.entries[1], to: group.guests[0], session: session, ownerID: journal.me.id)
         XCTAssertNil(group.guests[0].boundNomination?.connection)
         XCTAssertEqual(group.guests[1], b)
+    }
+
+    func testInboxKeepsOriginalAndAddressedRequestsSeparateOnTheSameSession() async throws {
+        var (journal, session, group) = try groupFixture()
+        try bindGuests(&group)
+        let sharing = SessionSharing(journal: journal, containerID: nil)
+        let row = session.entries[3]
+        let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: row.id, playerID: row.playerID,
+                                                      recipient: "original")
+        let original = OwnerConnection(sessionID: session.id, nomination: nomination,
+                                       recipient: CKRecord.ID(recordName: "first"), state: .available)
+        let guest = group.guests[0]
+        let addressed = OwnerConnection(sessionID: session.id, nomination: try XCTUnwrap(guest.boundNomination),
+                                        recipient: CKRecord.ID(recordName: "second"), state: .available, guestID: guest.id)
+        sharing.simulateOwner(session.id, photoCount: 1, connections: [original])
+        sharing.simulateOwner(session.id, photoCount: nil, connections: [addressed], group: group,
+                              statuses: [guest.id: .accepted])
+        let legacy = try XCTUnwrap(sharing.legacyShares[session.id])
+        XCTAssertEqual(Set(sharing.inboxSuggestions.map(\.id)), [original.id, addressed.id])
+
+        try await sharing.updateConnection(original, action: .dismissSuggestion)
+        XCTAssertEqual(sharing.inboxSuggestions, [addressed])
+        try await sharing.updateConnection(addressed, action: .askFromInbox)
+        let pending = try XCTUnwrap(sharing.groups[session.id]?.connections.first)
+        XCTAssertEqual(pending.guestID, guest.id)
+        XCTAssertEqual(sharing.sentConnections, [pending])
+        XCTAssertEqual(sharing.inboxActionCount, 0)
+        XCTAssertEqual(sharing.candidate(for: session), original)
+
+        try await sharing.updateConnection(pending)
+        XCTAssertTrue(sharing.sentConnections.isEmpty)
+        XCTAssertTrue(sharing.inboxSuggestions.isEmpty)
+        XCTAssertEqual(sharing.candidate(for: session, guestID: guest.id), addressed)
+        XCTAssertEqual(sharing.legacyShares[session.id], legacy)
+        XCTAssertEqual(sharing.groups[session.id]?.group, group)
+    }
+
+    func testInboxSuggestionIsBoundOnceAndDismissalIsSeparateFromManualAsking() async throws {
+        let (journal, player, first) = try fixture()
+        let second = try XCTUnwrap(journal.data.sessions.first { $0.date > first.date })
+        let path = try scratch().appending(path: "inbox")
+        let sharing = SessionSharing(journal: journal, containerID: nil, removalsURL: path)
+        func link(_ session: GameSession, recipient: String = "guest") -> OwnerConnection {
+            let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: session.entries[1].id,
+                                                          playerID: player.id, recipient: "verified")
+            return OwnerConnection(sessionID: session.id, nomination: nomination,
+                                   recipient: CKRecord.ID(recordName: recipient), state: .available)
+        }
+        let old = link(first)
+        let recent = link(second)
+        let sender = CKRecord.ID(recordName: "host")
+        let key = old.suggestionKey(container: "preview", sender: sender)
+        XCTAssertEqual(key, recent.suggestionKey(container: "preview", sender: sender))
+        XCTAssertNotEqual(key, recent.suggestionKey(container: "release", sender: sender))
+        XCTAssertNotEqual(key, old.suggestionKey(container: "preview", sender: old.recipient))
+        XCTAssertFalse(key.contains(player.id.uuidString))
+
+        sharing.simulateOwner(first.id, photoCount: nil, connections: [old])
+        XCTAssertEqual(sharing.inboxSuggestions, [old])
+        sharing.presentedSuggestion(old)
+        sharing.simulateOwner(second.id, photoCount: nil, connections: [recent])
+        XCTAssertEqual(sharing.playersToAsk, [recent])
+        XCTAssertEqual(sharing.inboxSuggestions, [old], "Repeat play must not replace an existing suggestion")
+        XCTAssertEqual(sharing.inboxActionCount, 0)
+        XCTAssertTrue(sharing.sentConnections.isEmpty)
+
+        let reopened = SessionSharing(journal: journal, containerID: nil, removalsURL: path)
+        reopened.simulateOwner(second.id, photoCount: nil, connections: [recent])
+        XCTAssertTrue(reopened.inboxSuggestions.isEmpty, "The original match no longer exists")
+        do {
+            try await reopened.updateConnection(old, action: .askFromInbox)
+            XCTFail("The stale suggested row must not initiate a request")
+        } catch JournalCloudError.conflict {}
+        reopened.simulateOwner(first.id, photoCount: nil, connections: [old])
+        try await reopened.updateConnection(old, action: .dismissSuggestion)
+        XCTAssertEqual(reopened.playersToAsk, [recent])
+        XCTAssertTrue(reopened.inboxSuggestions.isEmpty)
+        XCTAssertTrue(reopened.sentConnections.isEmpty)
+        do {
+            try await reopened.updateConnection(old, action: .askFromInbox)
+            XCTFail("A dismissed item can't send a request")
+        } catch JournalCloudError.conflict {}
+
+        let relaunched = SessionSharing(journal: journal, containerID: nil, removalsURL: path)
+        relaunched.simulateOwner(second.id, photoCount: nil, connections: [recent])
+        XCTAssertTrue(relaunched.inboxSuggestions.isEmpty)
+        let other = link(first, recipient: "another")
+        relaunched.simulateOwner(first.id, photoCount: nil, connections: [other])
+        XCTAssertEqual(relaunched.inboxSuggestions, [other])
+        try await relaunched.updateConnection(recent)
+        XCTAssertEqual(relaunched.sentConnections.count, 1)
+        XCTAssertEqual(relaunched.inboxActionCount, 0)
+        XCTAssertTrue(relaunched.inboxSuggestions.isEmpty, "A pending manual request reserves this player")
+    }
+
+    func testInboxExplicitAskAndWithdrawalDoNotResuggest() async throws {
+        let (journal, player, session) = try fixture()
+        let sharing = SessionSharing(journal: journal, containerID: nil)
+        let nomination = SessionShareDraft.Nomination(id: UUID(), entryID: session.entries[1].id,
+                                                      playerID: player.id, recipient: "bound")
+        let candidate = OwnerConnection(sessionID: session.id, nomination: nomination,
+                                        recipient: CKRecord.ID(recordName: "guest"), state: .available)
+        sharing.simulateOwner(session.id, photoCount: nil, connections: [candidate])
+        XCTAssertEqual(sharing.inboxSuggestions, [candidate])
+        XCTAssertTrue(sharing.sentConnections.isEmpty)
+        try await sharing.updateConnection(candidate, action: .askFromInbox)
+        let sent = try XCTUnwrap(sharing.sentConnections.first)
+        XCTAssertEqual(sent, sharing.ownerConnections.first)
+        XCTAssertTrue(sharing.inboxSuggestions.isEmpty)
+        XCTAssertTrue(sharing.playersToAsk.isEmpty)
+        try await sharing.updateConnection(sent)
+        sharing.simulateOwner(session.id, photoCount: nil, connections: [candidate])
+        XCTAssertTrue(sharing.sentConnections.isEmpty)
+        XCTAssertTrue(sharing.inboxSuggestions.isEmpty)
+        XCTAssertEqual(sharing.playersToAsk, [candidate])
+        XCTAssertEqual(sharing.inboxActionCount, 0)
+    }
+
+    func testInboxRecoversWithNotificationsDeniedAndRejectsStaleReplies() async throws {
+        // Simulate the system's read-only answer in this test process. Never
+        // request notification access or change the Simulator's permissions.
+        let getter = #selector(getter: UNNotificationSettings.authorizationStatus)
+        let method = try XCTUnwrap(class_getInstanceMethod(UNNotificationSettings.self, getter))
+        let denied: @convention(block) (UNNotificationSettings) -> Int = { _ in UNAuthorizationStatus.denied.rawValue }
+        let stub = imp_implementationWithBlock(denied)
+        let original = method_setImplementation(method, stub)
+        defer {
+            method_setImplementation(method, original)
+            imp_removeBlock(stub)
+        }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        XCTAssertEqual(settings.authorizationStatus, .denied)
+
+        let (journal, _, _) = try fixture()
+        let transport = UITestJournal.SyntheticInbox()
+        let service = SessionSharing(journal: journal, containerID: nil, inboxTransport: transport)
+        let invite = transport.add("Trail", from: nil, daysAgo: 1)
+        await service.refresh()
+        XCTAssertEqual(service.inboxActionCount, 1)
+        service.movedToBackground()
+        XCTAssertEqual(service.inboxActionCount, 0)
+        let recap = transport.addRequest()
+        transport.acceptedIDs.append(recap.id)
+        let request = try XCTUnwrap(recap.connection)
+        await service.refresh()
+        XCTAssertEqual(service.incomingConnections, [request])
+        XCTAssertEqual(service.inbox.pending, [invite])
+        XCTAssertEqual(service.inboxActionCount, 2)
+
+        await service.connectivityChanged(connected: false)
+        XCTAssertTrue(service.incomingConnections.isEmpty)
+        XCTAssertEqual(service.inboxActionCount, 0)
+        await service.connectivityChanged(connected: true)
+        XCTAssertEqual(service.incomingConnections, [request])
+        XCTAssertEqual(service.inboxActionCount, 2)
+        let replacement = transport.addRequest()
+        do {
+            try await service.answerConnection(request, connect: false)
+            XCTFail("A newer offer arrived during review")
+        } catch JournalCloudError.conflict {}
+        XCTAssertEqual(service.incomingConnections.first, replacement.connection)
+        transport.sessions[recap.id]?.connection = nil
+        await service.refresh()
+        XCTAssertTrue(service.incomingConnections.isEmpty)
+        XCTAssertEqual(service.inboxActionCount, 1)
+        XCTAssertEqual(service.receivedIDs, [recap.id])
+
+        let next = transport.addRequest()
+        await service.refresh()
+        _ = try await service.openInvitation(invite, accepting: false)
+        XCTAssertEqual(service.inboxActionCount, 1, "Reading the invitation leaves the separate request actionable")
+        try await service.answerConnection(try XCTUnwrap(next.connection), connect: false)
+        await service.refresh()
+        XCTAssertEqual(service.inboxActionCount, 0)
+        XCTAssertTrue(service.receivedIDs.contains(next.id))
+        XCTAssertTrue(service.confirmedPlays(calendar: .current).isEmpty)
+
+        _ = transport.addRequest()
+        await service.refresh()
+        XCTAssertEqual(service.inboxActionCount, 1)
+        transport.user = CKRecord.ID(recordName: "other-account")
+        await service.refresh()
+        XCTAssertTrue(service.incomingConnections.isEmpty)
+        XCTAssertTrue(service.received.isEmpty)
+        XCTAssertEqual(service.inboxActionCount, 0)
+    }
+
+    func testDeclineReceiptBindsBothAccountsAndTheExactRequest() throws {
+        let transport = UITestJournal.SyntheticInbox()
+        let recap = transport.addRequest()
+        let request = try XCTUnwrap(recap.connection)
+        let guest = transport.user
+        let other = CKRecord.ID(recordName: "other")
+        let receipt = try XCTUnwrap(ConnectionDecline(session: recap, container: "preview", account: guest))
+        let share = try XCTUnwrap(recap.shareID).recordName
+        func expected(container: String = "preview", owner: String? = nil, recipient: CKRecord.ID? = nil,
+                      shareName: String? = nil, proposal: UUID? = nil, offer: UUID? = nil) -> ConnectionDecline {
+            ConnectionDecline(container: container, owner: owner ?? recap.zone.ownerName, recipient: recipient ?? guest,
+                              recapShare: shareName ?? share, proposal: proposal ?? request.proposal.id,
+                              offer: offer ?? request.offer.id)
+        }
+        XCTAssertEqual(receipt, expected())
+        XCTAssertTrue(receipt.matches(recordID: expected().id, creator: guest, writer: guest))
+        XCTAssertFalse(receipt.matches(recordID: receipt.id, creator: other, writer: guest))
+        XCTAssertFalse(receipt.matches(recordID: receipt.id, creator: guest, writer: nil))
+        for unrelated in [expected(container: "release"), expected(owner: "another"), expected(recipient: other),
+                          expected(shareName: "another"), expected(proposal: UUID()), expected(offer: UUID())] {
+            XCTAssertFalse(receipt.matches(recordID: unrelated.id, creator: guest, writer: guest))
+        }
+        XCTAssertFalse(receipt.id.recordName.contains(guest.recordName))
+        XCTAssertFalse(receipt.id.recordName.contains(request.offer.id.uuidString))
+    }
+
+    func testInboxDeclineOnlyRetiresTheVerifiedPendingOffer() async throws {
+        var (journal, session, group) = try groupFixture()
+        try bindGuests(&group)
+        let cloud = CloudKitSessionSharing(containerID: "synthetic")
+        let owner = CKRecord.ID(recordName: "owner")
+        let guest = CKRecord.ID(recordName: "guest")
+        let zone = CKRecordZone.ID(zoneName: "fixture", ownerName: owner.recordName)
+        let share = CKRecord.ID(recordName: "share-0", zoneID: zone)
+        let offer = SharedSessionRecap.ConnectionOffer(id: UUID(), url: URL(string: "https://example.invalid")!)
+        let binding = ConnectionBinding(offer: offer, shareName: "consent", accounts: "bound")
+        try group.setConnection(binding, for: group.guests[0])
+        let original = group.guests[0]
+        let other = group.guests[1]
+        var nomination = try XCTUnwrap(original.boundNomination)
+        let preview = SessionShareDraft(session: session, journal: journal).recap
+        let recap = original.recap(from: preview, session: session)
+        var received = ReceivedSession(id: "received", zone: zone, recap: recap, recipientKey: nomination.recipient)
+        received.shareID = share
+        let receipt = try XCTUnwrap(ConnectionDecline(session: received, container: cloud.containerID, account: guest))
+
+        let pending = OwnerConnection(sessionID: session.id, nomination: nomination, recipient: guest, state: .pending)
+        let connected = OwnerConnection(sessionID: session.id, nomination: nomination, recipient: guest, state: .connected)
+        let active = try await cloud.reconcileDecline(&nomination, verified: connected, recapShare: share, account: owner) { _ in
+            XCTFail("A delayed receipt cannot disconnect an accepted share")
+            return true
+        }
+        XCTAssertEqual(active, connected)
+        let offline = try await cloud.reconcileDecline(&nomination, verified: pending, recapShare: share, account: owner) { _ in
+            throw JournalCloudError.offline
+        }
+        XCTAssertEqual(offline, pending)
+        XCTAssertEqual(nomination.connection, binding)
+        let resolved = try await cloud.reconcileDecline(&nomination, verified: pending, recapShare: share, account: owner) {
+            $0.matches(recordID: receipt.id, creator: guest, writer: guest)
+        }
+        XCTAssertNil(resolved)
+        XCTAssertNil(nomination.connection)
+        try group.setConnection(nomination.connection, for: original)
+        let retained = group.guests[0].recap(from: preview, session: session)
+        XCTAssertEqual(group.guests[1], other)
+        XCTAssertEqual(retained.players, recap.players)
+        XCTAssertEqual(retained.proposal, recap.proposal)
+        XCTAssertNil(retained.connectionOffer)
+
+        nomination.connection = ConnectionBinding(offer: .init(id: UUID(), url: offer.url), shareName: "new", accounts: "bound")
+        let next = OwnerConnection(sessionID: session.id, nomination: nomination, recipient: guest, state: .pending)
+        let retainedRequest = try await cloud.reconcileDecline(&nomination, verified: next, recapShare: share, account: owner) {
+            $0.matches(recordID: receipt.id, creator: guest, writer: guest)
+        }
+        XCTAssertEqual(retainedRequest, next)
+        XCTAssertEqual(nomination, next.nomination)
     }
 
     func testRequestSignalRequiresTheAuthenticatedParticipantAndOriginalScope() throws {
@@ -1826,7 +2097,7 @@ final class ApplicationTests: XCTestCase {
         let pending = try XCTUnwrap(sharing.guestRequests.first)
         XCTAssertEqual(pending.state, .pending)
         XCTAssertTrue(sharing.incomingConnections.isEmpty)
-        XCTAssertEqual(sharing.inboxBadge, 0)
+        XCTAssertEqual(sharing.inboxActionCount, 0)
         try await sharing.changeGuestRequest(pending)
         XCTAssertEqual(sharing.guestRequests.first?.state, .available)
         XCTAssertEqual(choices.saved, saved)
@@ -1882,8 +2153,9 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(pending.state, .requested)
         XCTAssertTrue(OwnerConnection.confirmed([pending]).isEmpty)
         let host = SessionSharing(journal: journal, containerID: nil)
+        host.simulateRefresh([], account: owner)
         host.simulateOwner(session.id, photoCount: nil, connections: [pending])
-        XCTAssertEqual(host.inboxBadge, 1)
+        XCTAssertEqual(host.inboxActionCount, 1)
         XCTAssertTrue(host.playersToAsk.isEmpty)
         do {
             try await host.updateConnection(pending)
@@ -1896,12 +2168,12 @@ final class ApplicationTests: XCTestCase {
         } catch JournalCloudError.conflict {}
         host.simulateOwner(session.id, photoCount: nil, connections: [pending])
         try await host.updateConnection(pending, approve: false)
-        XCTAssertEqual(host.inboxBadge, 0)
+        XCTAssertEqual(host.inboxActionCount, 0)
         XCTAssertTrue(host.connectedPlayerIDs.isEmpty)
         host.simulateOwner(session.id, photoCount: nil, connections: [pending])
         try await host.updateConnection(pending, approve: true)
         XCTAssertEqual(host.connectionsByPlayer[nomination.playerID]?.requestID, nonce)
-        XCTAssertEqual(host.inboxBadge, 0)
+        XCTAssertEqual(host.inboxActionCount, 0)
 
         // Supply the exact receipt through the individually addressed recap,
         // including a namesake in a different row.
@@ -1975,13 +2247,19 @@ final class ApplicationTests: XCTestCase {
         host.simulateOwner(session.id, photoCount: 1, connections: try XCTUnwrap(incoming[legacy]?.connections))
         host.simulateOwner(session.id, photoCount: nil, connections: try XCTUnwrap(incoming[addressed]?.connections),
                            group: group, statuses: [guest.id: .accepted])
-        XCTAssertEqual(host.inboxBadge, 2)
+        XCTAssertEqual(host.inboxActionCount, 2)
+        XCTAssertTrue(host.inboxSuggestions.isEmpty)
+        let recap = UITestJournal.SyntheticInbox().addRequest()
+        host.simulateRefresh([recap, recap])
+        XCTAssertEqual(host.inboxActionCount, 3, "Count both directions and ignore repeated deliveries")
+        host.simulateRefresh([])
+        XCTAssertEqual(host.inboxActionCount, 2)
         let request = try XCTUnwrap(host.requestsToReview.first { $0.guestID == guest.id })
         try await host.updateConnection(request, approve: true)
         XCTAssertEqual(host.connectionsByPlayer[request.playerID]?.requestID, two.request)
         XCTAssertEqual(host.requestsToReview, [legacy.resolving(one, in: first)])
         try await host.updateConnection(XCTUnwrap(host.requestsToReview.first), approve: false)
-        XCTAssertEqual(host.inboxBadge, 0)
+        XCTAssertEqual(host.inboxActionCount, 0)
         XCTAssertEqual(host.connectedPlayerIDs, [request.playerID])
         XCTAssertEqual(host.legacyShares[session.id]?.photoCount, 1)
         XCTAssertEqual(host.groups[session.id]?.invitationStatuses[guest.id], .accepted)
@@ -1989,6 +2267,8 @@ final class ApplicationTests: XCTestCase {
         // A forward offer on a different session supersedes the group request
         // for this account without closing the original share's unrelated request.
         var mixed = shares
+        let handled = addressed.suggestionKey(container: "fixture", sender: owner)
+        mixed.handledSuggestions = [handled]
         let prior = OwnerConnection(sessionID: UUID(),
             nomination: .init(id: UUID(), entryID: UUID(), playerID: addressed.playerID, recipient: "prior"),
             recipient: addressed.recipient, state: .pending)
@@ -1996,12 +2276,14 @@ final class ApplicationTests: XCTestCase {
         let third = try prior.scope(container: "fixture", account: owner)
         let partial = try mixed.resolving([first.id: one, second.id: two], container: "fixture", account: owner)
         XCTAssertEqual(partial.connections, [legacy.resolving(one, in: first)])
+        XCTAssertEqual(partial.handledSuggestions, [handled])
         var resolved = try mixed.resolving([first.id: one, second.id: two, third.id: GuestIntent()],
                                           container: "fixture", account: owner)
         XCTAssertEqual(OwnerConnection.superseded(resolved.connections), [request])
         var closed = request.nomination
         closed.receipt = second.receipt(for: try XCTUnwrap(two.request), approved: false)
         try resolved.retire(request, saving: closed)
+        XCTAssertEqual(resolved.handledSuggestions, [handled])
         XCTAssertEqual(resolved.legacy[session.id], incoming.legacy[session.id])
         XCTAssertEqual(resolved[prior]?.connections, [prior])
         XCTAssertEqual(resolved[addressed]?.group?.guests.first?.boundNomination, closed)
@@ -2119,7 +2401,7 @@ final class ApplicationTests: XCTestCase {
         let request = try XCTUnwrap(pending.connection)
         sharing.simulateRefresh([pending, pending])
         XCTAssertEqual(sharing.incomingConnections, [request])
-        XCTAssertEqual(sharing.inboxBadge, 1)
+        XCTAssertEqual(sharing.inboxActionCount, 1)
         var wrong = ReceivedSession(id: pending.id, zone: zone, recap: pending.recap, recipientKey: "another", rootID: root)
         wrong.connection = request
         sharing.simulateRefresh([wrong])
@@ -2127,7 +2409,7 @@ final class ApplicationTests: XCTestCase {
         sharing.simulateRefresh([pending])
         sharing.simulateRefresh([received()])
         XCTAssertTrue(sharing.incomingConnections.isEmpty)
-        XCTAssertEqual(sharing.inboxBadge, 0, "Withdrawal removes the badge without removing the recap")
+        XCTAssertEqual(sharing.inboxActionCount, 0, "Withdrawal removes the badge without removing the recap")
         XCTAssertEqual(sharing.receivedIDs, [pending.id])
         do {
             try await sharing.answerConnection(request, connect: true)
@@ -2138,7 +2420,7 @@ final class ApplicationTests: XCTestCase {
         try await sharing.answerConnection(request, connect: false)
         sharing.simulateRefresh(sharing.received)
         XCTAssertTrue(sharing.incomingConnections.isEmpty)
-        XCTAssertEqual(sharing.inboxBadge, 0)
+        XCTAssertEqual(sharing.inboxActionCount, 0)
         XCTAssertEqual(sharing.receivedIDs, [pending.id])
         XCTAssertEqual(sharing.confirmedPlays(calendar: .current).count, 1)
         let next = SharedSessionRecap.ConnectionOffer(id: UUID(), url: offer.url)
@@ -2152,7 +2434,7 @@ final class ApplicationTests: XCTestCase {
         sharing.simulateRefresh([received(offer: next, accepted: true)])
         XCTAssertTrue(sharing.incomingConnections.isEmpty)
         XCTAssertEqual(sharing.guestConnections[pending.id]?.accepted, true)
-        XCTAssertEqual(sharing.inboxBadge, 0)
+        XCTAssertEqual(sharing.inboxActionCount, 0)
         XCTAssertEqual(choices.saved, saved)
         XCTAssertEqual(sharing.confirmedPlays(calendar: .current).count, 1)
         XCTAssertTrue(viewer.data.sessions.isEmpty)

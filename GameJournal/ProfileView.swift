@@ -32,7 +32,7 @@ struct ProfileView: View {
                                     .font(.caption)
                                     .foregroundStyle(profileSecondary)
                                     .padding(.horizontal, 4)
-                                ProfileConnectionsLink(count: sharing?.incomingConnections.count ?? 0)
+                                ProfileConnectionsLink()
                                     .padding(.top, 4)
                             }
                             .frame(maxWidth: .infinity)
@@ -199,28 +199,14 @@ struct AnalyticsConsentPrompt: View {
 }
 
 private struct ProfileConnectionsLink: View {
-    let count: Int
-
     var body: some View {
-        let requests = count == 1 ? Text("1 request") : Text("\(count) requests")
-        let status = requests.font(.subheadline).foregroundStyle(connectionSecondary)
         NavigationLink {
             SharingConnectionsView()
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "link")
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        Text("Sharing connections")
-                        Spacer(minLength: 8)
-                        if count > 0 { status }
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Sharing connections")
-                        if count > 0 { status }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                Text("Sharing connections")
+                Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
             }
             .font(.headline)
@@ -233,7 +219,6 @@ private struct ProfileConnectionsLink: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Sharing connections")
-        .accessibilityValue(count > 0 ? Text("\(requests) awaiting your reply") : Text(""))
         .accessibilityIdentifier("profile-sharing-connections")
     }
 }

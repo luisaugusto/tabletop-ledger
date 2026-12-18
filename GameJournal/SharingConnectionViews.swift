@@ -96,24 +96,89 @@ private struct OwnerConnectionCard: View {
     }
 }
 
+struct InboxOwnerConnection: View {
+    @Environment(JournalStore.self) private var journal
+    let sharing: SessionSharing
+    let link: OwnerConnection
+
+    var body: some View {
+        if let session = journal.data.sessions.first(where: { $0.id == link.sessionID }),
+           let row = session.entries.firstIndex(where: { $0.id == link.nomination.entryID }) {
+            let entry = session.entries[row]
+            let player = Text(verbatim: journal.playerLabel(link.playerID))
+            let game = Text("\(session.game) · \(session.date, format: .dateTime.month(.abbreviated).day())")
+            VStack(alignment: .leading, spacing: 12) {
+                if link.state == .pending {
+                    ConnectionHeader(title: Text("\(Image(systemName: "person.badge.clock")) \(player)"), state: .pending)
+                    Text("You asked to connect for future invites.")
+                        .font(.subheadline).foregroundStyle(connectionSecondary)
+                    game.font(.subheadline.weight(.medium))
+                    EndConnectionButton(title: player, pending: true) { update() }
+                } else {
+                    Label {
+                        Text("Remember \(player) for future invites?").accessibilityAddTraits(.isHeader)
+                    } icon: { Image(systemName: "person.badge.plus") }
+                    .font(.headline)
+                    Text("Your guest accepted this invitation. Ask them to confirm they’re \(journal.name(link.playerID)).")
+                        .foregroundStyle(connectionSecondary)
+                    InboxConnectionContext(game: game, row: rowSummary(index: row, score: session.finalScore(for: entry),
+                                                                       winner: entry.isWinner))
+                    ConnectionActions(secondary: "Dismiss", primary: "Ask to connect",
+                                      cancel: { update(.dismissSuggestion) }, confirm: { update(.askFromInbox) },
+                                      quiet: true)
+                    .onAppear { sharing.presentedSuggestion(link) }
+                }
+            }
+            .connectionPanel()
+            .disabled(sharing.updatingConnection)
+        }
+    }
+
+    private func update(_ action: SessionSharing.OwnerAction = .manage) {
+        Task {
+            do { try await sharing.updateConnection(link, action: action) }
+            catch { sharing.reportOwnerError(error) }
+        }
+    }
+}
+
+private struct InboxConnectionContext: View {
+    let game: Text
+    let row: Text
+    var opensRecap = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "dice").font(.title3).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                game.font(.subheadline.weight(.semibold))
+                row.font(.footnote).foregroundStyle(connectionSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if opensRecap {
+                Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+            }
+        }
+        .padding(13)
+        .background(opensRecap ? Color.white.opacity(0.8) : Theme.sage.opacity(0.4), in: .rect(cornerRadius: 14))
+    }
+}
+
 struct GuestConnectionPrompt: View {
     let sharing: SessionSharing
     let link: GuestConnection
-    enum Placement {
-        case recap, connections
-        case inbox(open: () -> Void)
-    }
-    var placement: Placement = .recap
-
-    private var inInbox: Bool {
-        if case .inbox = placement { return true }
-        return false
-    }
+    var includesRecap = false
+    var openRecap: (() -> Void)?
+    var onConnected: (() -> Void)?
 
     var body: some View {
         let name = Text(link.player.displayName).bold()
         let owner = link.ownerName.map { Text($0).bold() } ?? Text("The session owner").bold()
         let row = rowSummary(index: link.proposal.row, score: link.player.score, winner: link.player.isWinner)
+        let inInbox = openRecap != nil
         VStack(alignment: .leading, spacing: inInbox ? 10 : 12) {
             Label(inInbox ? "Connect for sharing" : "Connect for sharing?", systemImage: "link")
                 .font(inInbox ? .headline : .title3.bold())
@@ -121,26 +186,19 @@ struct GuestConnectionPrompt: View {
             Text("\(owner) wants to remember you as \(name) for future invites.")
                 .font(inInbox ? .subheadline : .body)
                 .foregroundStyle(Theme.ink)
-            switch placement {
-            case .inbox(let open):
-                Button(action: open) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "dice").accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(link.game).font(.subheadline.weight(.semibold))
-                            Text("\(link.day, format: guestDate) · \(connectionScoreLabel(link.player.score))")
-                                .font(.footnote).foregroundStyle(connectionSecondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .frame(minHeight: 44)
-                    .background(.white.opacity(0.7), in: .rect(cornerRadius: 13))
+            if let openRecap {
+                var date: Date.FormatStyle {
+                    var format = Date.FormatStyle.dateTime.month(.abbreviated).day()
+                    format.timeZone = .gmt
+                    return format
+                }
+                let game = Text("\(link.game) · \(link.day, format: date)")
+                Button(action: openRecap) {
+                    InboxConnectionContext(game: game, row: row, opensRecap: true)
                 }
                 .accessibilityLabel("View recap for \(link.game)")
                 .accessibilityValue(Text("\(link.day, format: guestDate) · \(row)"))
-            case .connections:
+            } else if includesRecap {
                 NavigationLink {
                     ReceivedSessionView(id: link.id)
                 } label: {
@@ -160,7 +218,7 @@ struct GuestConnectionPrompt: View {
                 }
                 .accessibilityLabel("View recap for \(link.game)")
                 .accessibilityValue(Text("\(link.day, format: guestDate) · \(row)"))
-            case .recap:
+            } else {
                 row.font(.subheadline.weight(.semibold))
             }
             Text(inInbox ? "No other sessions are shared. Your stats stay the same."
@@ -176,8 +234,10 @@ struct GuestConnectionPrompt: View {
 
     private func answer(_ connect: Bool) {
         Task {
-            do { try await sharing.answerConnection(link, connect: connect) }
-            catch { sharing.reportOwnerError(error) }
+            do {
+                try await sharing.answerConnection(link, connect: connect)
+                if connect { onConnected?() }
+            } catch { sharing.reportOwnerError(error) }
         }
     }
 }
@@ -190,12 +250,8 @@ var guestDate: Date.FormatStyle {
     return style
 }
 
-func connectionScoreLabel(_ score: String?) -> String {
-    score.map { String(localized: "Score \($0)") } ?? String(localized: "No score")
-}
-
 private func rowSummary(index: Int, score: String?, winner: Bool) -> Text {
-    let value = connectionScoreLabel(score)
+    let value = score.map { String(localized: "Score \($0)") } ?? String(localized: "No score")
     let row = index + 1
     return winner ? Text("Player \(row) · \(value) · Winner") : Text("Player \(row) · \(value)")
 }
@@ -265,6 +321,7 @@ struct ConnectionActions: View {
     let primary: LocalizedStringKey
     let cancel: () -> Void
     let confirm: () -> Void
+    var quiet = false
 
     var body: some View {
         let layout = typeSize.isAccessibilitySize
@@ -272,13 +329,13 @@ struct ConnectionActions: View {
         layout {
             Button(action: cancel) {
                 Text(secondary).font(.headline).frame(maxWidth: .infinity, minHeight: 48)
-                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.forest.opacity(0.45)))
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.forest.opacity(quiet ? 0.22 : 0.45)))
                     .contentShape(Rectangle())
             }
             Button(action: confirm) {
-                Text(primary).font(.headline).foregroundStyle(.white)
+                Text(primary).font(.headline).foregroundStyle(quiet ? Theme.forest : .white)
                     .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(Theme.forest, in: .rect(cornerRadius: 14))
+                    .background(quiet ? Theme.sage : Theme.forest, in: .rect(cornerRadius: 14))
             }
         }
     }
@@ -354,7 +411,7 @@ struct SharingConnectionsView: View {
                     OwnerRequestCard(sharing: sharing, link: request)
                 }
                 ForEach(incoming) { link in
-                    GuestConnectionPrompt(sharing: sharing, link: link, placement: .connections)
+                    GuestConnectionPrompt(sharing: sharing, link: link, includesRecap: true)
                 }
             }
         }

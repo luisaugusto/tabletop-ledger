@@ -12,15 +12,25 @@ final class ScoringUITests: XCTestCase {
         defer { app.terminate() }
 
         let log = app.buttons["Log game"]
-        XCTAssertTrue(log.waitForExistence(timeout: 15))
+        XCTAssertTrue(log.appears(within: 15))
         log.tap()
-        XCTAssertTrue(app.navigationBars["Log a game"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Log a game"].appears(within: 8))
         XCTAssertTrue(app.buttons["Single score"].isSelected)
         let breakdown = app.buttons["Score breakdown"]
         XCTAssertTrue(breakdown.exists)
         XCTAssertFalse(breakdown.isSelected)
         assertBlank(app.textFields["Score for Me"])
         XCTAssertFalse(app.buttons["Add score categories"].exists)
+
+        // A manually created player also starts with a blank single score.
+        // The separate search test uses Contacts, which this fixture denies.
+        enter("  Vesper Ix  ", into: app.textFields["player-search"], in: app)
+        let create = app.buttons["Create Vesper Ix"]
+        XCTAssertTrue(create.becomesHittable(within: 5))
+        attachEditor("GH85-Player-Search-Create", in: app)
+        create.tap()
+        XCTAssertTrue(app.buttons["Remove Vesper Ix"].exists)
+        assertBlank(app.textFields["Score for Vesper Ix"])
     }
 
     func testEditingAndReopeningScoringFormats() throws {
@@ -57,7 +67,7 @@ final class ScoringUITests: XCTestCase {
         // parsing, ordering, clearing and changing formats with inactive scores.
         enter("-\n", into: base, in: app)
         let error = app.staticTexts["Enter a whole number."]
-        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.appears(within: 5))
         XCTAssertEqual(app.buttons["Nora Flint"].value as? String, "Expanded, total No score")
         tap(app.buttons["Juno Vale"], in: app)
         XCTAssertFalse(base.exists)
@@ -65,10 +75,10 @@ final class ScoringUITests: XCTestCase {
         selectScoreFormat("Single score", in: app, expectSelection: false)
         XCTAssertFalse(singleScore.exists)
         XCTAssertTrue(app.buttons["Score breakdown"].isSelected)
-        XCTAssertTrue(base.wait(for: \.isHittable, toEqual: true, timeout: 5), "Switching opens the card with the error")
+        XCTAssertTrue(base.becomesHittable(within: 5), "Switching opens the card with the error")
         app.tapSaveSession()
         XCTAssertTrue(app.navigationBars["Edit session"].exists)
-        XCTAssertTrue(base.wait(for: \.isHittable, toEqual: true, timeout: 5), "Save reveals the invalid field")
+        XCTAssertTrue(base.becomesHittable(within: 5), "Save reveals the invalid field")
         enter("32\n", into: base, in: app, replacing: "-")
         XCTAssertTrue(error.waitForNonExistence(timeout: 5))
         XCTAssertEqual(app.buttons["Nora Flint"].value as? String, "Expanded, total 32")
@@ -78,11 +88,10 @@ final class ScoringUITests: XCTestCase {
         tap(app.buttons["Winner for Ellis Reed"], in: app)
         tap(app.buttons["Remove Ellis Reed"], in: app)
         let alert = app.alerts["Remove player?"]
-        XCTAssertTrue(alert.buttons["Remove player"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(alert.buttons["Remove player"].becomesHittable(within: 5))
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Ellis Reed")).firstMatch.exists)
         alert.buttons["Cancel"].tap()
         XCTAssertEqual(app.buttons["Winner for Ellis Reed"].value as? String, "Selected")
-        addPlayerWithoutContacts(in: app)
 
         app.tapSaveSession()
         assertBreakdownSummary(in: app)
@@ -98,20 +107,11 @@ final class ScoringUITests: XCTestCase {
         // Only the UI can verify that confirming removal dismisses the expanded card.
         tap(app.buttons["Remove Nora Flint"], in: app)
         let confirm = alert.buttons["Remove player"]
-        XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(confirm.becomesHittable(within: 5))
         confirm.tap()
         XCTAssertTrue(app.buttons["Nora Flint"].waitForNonExistence(timeout: 5))
         XCTAssertFalse(base.exists)
         XCTAssertEqual(app.buttons["Ellis Reed"].value as? String, "Collapsed, total No score")
-    }
-
-    private func addPlayerWithoutContacts(in app: XCUIApplication) {
-        enter("  Vesper Ix  ", into: app.textFields["player-search"], in: app)
-        let create = app.buttons["Create Vesper Ix"]
-        XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        attachEditor("GH85-Player-Search-Create", in: app)
-        create.tap()
-        XCTAssertTrue(app.buttons["Remove Vesper Ix"].exists)
     }
 
     private func addCategory(in app: XCUIApplication) {
@@ -129,11 +129,11 @@ final class ScoringUITests: XCTestCase {
 
         tap(app.buttons["Remove Base"], in: app)
         let alert = app.alerts["Remove category?"]
-        XCTAssertTrue(alert.buttons["Remove category"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(alert.buttons["Remove category"].becomesHittable(within: 5))
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Base")).firstMatch.exists)
         alert.buttons["Cancel"].tap()
         done.tap()
-        XCTAssertTrue(app.buttons["Manage categories"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Manage categories"].appears(within: 5))
     }
 
     private func launch(seed: String? = nil) -> XCUIApplication {
@@ -154,24 +154,24 @@ final class ScoringUITests: XCTestCase {
 
     private func openSession(_ session: GameSession, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let row = app.descendants(matching: .any).matching(identifier: "history-session-\(session.id.uuidString)").firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 15), file: file, line: line)
+        XCTAssertTrue(row.appears(within: 15), file: file, line: line)
         tap(row, in: app, file: file, line: line)
-        XCTAssertTrue(app.navigationBars[session.game].waitForExistence(timeout: 8), file: file, line: line)
+        XCTAssertTrue(app.navigationBars[session.game].appears(within: 8), file: file, line: line)
     }
 
     private func openEditor(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         app.openSessionActionsMenu(file: file, line: line)
         let edit = app.buttons["Edit"]
-        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8), file: file, line: line)
+        XCTAssertTrue(edit.becomesHittable(within: 8), file: file, line: line)
         edit.tap()
-        XCTAssertTrue(app.scrollViews["session-editor-scroll"].waitForExistence(timeout: 8), file: file, line: line)
+        XCTAssertTrue(app.scrollViews["session-editor-scroll"].appears(within: 8), file: file, line: line)
     }
 
     private func openCategories(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let editor = app.scrollViews["session-editor-scroll"]
         let manage = editor.buttons["Add score categories"]
         let bar = editorNavigationBar(in: app)
-        XCTAssertTrue(manage.waitForExistence(timeout: 8), file: file, line: line)
+        XCTAssertTrue(manage.appears(within: 8), file: file, line: line)
         // XCTest can mark the edge of a row hittable even when its center is
         // under the translucent navigation bar. Scroll it clear before tapping.
         let safeTop = max(editor.frame.minY, bar.frame.maxY) + 18
@@ -189,7 +189,7 @@ final class ScoringUITests: XCTestCase {
                       "Add score categories must be completely visible in the editor", file: file, line: line)
         manage.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let categories = app.navigationBars["Score categories"]
-        XCTAssertTrue(categories.waitForExistence(timeout: 5), file: file, line: line)
+        XCTAssertTrue(categories.appears(within: 5), file: file, line: line)
         return categories
     }
 
@@ -207,7 +207,7 @@ final class ScoringUITests: XCTestCase {
         let segment = viewport.buttons[title]
         let heading = viewport.staticTexts["Players & scores"]
         let editorBar = editorNavigationBar(in: app)
-        XCTAssertTrue(editorBar.waitForExistence(timeout: 8), file: file, line: line)
+        XCTAssertTrue(editorBar.appears(within: 8), file: file, line: line)
         let top = editorBar.frame.maxY + 18
         // Keep the segmented control below the translucent navigation bar.
         for _ in 0..<3 {
@@ -223,10 +223,10 @@ final class ScoringUITests: XCTestCase {
     }
 
     private func assertBreakdownSummary(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(app.staticTexts["32"].waitForExistence(timeout: 8), file: file, line: line)
+        XCTAssertTrue(app.staticTexts["32"].appears(within: 8), file: file, line: line)
         XCTAssertFalse(app.staticTexts["7"].exists, file: file, line: line)
-        XCTAssertTrue(app.staticTexts["Vesper Ix"].exists, file: file, line: line)
-        XCTAssertEqual(app.staticTexts.matching(identifier: "No score").count, 3, file: file, line: line)
+        XCTAssertTrue(app.staticTexts["Juno Vale"].exists, file: file, line: line)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "No score").count, 2, file: file, line: line)
         XCTAssertFalse(app.staticTexts["17"].exists, file: file, line: line)
         XCTAssertEqual(app.staticTexts.matching(identifier: "Winner").count, 2, file: file, line: line)
     }
@@ -234,6 +234,19 @@ final class ScoringUITests: XCTestCase {
     private func tap(_ control: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         reveal(control, in: app, file: file, line: line)
         control.tap()
+    }
+}
+
+// XCTest's first polling interval adds up across the editor and relaunch.
+// Check the current snapshot first, keeping the full wait for transitions.
+@MainActor
+private extension XCUIElement {
+    func appears(within timeout: TimeInterval) -> Bool {
+        exists || waitForExistence(timeout: timeout)
+    }
+
+    func becomesHittable(within timeout: TimeInterval) -> Bool {
+        (exists && isHittable) || wait(for: \.isHittable, toEqual: true, timeout: timeout)
     }
 }
 

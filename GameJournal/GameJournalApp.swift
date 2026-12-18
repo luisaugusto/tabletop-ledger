@@ -236,7 +236,7 @@ struct JournalTabs: View {
                 .tag(Tab.players)
             InboxView(sharing: sharing)
                 .tabItem { Label("Inbox", systemImage: "tray") }
-                .badge(sharing.inboxBadge)
+                .badge(sharing.inboxActionCount)
                 .tag(Tab.inbox)
             ProfileView(sync: sync, navigationID: profileNavigationID,
                         showAllSessions: selection == nil ? nil : showAllSessions) { selectedTab = .players }
@@ -391,6 +391,12 @@ struct HistoryView: View {
         }
         .onChange(of: isHistoryRoot && launchFinished && scenePhase == .active && store.error == nil,
                   initial: true) { _, ready in
+            #if DEBUG && targetEnvironment(simulator)
+            if ready, let saved = UITestJournal.saveFirstSessionIfRequested(in: store) {
+                savedSession = saved
+                openNewSession()
+            }
+            #endif
             if ready, store.analytics.consent?.choice == .unprompted {
                 analyticsPromptVisible = true
             }

@@ -508,11 +508,166 @@ final class SessionRecapUITests: XCTestCase {
         return app
     }
 
-    private func captureInbox(_ state: String) {
+    private func captureInbox(_ state: String, issue: Int = 120) {
         let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        image.name = "issue-120-\(state)"
+        image.name = "issue-\(issue)-\(state)"
         image.lifetime = .keepAlways
         add(image)
+    }
+
+    private func connectionInbox(_ side: String, large: Bool = false) throws -> XCUIApplication {
+        let owner = Player(name: "Hazel Brooke", isMe: true)
+        let player = Player(name: "Rowan")
+        let sessions = ["Birch Isles", "Blue Summit"].enumerated().map { offset, game in
+            GameSession(game: game, date: Calendar.current.date(byAdding: .day, value: -2 - offset, to: .now)!,
+                        entries: [Entry(playerID: owner.id, score: "48"),
+                                  Entry(playerID: player.id, score: "63", isWinner: true)])
+        }
+        let journal = side == "sender" ? JournalData(players: [owner, player], sessions: sessions)
+                                       : JournalData(players: [players[0]], sessions: [])
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        if large { app.launchArguments.append("--test-accessibility-text-size") }
+        app.launchEnvironment = [
+            "TABLETOP_LEDGER_TEST_JOURNAL": try JSONEncoder().encode(journal).base64EncodedString(),
+            "TABLETOP_LEDGER_TEST_JOURNAL_ID": UUID().uuidString,
+            "TABLETOP_LEDGER_TEST_INBOX": "1",
+            "TABLETOP_LEDGER_TEST_CONNECTIONS": side
+        ]
+        app.launch()
+        addTeardownBlock { app.terminate() }
+        let inbox = app.tabBars.buttons["Inbox"]
+        XCTAssertTrue(inbox.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        inbox.tap()
+        return app
+    }
+
+    func testInboxAskOnceAndCancel() throws {
+        let app = try connectionInbox("sender")
+        let ask = app.buttons["Ask to connect"]
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(app.buttons.matching(identifier: "Ask to connect").count, 1)
+        XCTAssertTrue(app.staticTexts["Remember Rowan for future invites?"].exists)
+        XCTAssertTrue(app.staticTexts["You’re all caught up"].exists)
+        XCTAssertFalse(app.staticTexts["Pending"].exists)
+        captureInbox("suggestion", issue: 225)
+        ask.tap()
+        let cancel = app.buttons["Cancel request for Rowan"]
+        XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertTrue(app.staticTexts["Pending"].exists)
+        XCTAssertTrue(app.staticTexts["You’re all caught up"].exists)
+        XCTAssertFalse(ask.exists)
+        captureInbox("pending", issue: 225)
+        app.tabBars.buttons["Me"].tap()
+        app.buttons["profile-sharing-connections"].tap()
+        XCTAssertTrue(cancel.waitForExistence(timeout: 6))
+        XCTAssertFalse(ask.exists)
+        app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.tabBars.buttons["Inbox"].tap()
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(ask.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "accepted-recap").count, 2)
+    }
+
+    func testInboxDismissSurvivesRelaunchAndAllowsManualRequest() throws {
+        let app = try connectionInbox("sender")
+        let dismiss = app.buttons["Dismiss"]
+        XCTAssertTrue(dismiss.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["Inbox"].tap()
+        XCTAssertTrue(app.staticTexts["Recent recaps"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Ask to connect"].exists)
+        app.tabBars.buttons["Me"].tap()
+        app.buttons["profile-sharing-connections"].tap()
+        let ask = app.buttons["Ask to connect"]
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        ask.tap()
+        XCTAssertTrue(app.buttons["Cancel request for Rowan"].waitForExistence(timeout: 5))
+        app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.tabBars.buttons["Inbox"].tap()
+        XCTAssertTrue(app.staticTexts["Sent request"].waitForExistence(timeout: 5))
+        XCTAssertFalse(dismiss.exists)
+    }
+
+    func testInboxConnectInlineKeepsUnreadInviteAndRecap() throws {
+        let app = try connectionInbox("recipient")
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(connect.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(app.buttons.matching(identifier: "Connect").count, 1)
+        XCTAssertTrue(app.staticTexts["1 request · 1 unread invite"].exists)
+        XCTAssertTrue(app.buttons["Decline"].exists)
+        XCTAssertLessThan(connect.frame.maxY, app.staticTexts["Session invitations"].frame.minY)
+        XCTAssertTrue(app.buttons["View recap for Birch Isles"].exists)
+        XCTAssertTrue(app.staticTexts["Hazel Brooke wants to remember you as Rowan for future invites."].exists)
+        captureInbox("inline", issue: 225)
+        connect.tap()
+        XCTAssertTrue(app.staticTexts["Connected with Hazel Brooke"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["1 unread invite"].exists)
+        XCTAssertFalse(connect.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "accepted-recap").count, 2)
+        captureInbox("connected", issue: 225)
+        app.tabBars.buttons["Me"].tap()
+        app.buttons["profile-sharing-connections"].tap()
+        XCTAssertTrue(app.buttons["Disconnect from Hazel Brooke"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["Decline"].exists)
+        app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.tabBars.buttons["Inbox"].tap()
+        app.buttons.matching(identifier: "accepted-recap").firstMatch.tap()
+        XCTAssertTrue(app.buttons["count-shared-session"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["Decline"].exists)
+    }
+
+    func testInboxDeclineInlinePreservesViewOnlyRecap() throws {
+        let app = try connectionInbox("recipient")
+        let decline = app.buttons["Decline"]
+        XCTAssertTrue(decline.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        decline.tap()
+        XCTAssertTrue(decline.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["1 unread invite"].exists)
+        XCTAssertFalse(app.buttons["View recap for Birch Isles"].exists)
+        app.tabBars.buttons["Me"].tap()
+        app.buttons["profile-sharing-connections"].tap()
+        XCTAssertTrue(app.navigationBars["Sharing connections"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["Connect"].exists)
+        XCTAssertFalse(app.buttons["Disconnect from Hazel Brooke"].exists)
+        app.navigationBars["Sharing connections"].buttons.firstMatch.tap()
+        app.tabBars.buttons["Inbox"].tap()
+        app.buttons.matching(identifier: "accepted-recap").firstMatch.tap()
+        XCTAssertTrue(app.buttons["count-shared-session"].waitForExistence(timeout: 6))
+        XCTAssertFalse(decline.exists)
+    }
+
+    func testInboxOptionalRecapReplyClearsSameRequest() throws {
+        let app = try connectionInbox("recipient")
+        let game = app.buttons["View recap for Birch Isles"]
+        XCTAssertTrue(game.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        game.tap()
+        let bar = app.navigationBars["Shared session"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 6))
+        app.buttons["Decline"].tap()
+        XCTAssertTrue(app.buttons["Decline"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["count-shared-session"].exists)
+        bar.buttons.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["1 unread invite"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["View recap for Birch Isles"].exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "accepted-recap").count, 2)
+    }
+
+    func testInboxConnectionAtAccessibilitySize() throws {
+        let app = try connectionInbox("recipient", large: true)
+        let decline = app.buttons["Decline"]
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(app.revealBySwipingUp(decline, maxSwipes: 8))
+        XCTAssertGreaterThanOrEqual(decline.frame.height, 44)
+        XCTAssertLessThan(decline.frame.maxY, connect.frame.minY)
+        XCTAssertLessThanOrEqual(connect.frame.maxX, app.frame.maxX)
+        decline.tap()
+        XCTAssertTrue(decline.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["1 unread invite"].exists)
     }
 
     private func launchRequestInbox(owner: Bool, accessible: Bool = false) throws -> XCUIApplication {
@@ -979,7 +1134,7 @@ final class SessionRecapUITests: XCTestCase {
         let first = pending.element(boundBy: 0)
         XCTAssertTrue(first.label.contains("Sage Ash") && first.label.contains("Unread"))
         XCTAssertFalse(pending.element(boundBy: 2).label.contains("Unread"))
-        XCTAssertTrue(app.staticTexts["2 unread"].exists)
+        XCTAssertTrue(app.staticTexts["2 unread invites"].exists)
         captureInbox("inbox")
         first.tap()
         let accept = app.buttons["Accept invitation"]
@@ -987,7 +1142,7 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Moonlit Harbor"].exists)
         captureInbox("review")
         app.buttons["Not now"].tap()
-        XCTAssertTrue(app.staticTexts["1 unread"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["1 unread invite"].waitForExistence(timeout: 5))
         XCTAssertEqual(pending.count, 3)
         XCTAssertTrue(first.label.contains("Piper Oak") && first.label.contains("Unread"))
         let deferred = pending.element(boundBy: 1)

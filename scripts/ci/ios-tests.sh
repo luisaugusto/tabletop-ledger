@@ -93,6 +93,7 @@ build_args=(
 test_args=(
   -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO
 )
+test_status=0
 case "$1" in
   --build-bundle)
     mkdir -p "$2"
@@ -130,17 +131,29 @@ case "$1" in
     done < "$2/shard-$3.txt"
     [[ ${#selectors[@]} -gt 0 ]]
     xcodebuild "${build_args[@]}" -derivedDataPath "$2/DerivedData" "${selectors[@]}" \
-      -resultBundlePath "$report_dir/TestResults.xcresult" test-without-building
+      -resultBundlePath "$report_dir/TestResults.xcresult" test-without-building || test_status=$?
     ;;
   *)
     xcodebuild "${build_args[@]}" -derivedDataPath build/ci/DerivedData \
       -resultBundlePath "$report_dir/TestResults.xcresult" test
     ;;
 esac
-next_phase coverage-export
-xcrun xccov view --report --json "$report_dir/TestResults.xcresult" > "$report_dir/coverage.json"
+# A failed test can still have useful results and coverage. Attempt each
+# export independently, but never validate a failed or incomplete shard.
+result="$report_dir/TestResults.xcresult"
+if (( test_status == 0 )); then
+  next_phase coverage-export
+elif [[ ! -d "$result" ]]; then
+  exit "$test_status"
+fi
+export_status=0
 if [[ "$1" == --shard-bundle ]]; then
-  xcrun xcresulttool get test-results summary --path "$report_dir/TestResults.xcresult" > "$report_dir/summary.json"
-  xcrun xcresulttool get test-results tests --path "$report_dir/TestResults.xcresult" > "$report_dir/executed-tests.json"
+  xcrun xcresulttool get test-results summary --path "$result" > "$report_dir/summary.json" || export_status=$?
+  xcrun xcresulttool get test-results tests --path "$result" > "$report_dir/executed-tests.json" || export_status=$?
+fi
+xcrun xccov view --report --json "$result" > "$report_dir/coverage.json" || export_status=$?
+if (( test_status != 0 )); then exit "$test_status"; fi
+if (( export_status != 0 )); then exit "$export_status"; fi
+if [[ "$1" == --shard-bundle ]]; then
   python3 -B scripts/ci/ios_test_shards.py export "$2" "$3" "$report_dir"
 fi

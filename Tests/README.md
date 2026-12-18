@@ -56,15 +56,30 @@ records. If you share a personal Simulator device set, use a disposable host or
 hosted CI for the full suite. You can also [compile the app and test bundles
 without launching a simulator](#compilation-without-launching-a-simulator).
 
-GitHub Actions preserves `ledger-shard-N-attempt-M` artifacts with each
-shard's XCTest results and timings. A local repeat run still refuses to reuse
+Each `ledger-shard-N-attempt-M` artifact keeps the XCTest summary, per-case
+results and durations, phase timings, Xcode version, runtime and validated
+application line hits for that attempt. The gate downloads only the separate
+`ledger-shard-coverage-N` artifacts. A failed shard keeps whatever reports
+Xcode could export and fails the check even if some reports are readable.
+
+For failures (including validation and coverage export errors), download
+`ledger-shard-N-attempt-M-diagnostics` and open `TestResults.xcresult` in
+Xcode. This artifact contains the shard report directory, including the
+raw coverage report when available. To collect it for a passing shard,
+re-run with **Enable debug logging** in GitHub Actions. A canceled job
+or a failure before XCTest starts may have no result bundle. If all shards
+pass but the combined coverage gate fails, inspect the gate log and compact
+shard reports; the gate cannot collect a full bundle from a finished runner.
+Re-run with debug logging if those reports are not enough.
+
+A local repeat run still refuses to reuse
 `build/ci/TestResults.xcresult`; move it aside or set `IOS_TEST_REPORT_DIR` to
 a new directory and point the coverage command there.
 
 ### Merge-queue sharding
 
-`Tests/IOSUITestDurations.tsv` seeds the partition with testcase timings from a
-successful NoMac run. New tests are discovered automatically and get conservative
+`Tests/IOSUITestDurations.tsv` seeds the partition with measured NoMac case
+durations. New tests are discovered automatically and get conservative
 default weights. The planner gives the next longest test to the lightest shard,
 so the number of tests per shard does not need to be equal. Compare elapsed time
 from queue entry to the required check with the sum of NoMac runner minutes;
@@ -190,7 +205,67 @@ and artifact upload. Both runs used the already assigned Mac, so there was
 no separate queue measurement. Hosted merge-queue times require an Actions
 run. The GH-93 protocol above describes how to measure those separately.
 
-## Scoring coverage (GH-94, GH-131, GH-134, GH-159)
+## Three-shard timings (GH-234)
+
+The paired runs compared `a4701a1` with the working changes on that same
+commit. Both used the assigned 6-CPU arm64 NoMac, Xcode 27.2 (27B52), a fresh
+iPhone 16 Pro on iOS 27.2 (24B8117), unsigned Debug builds with coverage,
+and the same eight cases in serial `test-without-building` runs. Each column
+is a single sample. The separate hosted column is from [merge-group run
+50152890207](https://github.com/tabletop-ledger/tabletop-ledger/actions/runs/50152890207)
+at `a4701a1`.
+
+| XCTest case | Hosted baseline (s) | Paired baseline (s) | Paired after (s) |
+| --- | ---: | ---: | ---: |
+| `testEditingAndReopeningScoringFormats` | 85.843 | 89.996 | 66.624 |
+| `testNewSessionDefaultsToSingleScore` | 8.661 | 8.908 | 10.113 |
+| `testCancelLeavesSyncOffAndSessionSaved` | 40.084 | 31.611 | 19.793 |
+| `testConfirmEnablesSync` | 58.075 | 28.848 | 18.194 |
+| `testDeclineAtLargerText` | 31.504 | 23.713 | 21.760 |
+| `testSignedOutExplainsRecoveryOnSavedDetail` | 30.383 | 29.150 | 18.953 |
+| `testSwipeDismissalAndRelaunchKeepFirstSave` | 37.774 | 31.880 | 23.727 |
+| `testPlayerSearchAddsContactAndJournalPlayer` (unchanged) | 37.235 | 38.636 | 37.970 |
+
+The seven affected cases took 244.106 s before and 179.163 s after.
+The timing file uses the new times for those seven cases only. The existing
+planner estimates 722, 722 and 721 seconds of work across the three shards.
+
+The full validation used the same revised build for all three shards, run
+serially on the assigned Mac. All 129 original test IDs matched. 126 cases
+passed and the three iPad-only cases skipped on iPhone, as in the hosted
+baseline. The combined gate covered 9,150 of 11,071 application lines
+(82.65%, up from the reported 82.64%) across all 34 Swift files.
+
+| Shard | Revised test cases (s) | Old report ZIP (bytes) | Compact ZIP (bytes) | Hosted baseline upload (s) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 668.635 | 15,462,628 | 21,682 | 9 |
+| 2 | 633.449 | 15,082,524 | 20,701 | 68 |
+| 3 | 666.759 | 14,026,064 | 21,216 | 18 |
+
+Case times sum the recorded XCTest durations. ZIP sizes compare the old and
+new per-attempt file selections on the same revised results with Deflate
+level 6. The separate coverage artifact is unchanged. A copy of shard 2 with
+an incorrect test count failed validation. The retained result bundle still
+yielded the original summary and all 40 test IDs.
+
+The hosted baseline took 21m 41s to both required checks. The builder and
+three NoMac jobs totaled 48m 45s of elapsed job time. The issue reports
+a cost of $1.04. Billed minutes were unavailable. The single-Mac run
+cannot measure hosted uploads, queue time or billing. Compare those on
+the next successful merge group.
+
+## First-save sync coverage (GH-234)
+
+`FirstSaveSyncTests.testDeclineAtLargerText` logs a game in an empty journal
+through the editor, saves it and declines the offer at accessibility text size.
+Cancel, confirm, signed-out recovery and swipe dismissal use a Debug Simulator
+fixture that calls `JournalStore.save` on a fresh scratch journal. The resulting
+save goes through History's usual detail navigation, offer eligibility and
+sync sheet. The swipe case removes the fixture request before relaunching
+with the same journal ID. The store suite also checks offer persistence,
+edits, deletion, write failure and retry.
+
+## Scoring coverage (GH-94, GH-131, GH-134, GH-159, GH-234)
 
 `ScoringUITests.testEditingAndReopeningScoringFormats` edits one fixed-date
 session. It switches from Single score to Score breakdown, edits a subtotal,
@@ -199,10 +274,10 @@ after relaunch and reopens Edit to check the picker, card and raw field.
 
 | Behavior | Verification |
 | --- | --- |
-| Single score default and blank field | `ScoringUITests.testNewSessionDefaultsToSingleScore` still checks the picker, blank score for Me and absence of category controls. |
+| Single score default and blank fields | `ScoringUITests.testNewSessionDefaultsToSingleScore` checks the picker, blank score for Me and absence of category controls. With Contacts denied, it checks the trimmed Create label, taps it and checks the new player's removal control and blank score. |
 | Blank, signed, zero, invalid and overflowing inputs | `Tests/main.swift` checks parsing and totals. `testSubtotalValidationOrder` checks which player and category block saving or switching, inactive scores, correction, clearing and removal of the last category. |
 | Subtotal focus and labels | The scoring UI case enters one invalid value. The picker must refuse the switch and expand the right card. Save must reveal its field. Repairing the field clears the message and updates the spoken total. |
-| Category and player controls | The UI checks the empty breakdown without disclosures, Add and Manage labels, trimmed and empty category names, both confirmation messages and Cancel, removal of the expanded card, player creation without Contacts, winner controls and saved co-winners. |
+| Category and player controls | The UI checks the empty breakdown without disclosures, Add and Manage labels, trimmed and empty category names, both confirmation messages and Cancel, removal of the expanded card, winner controls and saved co-winners. |
 | Legacy scores and repeated switches | `StoreTests.testScoringPersistence` decodes legacy JSON, saves and reopens both formats, and checks the active totals, winners and inactive text. It restores 32 and 37 after a rename, then checks 36 and 41 after removal. |
 | Player removal and re-entry | The same store test checks removal by entry ID, the retained roster and other scores on disk, a fresh entry with blank scores in both formats and no win, duplicate prevention and another reload. |
 

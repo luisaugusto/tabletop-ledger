@@ -83,10 +83,11 @@ final class HistoryOverviewUITests: XCTestCase {
         let recentRows = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "history-session-"))
             .allElementsBoundByIndex
+        let recentSnapshots = try recentRows.map { try $0.snapshot() }
         let expectedIdentifiers = sessions.prefix(3).map { "history-session-\($0.id.uuidString)" }
-        XCTAssertEqual(recentRows.map(\.identifier), expectedIdentifiers)
-        XCTAssertTrue(recentRows[0].label.hasSuffix("1 player"))
-        XCTAssertTrue(recentRows[1].label.hasSuffix("2 players"))
+        XCTAssertEqual(recentSnapshots.map(\.identifier), expectedIdentifiers)
+        XCTAssertTrue(recentSnapshots[0].label.hasSuffix("1 player"))
+        XCTAssertTrue(recentSnapshots[1].label.hasSuffix("2 players"))
         recentRows[0].tap()
 
         let detail = app.navigationBars[newest.game]
@@ -131,7 +132,7 @@ final class HistoryOverviewUITests: XCTestCase {
         XCTAssertTrue(profile.waitForExistence(timeout: 8))
 
         let allSessions = app.descendants(matching: .any).matching(identifier: "profile-all-sessions").firstMatch
-        for _ in 0..<6 where !allSessions.isHittable { app.swipeUp() }
+        for _ in 0..<6 where !allSessions.isHittable { app.swipeUp(velocity: .fast) }
         XCTAssertTrue(allSessions.isHittable)
         allSessions.tap()
         XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 8))

@@ -76,9 +76,10 @@ final class ProfileUITests: XCTestCase {
 
     func testAccessibilityTextShowsDatedWeeksAndSummary() throws {
         let app = try launch(journal: populatedJournal(), textSize: .accessibilityExtraExtraExtraLarge)
-        let played = app.buttons["profile.games-played"]
-        let companions = app.buttons["Played with"]
-        let rate = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Win rate")).firstMatch
+        let played = try app.buttons["profile.games-played"].snapshot()
+        let companions = try app.buttons["Played with"].snapshot()
+        let rate = try app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Win rate")).firstMatch.snapshot()
         XCTAssertEqual(played.label, "Games played")
         XCTAssertEqual(played.value as? String, "4")
         XCTAssertEqual(companions.value as? String, "2")
@@ -93,17 +94,42 @@ final class ProfileUITests: XCTestCase {
         assertWeeklyActivity(in: app, summary: "2 sessions over 12 weeks. 2 weeks with play. 1 session this week.")
 
         let weekRows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Week of "))
-        XCTAssertEqual(weekRows.count, 12)
-        XCTAssertEqual(weekRows.allElementsBoundByIndex.filter { $0.label.hasSuffix(", 0 sessions") }.count, 10)
-        XCTAssertEqual(weekRows.allElementsBoundByIndex.last?.label.hasSuffix(", 1 session"), true)
+        let weekLabels = weekRows.allElementsBoundByIndex.map(\.label)
+        XCTAssertEqual(weekLabels.count, 12)
+        XCTAssertEqual(weekLabels.filter { $0.hasSuffix(", 0 sessions") }.count, 10)
+        XCTAssertEqual(weekLabels.last?.hasSuffix(", 1 session"), true)
     }
 
-    func testEmptyProfileKeepsTheAllSessionsLink() throws {
+    func testEmptyProfileKeepsStatsAndNavigationAvailable() throws {
         let app = try launch(journal: JournalData(players: [me]))
         assertWeeklyActivity(in: app, summary: "0 sessions over 12 weeks. 0 weeks with play. 0 sessions this week.")
         XCTAssertTrue(app.staticTexts["No sessions in this period."].exists)
         XCTAssertTrue(profileElement("profile-most-played-game", in: app).label.contains("No games played yet"))
         XCTAssertTrue(profileElement("profile-most-played-with", in: app).label.contains("No shared sessions yet"))
+
+        let games = app.buttons["profile.games-played"]
+        XCTAssertTrue(games.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(games.value as? String, "0")
+        games.tap()
+        let gameList = app.navigationBars["Games Played"]
+        XCTAssertTrue(gameList.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["No games yet"].exists)
+        XCTAssertTrue(app.staticTexts["Games appear here after you log a session."].exists)
+        captureEvidence("GH28-Empty-Games", screenshot: app.screenshot())
+        gameList.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars[me.name].waitForExistence(timeout: 8))
+
+        let companions = app.buttons["Played with"]
+        XCTAssertTrue(app.tabBars.buttons["Me"].isSelected)
+        XCTAssertTrue(app.staticTexts["Your stats"].exists)
+        XCTAssertTrue(companions.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertEqual(companions.label, "Played with")
+        XCTAssertEqual(companions.value as? String, "0")
+        companions.tap()
+        XCTAssertTrue(app.navigationBars["Players"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.tabBars.buttons["Players"].isSelected)
+        XCTAssertTrue(app.staticTexts["Your gaming circle"].exists)
+        openMe(in: app)
 
         let link = profileElement("profile-all-sessions", in: app)
         reveal(link, in: app)
@@ -130,16 +156,24 @@ final class ProfileUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Log game"].isHittable)
         let share = app.buttons["Share analytics"]
         let skip = app.buttons["Skip for now"]
-        for control in [app.links["Privacy Policy"], share, skip] {
-            XCTAssertTrue(control.isHittable)
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+        let policy = app.links["Privacy Policy"]
+        XCTAssertTrue(policy.isHittable)
+        XCTAssertTrue(share.isHittable)
+        XCTAssertTrue(skip.isHittable)
+        let policyFrame = policy.frame
+        let shareFrame = share.frame
+        let skipFrame = skip.frame
+        let titleFrame = title.frame
+        let appFrame = app.frame
+        for frame in [policyFrame, shareFrame, skipFrame] {
+            XCTAssertGreaterThanOrEqual(frame.height, 44)
         }
-        XCTAssertLessThan(skip.frame.maxY, title.frame.minY)
-        XCTAssertLessThanOrEqual(title.frame.minY - skip.frame.maxY, 24)
-        XCTAssertLessThanOrEqual(app.frame.maxY - share.frame.maxY, 64)
-        XCTAssertGreaterThan(skip.frame.minX, app.frame.midX)
-        XCTAssertGreaterThan(share.frame.width, skip.frame.width)
-        XCTAssertGreaterThan(share.frame.height, skip.frame.height)
+        XCTAssertLessThan(skipFrame.maxY, titleFrame.minY)
+        XCTAssertLessThanOrEqual(titleFrame.minY - skipFrame.maxY, 24)
+        XCTAssertLessThanOrEqual(appFrame.maxY - shareFrame.maxY, 64)
+        XCTAssertGreaterThan(skipFrame.minX, appFrame.midX)
+        XCTAssertGreaterThan(shareFrame.width, skipFrame.width)
+        XCTAssertGreaterThan(shareFrame.height, skipFrame.height)
         try app.performAccessibilityAudit()
         share.tap()
         XCTAssertTrue(title.waitForNonExistence(timeout: 8))

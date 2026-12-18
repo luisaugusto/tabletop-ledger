@@ -13,32 +13,35 @@ final class GamesPlayedUITests: XCTestCase {
         app.tabBars.buttons["Me"].tap()
         XCTAssertTrue(profileLink.waitForExistence(timeout: 5))
         XCTAssertEqual(profileLink.value as? String, "7")
-        attach("GH28-Profile", from: app)
+        captureEvidence("GH28-Profile", screenshot: app.screenshot())
         profileLink.tap()
 
         let games = app.navigationBars["Games Played"]
         XCTAssertTrue(games.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["4 titles"].exists)
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "game."))
-        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label),
+        let gameRows = try rows.allElementsBoundByIndex.map { try $0.snapshot() }
+        XCTAssertEqual(gameRows.map(\.label),
                        ["Amber Canal", "Glacier Loom", "Moonseed Post", "Quartz Bridge"])
+        XCTAssertEqual(gameRows.map(\.identifier),
+                       ["game.amber canal", "game.glacier loom", "game.moonseed post", "game.quartz bridge"])
+        XCTAssertEqual(gameRows.compactMap { $0.value as? String },
+                       ["1 session, 100% win rate", "5 sessions, 67% win rate",
+                        "2 sessions, No decided sessions", "1 session, 0% win rate"])
         let glacier = app.buttons["game.glacier loom"]
-        XCTAssertEqual(app.buttons["game.amber canal"].value as? String, "1 session, 100% win rate")
-        XCTAssertEqual(glacier.value as? String, "5 sessions, 67% win rate")
-        XCTAssertEqual(app.buttons["game.moonseed post"].value as? String, "2 sessions, No decided sessions")
-        XCTAssertEqual(app.buttons["game.quartz bridge"].value as? String, "1 session, 0% win rate")
-        attach("GH28-Games-Played", from: app)
+        captureEvidence("GH28-Games-Played", screenshot: app.screenshot())
         glacier.tap()
 
         let history = app.navigationBars["Glacier Loom"]
         XCTAssertTrue(history.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["5 sessions, 67% win rate"].exists)
         let sessions = app.buttons.matching(identifier: "game-session").allElementsBoundByIndex
-        XCTAssertEqual(sessions.map(\.label), ["Jul 25, 2025", "Jul 20, 2025", "Jul 18, 2025", "Jul 12, 2025", "Jul 8, 2025"])
-        XCTAssertEqual(sessions.compactMap { $0.value as? String }, [
+        let sessionRows = try sessions.map { try $0.snapshot() }
+        XCTAssertEqual(sessionRows.map(\.label), ["Jul 25, 2025", "Jul 20, 2025", "Jul 18, 2025", "Jul 12, 2025", "Jul 8, 2025"])
+        XCTAssertEqual(sessionRows.compactMap { $0.value as? String }, [
             "3 players, Win", "2 players, Loss", "2 players, No winner recorded", "2 players, Shared win", "1 player, Winner recorded"
         ])
-        attach("GH28-Game-History", from: app)
+        captureEvidence("GH28-Game-History", screenshot: app.screenshot())
         sessions[0].tap()
 
         let detail = app.navigationBars["Glacier Loom"]
@@ -48,7 +51,7 @@ final class GamesPlayedUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["47"].exists)
         XCTAssertTrue(app.staticTexts["Pax Hollow"].exists)
         XCTAssertTrue(app.staticTexts["Finished the ice circuit."].exists)
-        attach("GH28-Session-Detail", from: app)
+        captureEvidence("GH28-Session-Detail", screenshot: app.screenshot())
 
         detail.buttons.firstMatch.tap()
         XCTAssertTrue(history.waitForExistence(timeout: 5))
@@ -57,20 +60,6 @@ final class GamesPlayedUITests: XCTestCase {
         XCTAssertTrue(games.waitForExistence(timeout: 5))
         games.buttons.firstMatch.tap()
         XCTAssertTrue(profileLink.waitForExistence(timeout: 5))
-    }
-
-    func testEmptyLedgerStillOpensGamesPlayed() throws {
-        let app = try launch(with: JournalData())
-        app.tabBars.buttons["Me"].tap()
-        let profileLink = app.buttons["profile.games-played"]
-        XCTAssertTrue(profileLink.waitForExistence(timeout: 5))
-        XCTAssertEqual(profileLink.value as? String, "0")
-        profileLink.tap()
-
-        XCTAssertTrue(app.navigationBars["Games Played"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["No games yet"].exists)
-        XCTAssertTrue(app.staticTexts["Games appear here after you log a session."].exists)
-        attach("GH28-Empty-Games", from: app)
     }
 
     func testAccessibilityTextSizeKeepsLongTitlesAndRowDetailsReadable() throws {
@@ -84,7 +73,7 @@ final class GamesPlayedUITests: XCTestCase {
 
         let game = app.buttons["game.the winter survey of the floating harbors"]
         XCTAssertTrue(game.waitForExistence(timeout: 5))
-        attach("GH28-Games-Played-Accessibility", from: app)
+        captureEvidence("GH28-Games-Played-Accessibility", screenshot: app.screenshot())
         XCTAssertGreaterThan(game.frame.height, 150)
         XCTAssertEqual(game.label, title)
         XCTAssertEqual(game.value as? String, "1 session, No decided sessions")
@@ -92,7 +81,7 @@ final class GamesPlayedUITests: XCTestCase {
 
         let row = app.buttons["game-session"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        attach("GH28-Game-History-Accessibility", from: app)
+        captureEvidence("GH28-Game-History-Accessibility", screenshot: app.screenshot())
         XCTAssertGreaterThan(row.frame.height, 120)
         XCTAssertEqual(row.value as? String, "1 player, No winner recorded")
         row.tap()
@@ -100,7 +89,7 @@ final class GamesPlayedUITests: XCTestCase {
         let detail = app.navigationBars[title]
         XCTAssertTrue(detail.buttons["session-actions"].waitForExistence(timeout: 5))
         XCTAssertEqual(detail.staticTexts[title].label, title)
-        attach("GH83-Session-Detail-Long-Title", from: app)
+        captureEvidence("GH83-Session-Detail-Long-Title", screenshot: app.screenshot())
     }
 
     func testHistoryUpdatesWhenTheLastSessionChangesTitle() throws {
@@ -139,7 +128,7 @@ final class GamesPlayedUITests: XCTestCase {
         XCTAssertTrue(history.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["No sessions for this game"].exists)
         XCTAssertTrue(app.staticTexts["Sessions with this title will appear here."].exists)
-        attach("GH28-Empty-History", from: app)
+        captureEvidence("GH28-Empty-History", screenshot: app.screenshot())
 
         history.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["game.thimble reef relay"].waitForExistence(timeout: 5))
@@ -153,13 +142,6 @@ final class GamesPlayedUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Me"].waitForExistence(timeout: 10))
         return app
-    }
-
-    private func attach(_ name: String, from app: XCUIApplication) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     private func populatedJournal() -> JournalData {
@@ -188,5 +170,17 @@ final class GamesPlayedUITests: XCTestCase {
             session("glacier loom", 8, [friendWin]),
             session("Amber Canal", 10, [myWin])
         ])
+    }
+}
+
+@MainActor
+extension XCTestCase {
+    // These are for on-demand visual review, separate from XCTest failure diagnostics.
+    func captureEvidence(_ name: String, screenshot: @autoclosure () -> XCUIScreenshot) {
+        guard ProcessInfo.processInfo.environment["LEDGER_UI_EVIDENCE_SCREENSHOTS"] == "1" else { return }
+        let attachment = XCTAttachment(screenshot: screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

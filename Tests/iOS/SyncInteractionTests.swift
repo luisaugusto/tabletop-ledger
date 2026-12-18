@@ -95,7 +95,8 @@ final class FirstSaveSyncTests: XCTestCase {
         app.buttons["Enable iCloud Sync"].tap()
         let problem = app.staticTexts["iCloud sign-in needed"]
         XCTAssertTrue(problem.appears(within: 8))
-        XCTAssertFalse(app.buttons["Not now"].exists)
+        XCTAssertTrue(app.buttons["Not now"].waitForNonExistence(timeout: 5),
+                      "The outgoing sync offer should disappear after the recovery message appears")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Me → Settings → iCloud Sync")).firstMatch.exists)
         capture("unavailable")
         app.buttons["Done"].tap()

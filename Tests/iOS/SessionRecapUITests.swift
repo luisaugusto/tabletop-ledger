@@ -82,9 +82,6 @@ final class SessionRecapUITests: XCTestCase {
         assertSessionDetail(session.game, in: app)
         XCTAssertTrue(app.staticTexts["No score"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["72"].exists)
-        openPreview(in: app)
-        XCTAssertFalse(app.switches["include-session-photo"].exists)
-        app.buttons["close-recap-preview"].tap()
         assertBackReturnsToHistory(sessionCount: 2, in: app)
 
         let logGame = app.buttons["Log game"]
@@ -345,6 +342,7 @@ final class SessionRecapUITests: XCTestCase {
         app.buttons["Save and preview"].tap()
         XCTAssertTrue(app.buttons["share-recap-image"].wait(for: \.isHittable, toEqual: true, timeout: 12))
         XCTAssertTrue(app.images["recap-preview-image"].label.contains("Hazel. 81. Winner."))
+        XCTAssertFalse(app.switches["include-session-photo"].exists, "No photo to opt into on this recap")
         app.buttons["close-recap-preview"].tap()
         assertSessionDetail(session.game, in: app)
         app.returnToHistoryFromSession()

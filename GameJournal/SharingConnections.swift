@@ -202,7 +202,7 @@ extension CloudKitSessionSharing {
         published.matches = nil
         guard journal.syncAccount == nil || journal.syncAccount == Self.opaqueKey([account.recordName]),
               journal.data.players.contains(where: { $0.id == nomination.playerID && !$0.isMe }),
-              published == (published.rowIDs == nil ? draft.recap : draft.recap(for: share.recordID)),
+              published == (published.rowIDs == nil ? draft.recap : draft.recap(for: share.recordID)).updating(recap),
               let proposal = recap.proposal, proposal.id == nomination.id,
               proposal.recipient == nomination.recipient, recap.players.indices.contains(proposal.row),
               recap.connectionOffer == nomination.connection?.offer,

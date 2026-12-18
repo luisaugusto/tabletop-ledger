@@ -231,8 +231,8 @@ struct SharedRecapCard: View {
 
             VStack(alignment: .leading, spacing: linking == nil ? 9 : 10) {
                 Text("Players & scores").font(.headline).foregroundStyle(Theme.forest).accessibilityAddTraits(.isHeader)
-                ForEach(recap.players.indices, id: \.self) { index in
-                    if index > 0 { Divider().accessibilityHidden(true) }
+                RecapScores(players: recap.players, categories: recap.breakdown,
+                            spacing: linking == nil ? 9 : 10) { index in
                     if let linking {
                         linkedScoreRow(recap.players[index], at: index, linking: linking)
                     } else {
@@ -590,5 +590,106 @@ private struct ParticipationCard: View {
                 failed = true
             }
         }
+    }
+}
+
+/// Reuse each screen's existing winner, score and linking controls in both layouts.
+struct RecapScores<Row: View>: View {
+    typealias Category = SharedSessionRecap.Category
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let players: [SharedSessionRecap.PlayerScore]
+    let categories: [Category]?
+    let spacing: CGFloat
+    @ViewBuilder let row: (Int) -> Row
+
+    var body: some View {
+        if let categories, !categories.isEmpty, !players.isEmpty,
+           categories.allSatisfy({ $0.points.count == players.count }) {
+            VStack(alignment: .leading, spacing: spacing) {
+                if typeSize.isAccessibilitySize {
+                    summaries(details: categories)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        VStack(alignment: .leading, spacing: spacing) {
+                            summaries(details: [])
+                            Divider()
+                            Text("Score breakdown").font(.headline).foregroundStyle(Theme.forest)
+                                .accessibilityAddTraits(.isHeader)
+                            table(categories)
+                        }
+                        summaries(details: categories)
+                    }
+                }
+                if categories.contains(where: { $0.points.contains(nil) }) {
+                    Text("—  No score entered").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            summaries(details: [])
+        }
+    }
+
+    private func summaries(details: [Category]) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(players.indices, id: \.self) { index in
+                if index > 0 { Divider().accessibilityHidden(true) }
+                row(index)
+                if !details.isEmpty {
+                    VStack(alignment: .leading, spacing: 7) {
+                        ForEach(details.indices, id: \.self) { offset in
+                            let category = details[offset]
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(verbatim: category.name).fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                Text(category.points[index].map(String.init) ?? "—").monospacedDigit()
+                                    .layoutPriority(1)
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(label(index, category.name, category.points[index].map(String.init)))
+                        }
+                    }
+                    .font(.subheadline)
+                }
+            }
+        }
+    }
+
+    private func label(_ index: Int, _ category: String, _ score: String?) -> Text {
+        Text(verbatim: [players[index].displayName, category, score ?? String(localized: "No score entered")]
+            .joined(separator: ", "))
+    }
+
+    private func table(_ categories: [Category]) -> some View {
+        Grid(alignment: .trailing, horizontalSpacing: 14, verticalSpacing: 10) {
+            GridRow {
+                Text("Category").gridColumnAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(players.indices, id: \.self) { index in
+                    Text(verbatim: players[index].displayName)
+                }
+            }
+            .fontWeight(.semibold).foregroundStyle(Theme.forest)
+            ForEach(categories.indices, id: \.self) { offset in
+                let category = categories[offset]
+                Divider().gridCellUnsizedAxes(.horizontal)
+                GridRow {
+                    Text(verbatim: category.name)
+                    ForEach(players.indices, id: \.self) { index in
+                        let value = category.points[index].map(String.init)
+                        Text(value ?? "—").accessibilityLabel(label(index, category.name, value))
+                    }
+                }
+            }
+            Divider().overlay(Theme.forest).gridCellUnsizedAxes(.horizontal)
+            GridRow {
+                Text("Total")
+                ForEach(players.indices, id: \.self) { index in
+                    let value = players[index].score
+                    Text(value ?? "—").accessibilityLabel(label(index, String(localized: "Total"), value))
+                }
+            }
+            .font(.headline).foregroundStyle(Theme.forest)
+        }
+        .font(.subheadline).monospacedDigit()
     }
 }

@@ -114,6 +114,52 @@ final class ScoringUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Ellis Reed"].value as? String, "Collapsed, total No score")
     }
 
+    func testReadOnlyScorecard() throws {
+        let players = [Player(name: "Ivy", isMe: true), Player(name: "Sol"), Player(name: "Ren")]
+        let base = ScoreCategory(name: "Routes")
+        let extra = ScoreCategory(name: "Adjustments")
+        let session = GameSession(game: "Willow Run", entries: [
+            Entry(playerID: players[0].id, isWinner: true, subtotals: [base.id: "24", extra.id: "-2"]),
+            Entry(playerID: players[1].id, subtotals: [base.id: "18", extra.id: "0"]),
+            Entry(playerID: players[2].id, subtotals: [base.id: "21"])
+        ], scoreFormat: .breakdown, scoreCategories: [base, extra])
+        let seed = try JSONEncoder().encode(JournalData(players: players, sessions: [session]))
+        let app = launch(seed: String(decoding: seed, as: UTF8.self))
+        defer { app.terminate() }
+        reopen(app)
+        openSession(session, in: app)
+        let detail = app.scrollViews["session-detail-scroll"]
+        for label in ["Ivy, Adjustments, -2", "Sol, Adjustments, 0", "Ren, Adjustments, No score entered"] {
+            XCTAssertTrue(detail.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch.exists)
+        }
+    }
+
+    func testReceivedScorecard() throws {
+        let players = ["Ivy", "Sol", "Ren", "Max", "Jo", "Lin"].map { Player(name: $0) }
+        let routes = ScoreCategory(name: "Forest paths and connecting routes")
+        let bonus = ScoreCategory(name: "Bonus")
+        let entries = players.enumerated().map { index, player in
+            Entry(playerID: player.id, isWinner: index < 2,
+                  subtotals: [routes.id: index < 2 ? "30" : "22", bonus.id: index == 2 ? "" : "4"])
+        }
+        let session = GameSession(game: "Willow Run", entries: entries, scoreFormat: .breakdown,
+                                  scoreCategories: [routes, bonus])
+        let owner = JournalData(players: players, sessions: [session])
+        let app = XCUIApplication()
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL"] = "temporary"
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"] = UUID().uuidString
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITATION"] = "1"
+        app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITED_GROUP"] = try JSONEncoder().encode(owner).base64EncodedString()
+        app.launch()
+        defer { app.terminate() }
+        let accept = app.alerts["Session invitation"].buttons["Accept invitation"]
+        XCTAssertTrue(accept.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        accept.tap()
+        XCTAssertTrue(app.staticTexts["shared-game"].waitForExistence(timeout: 10))
+        let label = NSPredicate(format: "label == %@", "Ren, Bonus, No score entered")
+        XCTAssertTrue(app.descendants(matching: .any).matching(label).firstMatch.exists)
+    }
+
     private func addCategory(in app: XCUIApplication) {
         let categories = openCategories(in: app)
         enter(" Base ", into: app.textFields["New category name"], in: app)

@@ -464,8 +464,8 @@ struct SessionShareDraft {
             var preview = recap
             preview.photoIDs = nil
             preview.matches = nil
-            let needsRows = recap.rowIDs == nil && draft.source.canReplace(previous) && preview == draft.recap
-            var published = newer || needsRows ? draft.recap(for: shareID) : recap
+            let needsRows = recap.rowIDs == nil && draft.source.canReplace(previous) && preview == draft.recap.updating(recap)
+            var published = newer || needsRows ? draft.recap(for: shareID).updating(recap) : recap
             if !Self.hasInvitees(share) {
                 published.matches = nil
             } else if draft.source.canReplace(previous), published.rowIDs == draft.recap(for: shareID).rowIDs {
@@ -1282,6 +1282,7 @@ extension CloudKitSessionSharing {
             var recap = guest.recap(from: draft.recap(for: shareID), session: session)
             recap.photoIDs = stamp.gallery?.tokens
             let old = try records[id.recordName].map(Self.recap(from:))
+            recap = recap.updating(old)
             if let active = matchKeys[guest.id] {
                 recap.updateMatches(from: old?.matches, eligible: eligible, active: active, group: true)
             }

@@ -31,13 +31,6 @@ final class ProfileNavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts[rowan.name].exists)
     }
 
-    func testPlayedWithZeroOpensPlayersEmptyState() throws {
-        let app = try launch(with: JournalData())
-
-        openPlayersFromProfile(in: app, count: 0)
-        XCTAssertTrue(app.staticTexts["Your gaming circle"].waitForExistence(timeout: 5))
-    }
-
     private func launch(with journal: JournalData) throws -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()

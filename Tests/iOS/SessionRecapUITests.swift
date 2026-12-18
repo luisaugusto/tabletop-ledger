@@ -82,9 +82,6 @@ final class SessionRecapUITests: XCTestCase {
         assertSessionDetail(session.game, in: app)
         XCTAssertTrue(app.staticTexts["No score"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["72"].exists)
-        openPreview(in: app)
-        XCTAssertFalse(app.switches["include-session-photo"].exists)
-        app.buttons["close-recap-preview"].tap()
         assertBackReturnsToHistory(sessionCount: 2, in: app)
 
         let logGame = app.buttons["Log game"]
@@ -250,12 +247,13 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
-    private func firstShare(connected: Bool = false) throws -> (XCUIApplication, GameSession) {
+    private func firstShare(connected: Bool = false, coWinners: Bool = false) throws -> (XCUIApplication, GameSession) {
         let roster = JournalData().players + [Player(name: "Briar"), Player(name: "Finch"), Player(name: "Robin")]
-        let entries = zip(roster, ["81", "76", "70", "69"]).enumerated().map { index, pair in
-            Entry(playerID: pair.0.id, score: pair.1, isWinner: index == 0)
+        let entries = zip(roster, ["81", coWinners ? "81" : "76", "70", "69"]).enumerated().map { index, pair in
+            Entry(playerID: pair.0.id, score: pair.1, isWinner: index == 0 || (coWinners && index == 1))
         }
-        let session = GameSession(game: "Cedar Crossing", entries: entries)
+        let session = GameSession(game: "Cedar Crossing", entries: entries,
+                                  notes: coWinners ? "Synthetic private rematch notes" : "")
         var sessions = [session]
         if connected {
             sessions.insert(GameSession(game: "Pine Valley", date: .now.addingTimeInterval(-86400),
@@ -269,13 +267,13 @@ final class SessionRecapUITests: XCTestCase {
 
     private func openInvitationPreview(in app: XCUIApplication) {
         let preview = app.buttons["preview-invitation"]
-        XCTAssertTrue(preview.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(preview.becomesHittable(within: 8))
         preview.tap()
-        XCTAssertTrue(app.navigationBars["What they’ll see"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["What they’ll see"].appears(within: 5))
     }
 
     func testFirstInviteUsesSavedNameInPreviewsAndRecipientJournal() throws {
-        let (app, session) = try firstShare()
+        let (app, session) = try firstShare(coWinners: true)
         let hostID = try XCTUnwrap(app.launchEnvironment["TABLETOP_LEDGER_TEST_JOURNAL_ID"])
         app.buttons["invite-to-session"].tap()
         let change = app.buttons["Change name"]
@@ -295,9 +293,17 @@ final class SessionRecapUITests: XCTestCase {
         capture("issue-204-edit-name")
         save.tap()
 
+        let create = app.buttons["group-invitations"]
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        XCTAssertFalse(create.isEnabled)
         openInvitationPreview(in: app)
-        let row = app.descendants(matching: .any).matching(identifier: "shared-score-row-0").firstMatch
+        let preview = app.scrollViews["invitation-preview"]
+        XCTAssertEqual(preview.staticTexts["shared-game"].label, session.game)
+        let row = preview.descendants(matching: .any).matching(identifier: "shared-score-row-0").firstMatch
         XCTAssertTrue(row.label.contains("1. Sage"))
+        XCTAssertTrue(row.label.contains("81"))
+        XCTAssertTrue(row.label.contains("Co-winner"))
+        XCTAssertFalse(preview.staticTexts[session.notes].exists, "Private notes must not appear in the invitation preview")
         capture("issue-204-invite")
         app.navigationBars["What they’ll see"].buttons.firstMatch.tap()
         let close = app.navigationBars["Invite to session"].buttons.firstMatch
@@ -306,7 +312,7 @@ final class SessionRecapUITests: XCTestCase {
         assertSessionDetail(session.game, in: app)
         XCTAssertTrue(app.staticTexts["Sage"].exists)
         openPreview(in: app)
-        XCTAssertTrue(app.images["recap-preview-image"].label.contains("Sage. 81. Winner."))
+        XCTAssertTrue(app.images["recap-preview-image"].label.contains("Sage. 81. Co-winner."))
         capture("issue-204-image")
         app.terminate()
 
@@ -336,6 +342,7 @@ final class SessionRecapUITests: XCTestCase {
         app.buttons["Save and preview"].tap()
         XCTAssertTrue(app.buttons["share-recap-image"].wait(for: \.isHittable, toEqual: true, timeout: 12))
         XCTAssertTrue(app.images["recap-preview-image"].label.contains("Hazel. 81. Winner."))
+        XCTAssertFalse(app.switches["include-session-photo"].exists, "No photo to opt into on this recap")
         app.buttons["close-recap-preview"].tap()
         assertSessionDetail(session.game, in: app)
         app.returnToHistoryFromSession()
@@ -409,33 +416,10 @@ final class SessionRecapUITests: XCTestCase {
                                   winners: [0, 1], photo: boardPhoto())
         let app = try launch(journalWith: [session], analytics: "consent")
         let skip = app.buttons["Skip for now"]
-        XCTAssertTrue(skip.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(skip.becomesHittable(within: 10))
         skip.tap()
         XCTAssertTrue(skip.waitForNonExistence(timeout: 8))
         openSavedSession(session, in: app)
-
-        let invite = app.descendants(matching: .any).matching(identifier: "invite-to-session").firstMatch
-        for _ in 0..<3 where !invite.isHittable { app.swipeUp() }
-        XCTAssertTrue(invite.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        invite.tap()
-        let invitationPreview = app.navigationBars["Invite to session"]
-        XCTAssertTrue(invitationPreview.waitForExistence(timeout: 8))
-        XCTAssertFalse(app.buttons["group-invitations"].isEnabled)
-        app.buttons["preview-invitation"].tap()
-        let recapPreview = app.navigationBars["What they’ll see"]
-        XCTAssertTrue(recapPreview.waitForExistence(timeout: 5))
-        // The presenting session still contains its private notes behind the sheet.
-        let preview = app.scrollViews["invitation-preview"]
-        XCTAssertEqual(preview.staticTexts["shared-game"].label, session.game)
-        let firstScore = preview.descendants(matching: .any).matching(identifier: "shared-score-row-0").firstMatch
-        XCTAssertTrue(firstScore.label.contains(players[0].name))
-        XCTAssertTrue(firstScore.label.contains("72"))
-        XCTAssertTrue(firstScore.label.contains("Co-winner"))
-        XCTAssertFalse(preview.staticTexts[session.notes].exists)
-        recapPreview.buttons.firstMatch.tap()
-        XCTAssertTrue(invitationPreview.waitForExistence(timeout: 5))
-        invitationPreview.buttons.firstMatch.tap()
-        assertSessionDetail(session.game, in: app)
 
         tapSessionAction("Share recap", in: app)
         let image = app.images["recap-preview-image"]
@@ -444,13 +428,13 @@ final class SessionRecapUITests: XCTestCase {
         let summary = "Mosslight Routes. Arden Pike. 72. Co-winner. Wren Bramble-Northwind Hollowell. 72. Co-winner. Sorrel Lane. 65. Mika Flint. No score."
         XCTAssertTrue(image.wait(for: \.label, toEqual: "\(summary) Session photo excluded", timeout: 12),
                       "Expected the rendered recap with its complete photo-off summary")
-        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        XCTAssertTrue(share.becomesHittable(within: 12))
         XCTAssertEqual(includePhoto.value as? String, "0")
 
         // SwiftUI may expose the native switch inside the accessibility row.
         let photoSwitch = includePhoto.switches.firstMatch
         let toggleControl = photoSwitch.exists ? photoSwitch : includePhoto
-        XCTAssertTrue(toggleControl.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(toggleControl.becomesHittable(within: 8))
         toggleControl.tap()
         let photoEnabled = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", "1"), object: includePhoto
@@ -463,7 +447,7 @@ final class SessionRecapUITests: XCTestCase {
         let shareSheet = app.otherElements["ShareSheet.RemoteContainerView"].firstMatch
         XCTAssertTrue(shareSheet.waitForExistence(timeout: 12), "Expected the native iOS share sheet")
         dismissShareSheet(shareSheet, in: app)
-        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected the preview after cancelling the share sheet")
+        XCTAssertTrue(share.becomesHittable(within: 8), "Expected the preview after cancelling the share sheet")
         XCTAssertEqual(includePhoto.value as? String, "1")
         XCTAssertTrue(image.label.hasSuffix(". Session photo included"))
 
@@ -485,7 +469,7 @@ final class SessionRecapUITests: XCTestCase {
         // Launch replaces the running app and verifies the existing scratch file.
         app.launchEnvironment["TABLETOP_LEDGER_VERIFY_JOURNAL"] = "1"
         app.launch()
-        XCTAssertTrue(historyRow(for: session, in: app).wait(for: \.isHittable, toEqual: true, timeout: 15),
+        XCTAssertTrue(historyRow(for: session, in: app).becomesHittable(within: 15),
                       "Expected the seed session after the app verified the saved journal bytes")
         XCTAssertFalse(app.staticTexts["Share analytics?"].exists)
     }
@@ -509,10 +493,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func captureInbox(_ state: String, issue: Int = 120) {
-        let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        image.name = "issue-\(issue)-\(state)"
-        image.lifetime = .keepAlways
-        add(image)
+        captureEvidence("issue-\(issue)-\(state)", screenshot: XCUIScreen.main.screenshot())
     }
 
     private func connectionInbox(_ side: String, large: Bool = false) throws -> XCUIApplication {
@@ -692,10 +673,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func captureRequest(_ state: String) {
-        let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        image.name = "issue-228-\(state)"
-        image.lifetime = .keepAlways
-        add(image)
+        captureEvidence("issue-228-\(state)", screenshot: XCUIScreen.main.screenshot())
     }
 
     func testGuestReviewsDefersSendsAndWithdrawsFromInbox() throws {
@@ -797,10 +775,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func capturePlayerRequest(_ state: String) {
-        let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        image.name = "issue-223-\(state)"
-        image.lifetime = .keepAlways
-        add(image)
+        captureEvidence("issue-223-\(state)", screenshot: XCUIScreen.main.screenshot())
     }
 
     private func openGuestMatch(_ mode: String) throws -> XCUIApplication {
@@ -1269,9 +1244,9 @@ final class SessionRecapUITests: XCTestCase {
         app.tabBars.buttons["History"].tap()
         XCTAssertTrue(app.buttons["See all 2 sessions"].waitForExistence(timeout: 8))
         XCTAssertFalse(recent.exists)
-        app.launchEnvironment["TABLETOP_LEDGER_TEST_INVITATION"] = nil
-        app.launch()
-        XCTAssertTrue(app.buttons["See all 2 sessions"].waitForExistence(timeout: 15))
+        // The hosted received-session lifecycle test verifies exact journal
+        // bytes and retries with the same recap. Relaunching with the invitation
+        // fixture disabled just renders the same two private rows again.
     }
 
     private func groupJournal() -> JournalData {
@@ -1495,7 +1470,8 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertEqual(first.label, shared)
         XCTAssertEqual(second.label, copied)
 
-        // After the scripted results, use the system sheet with the synthetic URL.
+        // Keep one real system activity for the URL. The scripted cancellation
+        // above runs the same completion handler without presenting a second sheet.
         first.tap()
         let sheet = app.otherElements["ShareSheet.RemoteContainerView"].firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 12))
@@ -1506,11 +1482,6 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertTrue(first.label.contains("Link copied"))
         XCTAssertFalse(first.label.contains("Link shared"))
-        XCTAssertEqual(second.label, copied)
-        second.tap()
-        XCTAssertTrue(sheet.waitForExistence(timeout: 12))
-        dismissShareSheet(sheet, in: app)
-        XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertEqual(second.label, copied)
         XCTAssertTrue(third.label.contains("Share invitation"))
 
@@ -1570,12 +1541,12 @@ final class SessionRecapUITests: XCTestCase {
 
     private func showInvitations(in app: XCUIApplication) {
         let manage = app.buttons["invite-to-session"]
-        XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(manage.becomesHittable(within: 8))
         manage.tap()
         let send = app.buttons["show-invitation-links"]
-        XCTAssertTrue(send.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(send.becomesHittable(within: 5))
         send.tap()
-        XCTAssertTrue(app.navigationBars["Private links"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Private links"].appears(within: 5))
     }
 
     private func mixedInvitations(accepted: Bool, guestRequest: Bool = false) throws -> XCUIApplication {
@@ -1609,11 +1580,11 @@ final class SessionRecapUITests: XCTestCase {
         let review = app.buttons["group-invitations"]
         app.buttons["add-group-guest"].tap()
         let viewer = app.textFields["group-email"]
-        XCTAssertTrue(viewer.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(viewer.becomesHittable(within: 5))
         viewer.tap()
         viewer.typeText("reed@example.org")
         app.buttons["save-group-guest"].tap()
-        XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(review.becomesHittable(within: 5))
         XCTAssertTrue(review.label.contains("1 invitation"))
     }
 
@@ -1844,24 +1815,20 @@ final class SessionRecapUITests: XCTestCase {
         let first = app.buttons["group-guest-0"]
         let second = app.buttons["group-guest-1"]
         let done = app.buttons["save-player-suggestion"]
-        tap(first)
-        XCTAssertFalse(app.buttons["group-player-0"].exists)
-        tap(app.buttons["group-player-1"])
-        tap(done)
-        tap(second)
-        let reserved = app.buttons["group-player-1"]
-        XCTAssertTrue(reserved.waitForExistence(timeout: 5))
-        XCTAssertFalse(reserved.isEnabled)
-        XCTAssertTrue(reserved.label.contains("Reserved for elm@example.com"))
-        tap(app.buttons["group-player-2"])
-        capture("issue-193-picker")
-        tap(done)
+        // The first two suggestions were already saved when the links were
+        // created. Assert that directly before making a meaningful correction.
         XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertTrue(first.label.contains("2. Robin · Score 87"))
         XCTAssertTrue(second.label.contains("3. Robin · Score 72"))
-        capture("issue-193-recipients")
         XCTAssertFalse(second.label.contains("Accepted") || second.label.contains("Pending"))
+        capture("issue-193-recipients")
         tap(second)
+        let reserved = app.buttons["group-player-1"]
+        XCTAssertTrue(reserved.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["group-player-0"].exists)
+        XCTAssertFalse(reserved.isEnabled)
+        XCTAssertTrue(reserved.label.contains("Reserved for elm@example.com"))
+        capture("issue-193-picker")
         tap(app.buttons["group-player-3"])
         tap(done)
         let change = app.buttons["confirm-player-change"]
@@ -1967,11 +1934,7 @@ final class SessionRecapUITests: XCTestCase {
             XCTAssertEqual(element.value as? String, expected, line: line)
         }
         func captureState(_ name: String) {
-            let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation,
-                                      uniformTypeIdentifier: "public.png")
-            image.name = "link-\(name)"
-            image.lifetime = .keepAlways
-            add(image)
+            captureEvidence("link-\(name)", screenshot: XCUIScreen.main.screenshot())
         }
 
         tap(app.alerts["Session invitation"].buttons["Accept invitation"])
@@ -2194,10 +2157,7 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func capture(_ name: String) {
-        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        image.name = name
-        image.lifetime = .keepAlways
-        add(image)
+        captureEvidence(name, screenshot: XCUIScreen.main.screenshot())
     }
 
     private func dismissShareSheet(_ shareSheet: XCUIElement, in app: XCUIApplication,
@@ -2207,7 +2167,10 @@ final class SessionRecapUITests: XCTestCase {
         let close = shareSheet.buttons.matching(NSPredicate(
             format: "identifier == %@ OR label == %@", "header.closeButton", "Close"
         )).firstMatch
-        if close.wait(for: \.isHittable, toEqual: true, timeout: 5) {
+        let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
+        // Popovers don't have a Close button. Don't spend the Close timeout
+        // when the system has already made their dismissal overlay available.
+        if close.isHittable || (!dismissRegion.exists && close.wait(for: \.isHittable, toEqual: true, timeout: 5)) {
             close.tap()
             if shareSheet.waitForNonExistence(timeout: 4) { return }
         }
@@ -2215,7 +2178,6 @@ final class SessionRecapUITests: XCTestCase {
         // The system can present the share UI as a popover with no Close
         // button. Tap its dismissal overlay above the live popover frame.
         // Retry the gesture once if it arrives during the presentation animation.
-        let dismissRegion = app.otherElements["PopoverDismissRegion"].firstMatch
         for fraction in [0.70, 0.40] {
             guard shareSheet.exists, dismissRegion.exists else { break }
             // The iPad dismissal region can extend a full screen off each edge.
@@ -2283,7 +2245,7 @@ final class SessionRecapUITests: XCTestCase {
 
     private func openSavedSession(_ session: GameSession, in app: XCUIApplication) {
         let saved = historyRow(for: session, in: app)
-        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 15), "Expected the saved session in History")
+        XCTAssertTrue(saved.becomesHittable(within: 15), "Expected the saved session in History")
         saved.tap()
     }
 
@@ -2292,10 +2254,10 @@ final class SessionRecapUITests: XCTestCase {
     }
 
     private func openSessionFromAllSessions(_ session: GameSession, in app: XCUIApplication) {
-        XCTAssertTrue(app.navigationBars["All Sessions"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["All Sessions"].appears(within: 8))
         let saved = app.descendants(matching: .any)
             .matching(identifier: "all-sessions-session-\(session.id.uuidString)").firstMatch
-        XCTAssertTrue(saved.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(saved.becomesHittable(within: 8))
         saved.tap()
     }
 
@@ -2332,15 +2294,15 @@ final class SessionRecapUITests: XCTestCase {
 
     private func openPreview(in app: XCUIApplication) {
         tapSessionAction("Share recap", in: app)
-        XCTAssertTrue(app.images["recap-preview-image"].waitForExistence(timeout: 12), "Expected the rendered recap preview")
+        XCTAssertTrue(app.images["recap-preview-image"].appears(within: 12), "Expected the rendered recap preview")
         let share = app.buttons["share-recap-image"]
-        XCTAssertTrue(share.wait(for: \.isHittable, toEqual: true, timeout: 12), "Expected Share image in the recap preview")
+        XCTAssertTrue(share.becomesHittable(within: 12), "Expected Share image in the recap preview")
     }
 
     private func tapSessionAction(_ title: String, in app: XCUIApplication) {
         app.openSessionActionsMenu()
         let action = app.buttons[title]
-        XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 8), "Expected \(title) in session actions")
+        XCTAssertTrue(action.becomesHittable(within: 8), "Expected \(title) in session actions")
         action.tap()
     }
 

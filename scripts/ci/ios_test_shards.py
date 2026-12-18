@@ -2,6 +2,7 @@
 """Partition Xcode's enabled test inventory and union the three coverage exports."""
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -47,7 +48,8 @@ def discover(inventory):
 
 def plan_tests(identifiers, weights):
     def cost(test):
-        return weights.get(test, 35.0 if test.startswith("GameJournalUITests/") else 1.0)
+        return weights.get(test.removesuffix("()") + "()",
+                           35.0 if test.startswith("GameJournalUITests/") else 1.0)
     bins = [[] for _ in range(SHARDS)]
     loads = [0.0] * SHARDS
     for test in sorted(validate_ids(identifiers), key=lambda t: (-cost(t), t)):
@@ -69,19 +71,69 @@ def plan(inventory, bundle):
         (bundle / f"shard-{shard}.txt").write_text("\n".join(tests) + "\n")
 
 
-def executed_ids(results):
-    ids = []
+def execution_cases(results):
+    cases = {}
     def visit(nodes):
         for node in nodes:
-            if node["nodeType"] == "Test Case":
-                url = node["nodeIdentifierURL"]
-                if not url.startswith("test://com.apple.xcode/"):
-                    raise ValueError("Unrecognized XCTest result identifier")
-                ids.append("/".join(url.split("/")[-3:]))
-            else:
+            if node["nodeType"] != "Test Case":
                 visit(node.get("children", []))
+                continue
+            url = node["nodeIdentifierURL"]
+            if not url.startswith("test://com.apple.xcode/"):
+                raise ValueError("Unrecognized XCTest result identifier")
+            identifier = "/".join(url.split("/")[-3:]).removesuffix("()")
+            if identifier in cases:
+                raise ValueError(f"Duplicate XCTest case: {identifier}")
+            cases[identifier] = node
     visit(results["testNodes"])
-    return validate_ids(ids)
+    validate_ids(list(cases))
+    return cases
+
+
+def executed_ids(results):
+    return list(execution_cases(results))
+
+
+def observed_weights(reports):
+    """Read one complete, successful queue attempt, not arbitrary partial results."""
+    if len(reports) != SHARDS:
+        raise ValueError(f"Expected {SHARDS} complete timing reports")
+    weights, seen = {}, set()
+    common = None
+    for i, report in enumerate(reports, 1):
+        manifest = read_json(report / "shard-coverage.json")
+        cases = execution_cases(read_json(report / "executed-tests.json"))
+        expected = {test.removesuffix("()") for test in validate_ids(manifest["tests"])}
+        identity = (manifest["commit"], manifest["build"],
+                    (report / "xcode-version.txt").read_text().strip(),
+                    (report / "runtime.txt").read_text().strip())
+        if common is None:
+            common = identity
+        if (identity != common or not all(identity) or manifest["shard"] != i
+                or cases.keys() != expected or seen & expected):
+            raise ValueError(f"Inconsistent timing reports at shard {i}")
+        seen.update(expected)
+        for test, case in cases.items():
+            # These smoke cases still run and report on iPhone, but they
+            # immediately skip by device family. Do not let their default UI
+            # weight skew the iPhone partition. Reject any other skip.
+            allowed_skip = (case["result"] == "Skipped"
+                            and test.startswith("GameJournalUITests/IPadSessionUITests/"))
+            seconds = case["durationInSeconds"]
+            if ((case["result"] != "Passed" and not allowed_skip)
+                    or type(seconds) not in (int, float) or not 0 <= seconds < math.inf):
+                raise ValueError(f"No valid passing duration for {test}")
+            weights[test + "()"] = max(0.1, seconds)
+    if not any(test.startswith("GameJournalUITests/") for test in weights):
+        raise ValueError("No passing UI tests in timing reports")
+    return weights
+
+
+def print_weights(directory, attempt):
+    reports = [directory / f"ledger-shard-{i}-attempt-{attempt}" for i in range(1, SHARDS + 1)]
+    weights = observed_weights(reports)
+    for test, seconds in sorted(weights.items()):
+        print(f"{test}\t{seconds:.1f}")
 
 
 def export(bundle, shard, report):
@@ -179,6 +231,9 @@ def main():
     export_parser.add_argument("bundle", type=Path)
     export_parser.add_argument("shard", type=int, choices=range(1, SHARDS + 1))
     export_parser.add_argument("report", type=Path)
+    weights_parser = commands.add_parser("weights", help="print weights from one complete queue attempt")
+    weights_parser.add_argument("directory", type=Path)
+    weights_parser.add_argument("--attempt", type=int, default=1)
     gate_parser = commands.add_parser("gate")
     gate_parser.add_argument("inputs", type=Path)
     gate_parser.add_argument("results", type=Path)
@@ -189,6 +244,8 @@ def main():
             plan(args.inventory, args.bundle)
         elif args.command == "export":
             export(args.bundle, args.shard, args.report)
+        elif args.command == "weights":
+            print_weights(args.directory, args.attempt)
         else:
             return gate(args.inputs, args.results, args.commit)
         return 0

@@ -78,12 +78,69 @@ a new directory and point the coverage command there.
 
 ### Merge-queue sharding
 
-`Tests/IOSUITestDurations.tsv` seeds the partition with measured NoMac case
-durations. New tests are discovered automatically and get conservative
-default weights. The planner gives the next longest test to the lightest shard,
-so the number of tests per shard does not need to be equal. Compare elapsed time
-from queue entry to the required check with the sum of NoMac runner minutes;
-include the bundle build, transfers, runner waits, and Simulator startup.
+`Tests/IOSUITestDurations.tsv` seeds the partition with measured XCTest case
+durations, including app-hosted cases. The planner assigns the next longest
+case to the lightest shard; every enabled test still runs. Unknown cases get
+conservative defaults. The iPad cases still run and report their expected skip
+on iPhone; their weights reflect the skip time, not their runtime on iPad.
+
+Refresh the table after substantial suite changes using a successful run from
+the **same iPhone queue lane**, with all three compact artifacts from the same
+attempt. This is an offline operation; it does not change CI requirements.
+
+```sh
+work=$(mktemp -d)
+gh run download RUN_ID -p 'ledger-shard-*-attempt-1' --dir "$work"
+python3 -B scripts/ci/ios_test_shards.py weights "$work" --attempt 1 > "$work/weights.tsv"
+# Inspect the output and retain the run/attempt provenance when updating the checked-in table.
+```
+
+Measure queue-to-green and total runner minutes separately. Runner acquisition,
+bundle transfer, Simulator startup, and coverage exports cost time outside the
+XCTest case durations. For reproducible comparisons, use the same device,
+Xcode/runtime, and case selection; don't treat predicted shard loads as CI
+wall time.
+
+### Adding coverage without adding another long UI journey
+
+Keep the Simulator for behaviors that require the real UI: navigating to an
+action, editing and saving, reopening storage, accessibility layout, and
+presenting or dismissing a system sheet. Seed scratch data for steps that are
+not under test. Exercise repeat cases such as validation, copy-on-edit state,
+and persisted model invariants in Foundation or app-hosted XCTest using the
+same production code. Do not replace the only UI assertion for an interaction
+with a model assertion. Keep condition-based waits and their failure messages.
+
+Some manual design screenshots are opt-in. Prefix your focused `xcodebuild … test`
+command with `TEST_RUNNER_LEDGER_UI_EVIDENCE_SCREENSHOTS=1`, or set
+`LEDGER_UI_EVIDENCE_SCREENSHOTS=1` in the UI test runner's Xcode environment.
+Normal failure diagnostics and XCTest attachments for failures are unchanged.
+
+### Queue baseline for the suite-speed pass
+
+[Run 50196772254](https://github.com/tabletop-ledger/tabletop-ledger/actions/runs/50196772254)
+accounted for 176 XCTest cases (173 passed, three expected iPad skips).
+The required coverage job finished 26m 55s after the builder was queued.
+The Python step took 3s and Foundation with coverage took 13s on the builder.
+App-hosted XCTest cases summed to 30s across the three Macs; UI cases summed to
+42m 50s of Simulator work, not wall-clock time. Session recap and editor cases
+alone accounted for about 74% of those UI seconds.
+
+| UI group | Enabled cases | Summed case time |
+| --- | ---: | ---: |
+| Session recap | 46 | 22m 08s |
+| Session editor | 15 | 9m 27s |
+| Profile and navigation | 8 | 3m 01s |
+| History and Games Played | 7 | 3m 10s |
+| First-save sync and sync settings | 6 | 2m 44s |
+| Scoring and filters | 3 | 2m 19s |
+| iPad-only on iPhone | 3 (skipped) | <1s |
+
+Replaying the original assignment against that run's observed durations
+produces a slowest shard of roughly 15m 18s. Repartitioning the same completed
+cases with observed durations gives three estimated loads around 14m 29s.
+That is a replay, not a measured critical-path speedup; the next comparable
+queue run should confirm runner time, wall time, and line coverage.
 
 All shards use the same queued commit, Xcode build, Simulator runtime and
 architecture. A missing shard, mismatched build, or unaccounted test fails
@@ -112,7 +169,7 @@ The existing iPhone suite and coverage gate still run on iPhone. The iPad UI cas
 )
 ```
 
-The smoke cases select a recent session, rotate to landscape, filter All Sessions, verify the detail follows the results, and clear the filters. They also log a game with sync off, edit the winner, relaunch from disk, and open All Sessions from Me. Screenshots in the result bundle use temporary synthetic journals. The share case checks the native popover and verifies the journal bytes after cancellation.
+The smoke cases select a recent session, rotate to landscape, filter All Sessions, verify the detail follows the results, and clear the filters. They also log a game with sync off, edit the winner, relaunch from disk, and open All Sessions from Me. Optional reference screenshots use temporary synthetic journals. The share case checks the native popover and verifies the journal bytes after cancellation.
 
 For additional interactive checks, use a disposable iPad Simulator with synthetic records.
 

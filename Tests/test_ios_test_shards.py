@@ -46,6 +46,37 @@ class IOSShardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             shards.plan_tests([A, B, C, C], weights)
 
+    def test_weights_read_target_qualified_durations_and_require_complete_compatible_shards(self):
+        ipad = "GameJournalUITests/IPadSessionUITests/testIPadOnly()"
+        identifiers = [A, C, ipad]
+        with tempfile.TemporaryDirectory() as temp:
+            dirs = [Path(temp) / str(i) for i in range(1, 4)]
+            for i, (directory, test) in enumerate(zip(dirs, identifiers), 1):
+                directory.mkdir()
+                (directory / "xcode-version.txt").write_text("Xcode 27.2")
+                (directory / "runtime.txt").write_text("iOS 27.2")
+                shards.write_json(directory / "shard-coverage.json", {
+                    "shard": i, "tests": [test], "commit": "one", "build": "build1",
+                })
+                node = {"nodeType": "Test Case", "result": "Skipped" if test == ipad else "Passed",
+                        "nodeIdentifierURL": "test://com.apple.xcode/GameJournal/" + test.removesuffix("()"),
+                        "durationInSeconds": 20.3 if test == A else 0.02}
+                shards.write_json(directory / "executed-tests.json", {"testNodes": [node]})
+            self.assertEqual(shards.observed_weights(dirs), {A: 20.3, C: 0.1, ipad: 0.1})
+            with self.assertRaisesRegex(ValueError, "complete timing reports"):
+                shards.observed_weights(dirs[:2])
+            shard_two = dirs[1] / "executed-tests.json"
+            data = shards.read_json(shard_two)
+            data["testNodes"][0]["result"] = "Skipped"
+            shards.write_json(shard_two, data)
+            with self.assertRaisesRegex(ValueError, "passing duration"):
+                shards.observed_weights(dirs)
+            data["testNodes"][0]["result"] = "Passed"
+            shards.write_json(shard_two, data)
+            (dirs[2] / "xcode-version.txt").write_text("Xcode 27.3")
+            with self.assertRaisesRegex(ValueError, "Inconsistent timing reports"):
+                shards.observed_weights(dirs)
+
     def setUp(self):
         self.root = Path("/gate-checkout")
         self.source = self.root / "GameJournal/App.swift"

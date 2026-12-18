@@ -255,6 +255,11 @@ struct GameSession: Identifiable, Codable, Hashable {
         photos.append(photo)
     }
 
+    mutating func removePhoto(_ id: UUID) {
+        photos.removeAll { $0.id == id }
+        if coverPhotoID == id { coverPhotoID = nil }
+    }
+
     mutating func addPlayer(_ playerID: UUID) -> Bool {
         guard !entries.contains(where: { $0.playerID == playerID }) else { return false }
         entries.append(Entry(playerID: playerID))

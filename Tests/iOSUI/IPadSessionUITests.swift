@@ -63,7 +63,7 @@ final class IPadSessionUITests: XCTestCase {
         XCTAssertEqual(game.label, "Lantern Grove")
         XCTAssertTrue(app.staticTexts["Read-only session"].exists)
         XCTAssertFalse(app.buttons["session-actions"].exists)
-        capture("Shared from invitation")
+        captureEvidence("Shared from invitation", screenshot: XCUIScreen.main.screenshot())
         players.tap()
         XCTAssertTrue(app.navigationBars["Players"].waitForExistence(timeout: 8))
         history.tap()
@@ -73,7 +73,7 @@ final class IPadSessionUITests: XCTestCase {
         recent.tap()
         XCTAssertTrue(app.buttons["session-actions"].wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertTrue(app.staticTexts[local.notes].exists)
-        capture("Local from History")
+        captureEvidence("Local from History", screenshot: XCUIScreen.main.screenshot())
         me.tap()
         XCTAssertTrue(app.buttons["profile-settings"].waitForExistence(timeout: 8))
         history.tap()
@@ -85,7 +85,7 @@ final class IPadSessionUITests: XCTestCase {
         XCTAssertLessThan(app.frame.width, app.frame.height)
         XCTAssertEqual(game.label, "Lantern Grove")
         XCTAssertTrue(sharedActions.isHittable)
-        capture("Shared from History")
+        captureEvidence("Shared from History", screenshot: XCUIScreen.main.screenshot())
         me.tap()
         XCTAssertTrue(app.buttons["profile-settings"].waitForExistence(timeout: 8))
     }
@@ -100,7 +100,7 @@ final class IPadSessionUITests: XCTestCase {
         let recent = app.buttons["history-session-\(older.id.uuidString)"]
         recent.tap()
         XCTAssertTrue(detail.staticTexts[older.notes].waitForExistence(timeout: 8))
-        capture("History")
+        captureEvidence("History", screenshot: XCUIScreen.main.screenshot())
         XCTAssertLessThanOrEqual(recent.frame.maxX, detail.staticTexts[older.notes].frame.minX)
 
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -118,7 +118,7 @@ final class IPadSessionUITests: XCTestCase {
         XCTAssertTrue(count.wait(for: \.label, toEqual: "1 of 2 sessions", timeout: 8))
         XCTAssertTrue(app.navigationBars["Copper Canopy"].waitForExistence(timeout: 8))
         XCTAssertFalse(detail.staticTexts[older.notes].exists)
-        capture("Filtered")
+        captureEvidence("Filtered", screenshot: XCUIScreen.main.screenshot())
         app.buttons["clear-session-filters"].tap()
         app.buttons["all-sessions-session-\(older.id.uuidString)"].tap()
         XCTAssertTrue(detail.staticTexts[older.notes].waitForExistence(timeout: 8))
@@ -135,7 +135,7 @@ final class IPadSessionUITests: XCTestCase {
         name.typeText("River Market\n")
         let winner = app.buttons["Winner for Robin"]
         XCTAssertGreaterThan(winner.frame.minX, name.frame.maxX)
-        capture("Editor")
+        captureEvidence("Editor", screenshot: XCUIScreen.main.screenshot())
         app.tapSaveSession()
         let saved = app.navigationBars["River Market"]
         XCTAssertTrue(saved.waitForExistence(timeout: 8))
@@ -157,15 +157,8 @@ final class IPadSessionUITests: XCTestCase {
         let all = app.buttons["profile-all-sessions"]
         XCTAssertTrue(all.wait(for: \.isHittable, toEqual: true, timeout: 8))
         XCTAssertEqual(all.value as? String, "3 logged sessions")
-        capture("Me")
+        captureEvidence("Me", screenshot: XCUIScreen.main.screenshot())
         all.tap()
         XCTAssertTrue(app.staticTexts["session-result-count"].wait(for: \.label, toEqual: "3 logged sessions", timeout: 8))
-    }
-
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 }

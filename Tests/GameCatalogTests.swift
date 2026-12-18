@@ -723,8 +723,8 @@ extension StoreTests {
 
     private static func testSavedGameNames(in root: URL) async throws {
         var events: [ProductEvent] = []
-        let store = JournalStore(url: root.appendingPathComponent("titles.json"),
-                                 analytics: ProductAnalytics { events.append($0) })
+        let url = root.appendingPathComponent("titles.json")
+        let store = JournalStore(url: url, analytics: ProductAnalytics { events.append($0) })
         let search = GameTitleSearch { _ in }
         let client = BGDBClient(now: { Date(timeIntervalSince1970: 0) }, report: { _ in }) { request in
             response(request, sample, headers: ["Cache-Control": "max-age=30"])
@@ -743,6 +743,18 @@ extension StoreTests {
         try save(draft, using: search)
         let replay = draft.playAgainDraft()
         try save(replay, using: GameTitleSearch(), source: .playAgain)
+
+        // Start an ordinary log with a linked recent from the saved journal.
+        // The UI suite selects this way after relaunch, without a second save.
+        guard let recent = GameSession.recentTitles(in: store.data.sessions, matching: "").first else {
+            throw Failure(description: "Expected a recent title for the saved edition")
+        }
+        var newLog = GameSession(entries: [Entry(playerID: store.me.id)])
+        search.select(recent, from: .recent, in: &newLog)
+        try save(newLog, using: search)
+        let reopened = JournalStore(url: url)
+        try check(reopened.data.sessions.first(where: { $0.id == newLog.id })?.bgdb == game.bgdb,
+                  "Logging a linked recent persists its exact catalog edition")
 
         // The very same suggestion can appear in both lists.
         var reused = draft.playAgainDraft()
@@ -771,6 +783,7 @@ extension StoreTests {
         try check(events == [
             .sessionCreated(source: .manual, scoreMode: .single, gameName: .catalogSearch(cached: false), catalogLinked: true),
             .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .playAgain, catalogLinked: true),
+            .sessionCreated(source: .manual, scoreMode: .single, gameName: .recent, catalogLinked: true),
             .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .recent, catalogLinked: true),
             .sessionCreated(source: .manual, scoreMode: .single, gameName: .recent, catalogLinked: false),
             .sessionCreated(source: .playAgain, scoreMode: .single, gameName: .manual(.resultsShown, cached: true), catalogLinked: false),

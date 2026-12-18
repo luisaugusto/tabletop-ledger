@@ -8,16 +8,16 @@ final class SyncInteractionTests: XCTestCase {
         app.launch()
 
         let me = app.tabBars.buttons["Me"]
-        XCTAssertTrue(me.waitForExistence(timeout: 10))
+        XCTAssertTrue(me.appears(within: 10))
         me.tap()
         let gear = app.buttons["profile-settings"]
-        XCTAssertTrue(gear.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(gear.becomesHittable(within: 5))
         let link = app.buttons["icloud-sync-link"]
         XCTAssertFalse(link.exists)
         gear.tap()
         let settings = app.navigationBars["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.appears(within: 5))
+        XCTAssertTrue(link.appears(within: 5))
         XCTAssertTrue(link.isHittable)
         XCTAssertEqual(link.value as? String, "Stored on this iPhone")
         link.tap()
@@ -30,35 +30,35 @@ final class SyncInteractionTests: XCTestCase {
         XCTAssertTrue(on.isHittable)
         on.tap()
         let enable = app.alerts["Turn on iCloud Sync?"]
-        XCTAssertTrue(enable.waitForExistence(timeout: 5))
+        XCTAssertTrue(enable.appears(within: 5))
         enable.buttons["Cancel"].tap()
         XCTAssertTrue(on.isEnabled)
         on.tap()
         enable.buttons["Turn On"].tap()
 
-        XCTAssertTrue(app.staticTexts["Up to date"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Up to date"].appears(within: 5))
         app.navigationBars["iCloud Sync"].buttons.firstMatch.tap()
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.appears(within: 5))
         XCTAssertEqual(link.value as? String, "Up to date")
         link.tap()
 
         let off = app.buttons["Turn Off iCloud Sync"]
-        XCTAssertTrue(off.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(off.becomesHittable(within: 5))
         off.tap()
         let disable = app.alerts["Turn off iCloud Sync?"]
-        XCTAssertTrue(disable.waitForExistence(timeout: 5))
+        XCTAssertTrue(disable.appears(within: 5))
         disable.buttons["Cancel"].tap()
         XCTAssertTrue(off.isEnabled)
         off.tap()
         disable.buttons["Turn Off"].tap()
-        XCTAssertTrue(app.staticTexts["Stored on this iPhone"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Stored on this iPhone"].appears(within: 5))
 
         app.navigationBars["iCloud Sync"].buttons.firstMatch.tap()
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.appears(within: 5))
+        XCTAssertTrue(link.appears(within: 5))
         XCTAssertEqual(link.value as? String, "Stored on this iPhone")
         settings.buttons.firstMatch.tap()
-        XCTAssertTrue(gear.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(gear.becomesHittable(within: 5))
     }
 }
 
@@ -72,7 +72,7 @@ final class FirstSaveSyncTests: XCTestCase {
         capture("offer")
         app.buttons["Enable iCloud Sync"].tap()
         let alert = app.alerts["Turn on iCloud Sync?"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        XCTAssertTrue(alert.appears(within: 8))
         XCTAssertFalse(app.buttons["Not now"].exists)
         capture("confirmation")
         alert.buttons["Cancel"].tap()
@@ -84,7 +84,7 @@ final class FirstSaveSyncTests: XCTestCase {
         let app = launchAtSyncOffer()
         app.buttons["Enable iCloud Sync"].tap()
         let turnOn = app.alerts["Turn on iCloud Sync?"].buttons["Turn On"]
-        XCTAssertTrue(turnOn.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(turnOn.becomesHittable(within: 8))
         turnOn.tap()
         assertSavedDetail(in: app)
         assertSyncStatus("Up to date", in: app)
@@ -94,8 +94,9 @@ final class FirstSaveSyncTests: XCTestCase {
         let app = launchAtSyncOffer(signedOut: true)
         app.buttons["Enable iCloud Sync"].tap()
         let problem = app.staticTexts["iCloud sign-in needed"]
-        XCTAssertTrue(problem.waitForExistence(timeout: 8))
-        XCTAssertFalse(app.buttons["Not now"].exists)
+        XCTAssertTrue(problem.appears(within: 8))
+        XCTAssertTrue(app.buttons["Not now"].waitForNonExistence(timeout: 5),
+                      "The outgoing sync offer should disappear after the recovery message appears")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Me → Settings → iCloud Sync")).firstMatch.exists)
         capture("unavailable")
         app.buttons["Done"].tap()
@@ -107,7 +108,7 @@ final class FirstSaveSyncTests: XCTestCase {
     func testSwipeDismissalAndRelaunchKeepFirstSave() {
         let app = launchAtSyncOffer()
         let grabber = app.buttons["Sheet Grabber"]
-        XCTAssertTrue(grabber.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(grabber.becomesHittable(within: 5))
         grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.94)))
         assertSavedDetail(in: app)
@@ -116,7 +117,7 @@ final class FirstSaveSyncTests: XCTestCase {
         app.launch()
         if !isPad {
             let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", game)).firstMatch
-            XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 12))
+            XCTAssertTrue(row.becomesHittable(within: 12))
             row.tap()
         }
         assertSavedDetail(in: app)
@@ -153,22 +154,22 @@ final class FirstSaveSyncTests: XCTestCase {
 
     private func logFirstSession(in app: XCUIApplication) {
         let log = app.buttons["Log game"]
-        if isPad, !log.waitForExistence(timeout: 3) {
+        if isPad, !log.appears(within: 3) {
             let sidebar = app.buttons["Show Sidebar"]
-            XCTAssertTrue(sidebar.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(sidebar.becomesHittable(within: 8))
             sidebar.tap()
         }
-        XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        XCTAssertTrue(log.becomesHittable(within: 15))
         log.tap()
         let title = app.textFields["Game name"]
-        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(title.becomesHittable(within: 8))
         title.tap()
         title.typeText(game + "\n")
         app.tapSaveSession()
     }
 
     private func assertSyncOffer(in app: XCUIApplication) {
-        XCTAssertTrue(app.buttons["Enable iCloud Sync"].wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(app.buttons["Enable iCloud Sync"].becomesHittable(within: 10))
         XCTAssertTrue(app.staticTexts[isPad ? "Saved on this iPad only" : "Saved on this iPhone only"].exists)
         let decline = app.buttons["Not now"]
         XCTAssertTrue(decline.isHittable)
@@ -178,9 +179,9 @@ final class FirstSaveSyncTests: XCTestCase {
 
     private func assertSavedDetail(in app: XCUIApplication) {
         XCTAssertTrue(app.buttons["Not now"].waitForNonExistence(timeout: 8))
-        XCTAssertTrue(app.navigationBars[game].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars[game].appears(within: 8))
         let scores = app.scrollViews["session-detail-scroll"].staticTexts["Players & scores"]
-        XCTAssertTrue(scores.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(scores.becomesHittable(within: 5))
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
@@ -188,17 +189,14 @@ final class FirstSaveSyncTests: XCTestCase {
         let me = isPad ? app.buttons["Me"].firstMatch : app.tabBars.buttons["Me"]
         me.tap()
         let gear = app.buttons["profile-settings"]
-        XCTAssertTrue(gear.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(gear.becomesHittable(within: 8))
         gear.tap()
         let link = app.buttons["icloud-sync-link"]
-        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        XCTAssertTrue(link.appears(within: 8))
         XCTAssertEqual(link.value as? String, status)
     }
 
     private func capture(_ name: String) {
-        let attachment = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        attachment.name = "first-save-\(name)"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        captureEvidence("first-save-\(name)", screenshot: XCUIScreen.main.screenshot())
     }
 }

@@ -322,7 +322,10 @@ extension CloudKitSessionSharing.OwnerInvitations {
             }
             return result
         }
-        return try Self(legacy: legacy.mapValues(resolve), groups: groups.mapValues(resolve))
+        var result = self
+        result.legacy = try legacy.mapValues(resolve)
+        result.groups = try groups.mapValues(resolve)
+        return result
     }
 
     mutating func retire(_ link: OwnerConnection, saving nomination: SessionShareDraft.Nomination) throws {

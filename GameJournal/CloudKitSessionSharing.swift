@@ -309,6 +309,7 @@ struct SessionShareDraft {
     struct OwnerInvitations: Equatable {
         var legacy: [UUID: OwnedSessionShare] = [:]
         var groups: [UUID: OwnedSessionShare] = [:]
+        var handledSuggestions: Set<String> = []
 
         var connections: [OwnerConnection] {
             legacy.values.flatMap(\.connections) + groups.values.flatMap(\.connections)
@@ -340,6 +341,11 @@ struct SessionShareDraft {
         let records: [String: CKRecord]
         do { records = try await self.records(in: ownerZone(account), database: database) }
         catch where Self.accessLost(error) { return OwnerInvitations() }
+        let handled = Set(records.values.compactMap { record -> String? in
+            guard record.recordType == Self.markerType, record.parent == nil, record.share == nil,
+                  record.recordID.recordName.hasPrefix("suggestion-") else { return nil }
+            return record.recordID.recordName
+        })
 
         for key in journal.syncKeys {
             guard case .session(let id) = key, journal.version(for: key)?.deleted == true else { continue }
@@ -376,7 +382,7 @@ struct SessionShareDraft {
         }
 
         await deliver(Array(records.values), account: account)
-        var owned = OwnerInvitations()
+        var owned = OwnerInvitations(handledSuggestions: handled)
         var roots: [(UUID, CKRecord, CKRecord.ID)] = []
         for session in journal.data.sessions {
             let canonical = rootID(session.id, account: account)
@@ -408,7 +414,7 @@ struct SessionShareDraft {
             }
         }
         guard !roots.isEmpty else {
-            if !owned.groups.isEmpty { try await requireAccount(account) }
+            try await requireAccount(account)
             return owned
         }
         // Read current participant lists in batches, including the separate
@@ -443,8 +449,8 @@ struct SessionShareDraft {
             var nomination = previous.nomination?.bound(to: keys)
             var connection: OwnerConnection?
             if var current = nomination {
-                connection = try resolveConnection(&current, share: share, recap: recap, session: session,
-                                                   journal: journal, records: records, shares: shares, account: account)
+                connection = try await resolveConnection(&current, share: share, recap: recap, session: session,
+                                                         journal: journal, records: records, shares: shares, account: account)
                 nomination = current
             }
             let draft = SessionShareDraft(session: session, journal: journal,
@@ -490,8 +496,8 @@ struct SessionShareDraft {
                     // The first successful binding can already be accepted.
                     // Don't require another poll before the sender can ask.
                     if var current = next.nomination, next.date == session.date, journal.data.sessions.contains(session),
-                       let verified = try resolveConnection(&current, share: share, recap: published, session: session,
-                                                            journal: journal, records: records, shares: shares, account: account) {
+                       let verified = try await resolveConnection(&current, share: share, recap: published, session: session,
+                                                                  journal: journal, records: records, shares: shares, account: account) {
                         owned.legacy[id]?.connections = [verified]
                     }
                 }
@@ -509,6 +515,7 @@ struct SessionShareDraft {
         let database = container.sharedCloudDatabase
         let zones = try await database.allRecordZones().map(\.zoneID).filter { $0.zoneName.hasPrefix(Self.zonePrefix) }
         var received: [ReceivedSession] = []
+        var complete = true
         var candidates: [GuestRequest] = []
         for zone in zones {
             do {
@@ -524,13 +531,14 @@ struct SessionShareDraft {
                 }
                 var visible: [ReceivedSession] = []
                 for root in roots {
-                    guard let id = root.share?.recordID, let result = shares[id] else { continue }
+                    guard let id = root.share?.recordID, let result = shares[id] else { complete = false; continue }
                     // Keep a transient miss local to this share. It must not
                     // resurrect another share revoked in the same owner zone.
                     let share: CKRecord
                     do { share = try result.get() }
                     catch {
                         if SessionInbox.accountLost(error) { throw error }
+                        if !Self.accessLost(error) { complete = false }
                         if !Self.accessLost(error),
                            var cached = previous.first(where: { $0.shareID == id && $0.rootID == root.recordID }) {
                             cached.connection = nil
@@ -551,6 +559,7 @@ struct SessionShareDraft {
                 continue
             } catch {
                 if SessionInbox.accountLost(error) { throw error }
+                complete = false
                 // A temporary failure in one zone must not resurrect shares removed in other zones.
                 received += previous.filter { $0.zone == zone }.map { session in
                     var cached = session
@@ -560,6 +569,7 @@ struct SessionShareDraft {
                 }
             }
         }
+        if complete { try? await removeRetiredDeclines(received, account: account) }
         if !candidates.isEmpty, let requests = try? await loadGuestRequests(candidates, account: account) {
             for index in received.indices {
                 if let root = received[index].rootID { received[index].guestRequest = requests[root] }
@@ -1163,9 +1173,9 @@ extension CloudKitSessionSharing {
             guard var nomination = guest.boundNomination else { continue }
             if group.guests.contains(guest), let match = participants.verified[guest.id], match.status == .accepted,
                let root = records[Self.guestRoot(guest, canonical: canonical).recordName] {
-                let link = try resolveConnection(&nomination, share: match.share, recap: Self.recap(from: root),
-                                                 session: session, journal: journal, records: records,
-                                                 shares: participants.shares, account: account, guestID: guest.id)
+                let link = try await resolveConnection(&nomination, share: match.share, recap: Self.recap(from: root),
+                                                       session: session, journal: journal, records: records,
+                                                       shares: participants.shares, account: account, guestID: guest.id)
                 if let link, previous?.date == session.date { connections.append(link) }
                 if nomination.connection != guest.suggestion?.connection {
                     try group.setConnection(nomination.connection, for: guest)

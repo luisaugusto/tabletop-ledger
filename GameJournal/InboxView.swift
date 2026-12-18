@@ -11,6 +11,7 @@ struct InboxView: View {
     }
     @State private var reviewSession: RequestDestination?
     @State private var checking = false
+    @State private var connected: GuestConnection?
     @Environment(\.calendar) private var calendar
     @ScaledMetric private var headerHeight: CGFloat = 147
 
@@ -31,16 +32,7 @@ struct InboxView: View {
                     header
                     VStack(alignment: .leading, spacing: 24) {
                         status
-                        if let notice { OwnerApprovalNotice(link: notice) }
-                        if !sharing.requestsToReview.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Connection requests").font(.title2.bold()).foregroundStyle(Theme.forest)
-                                    .accessibilityAddTraits(.isHeader)
-                                ForEach(sharing.requestsToReview) { request in
-                                    OwnerRequestCard(sharing: sharing, link: request) { approved = request }
-                                }
-                            }
-                        }
+                        connections
                         if !sharing.playerRequests.isEmpty {
                             section("Player requests", items: sharing.playerRequests) { request in
                                 Button {
@@ -100,6 +92,7 @@ struct InboxView: View {
             }
             .background(Theme.cream)
             .refreshable { await sharing.refresh() }
+            .onDisappear { connected = nil }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $detail) { id in ReceivedSessionView(id: id) }
@@ -119,7 +112,7 @@ struct InboxView: View {
         }
     }
 
-    private var notice: OwnerConnection? {
+    private var approvalNotice: OwnerConnection? {
         guard let approved, let link = sharing.connectionsByPlayer[approved.playerID],
               link.requestID == approved.requestID, link.recipient == approved.recipient else { return nil }
         return link
@@ -130,13 +123,7 @@ struct InboxView: View {
             ForestArtwork()
             VStack(alignment: .leading, spacing: 4) {
                 Text("Inbox").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                let count = sharing.requestsToReview.count
-                Group {
-                    if count == 0 { Text("\(sharing.unreadCount) unread") }
-                    else if sharing.unreadCount > 0 { Text("\(sharing.inboxBadge) to review") }
-                    else if count == 1 { Text("1 request to review") }
-                    else { Text("\(count) requests to review") }
-                }.font(.subheadline)
+                summary.font(.subheadline)
             }
             .foregroundStyle(Theme.ink)
             .padding(.horizontal, 20)
@@ -145,32 +132,102 @@ struct InboxView: View {
         .frame(height: max(147, headerHeight))
     }
 
+    private var isEmpty: Bool {
+        inbox.pending.isEmpty && sharing.received.isEmpty && sharing.playerRequests.isEmpty &&
+            sharing.requestsToReview.isEmpty && sharing.inboxSuggestions.isEmpty &&
+            sharing.sentConnections.isEmpty && approvalNotice == nil
+    }
+
+    private var summary: Text {
+        let requests = sharing.incomingConnections.count + sharing.requestsToReview.count
+        let unread = sharing.unreadCount
+        if requests > 0 && unread == 0 {
+            return requests == 1 ? Text("1 request to review") : Text("\(requests) requests to review")
+        }
+        if unread > inbox.unreadCount {
+            return requests > 0 ? Text("\(sharing.inboxActionCount) to review") : Text("\(unread) unread")
+        }
+        if unread > 0 {
+            let invites = unread == 1 ? Text("1 unread invite") : Text("\(unread) unread invites")
+            guard requests > 0 else { return invites }
+            let replies = requests == 1 ? Text("1 request") : Text("\(requests) requests")
+            return Text("\(replies) · \(invites)")
+        }
+        guard inbox.status == .ready else { return Text("Invitations and requests") }
+        return isEmpty || !inbox.pending.isEmpty || !sharing.playerRequests.isEmpty ? Text("0 unread") : Text("You’re all caught up")
+    }
+
+    @ViewBuilder private var connections: some View {
+        if let approvalNotice { OwnerApprovalNotice(link: approvalNotice) }
+        if let connected, let current = sharing.guestConnections[connected.id],
+           current.accepted, current.offer == connected.offer {
+            let owner = current.ownerName.map { Text("Connected with \($0)") } ?? Text("Connected for sharing")
+            notice(owner, "Your recaps and stats are unchanged.", "checkmark.circle")
+        }
+        let requests = sharing.incomingConnections
+        let reviews = sharing.requestsToReview
+        if !requests.isEmpty || !reviews.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                heading("Connection requests")
+                ForEach(reviews) { request in
+                    OwnerRequestCard(sharing: sharing, link: request) { approved = request }
+                }
+                ForEach(requests) { link in
+                    GuestConnectionPrompt(sharing: sharing, link: link, openRecap: {
+                        if let recap = sharing.received.first(where: { $0.id == link.id }) { reopen(recap) }
+                    }, onConnected: { connected = link })
+                }
+            }
+            .disabled(checking)
+        }
+        let sent = sharing.sentConnections
+        ownerSection(sent.count == 1 ? "Sent request" : "Sent requests", links: sent)
+        ownerSection("Suggestions", links: sharing.inboxSuggestions)
+    }
+
+    @ViewBuilder private func ownerSection(_ title: LocalizedStringKey, links: [OwnerConnection]) -> some View {
+        if !links.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                heading(title)
+                ForEach(links) { link in
+                    InboxOwnerConnection(sharing: sharing, link: link)
+                }
+            }
+            .disabled(checking)
+        }
+    }
+
+    private func heading(_ title: LocalizedStringKey) -> some View {
+        Text(title).font(.title2.bold()).foregroundStyle(Theme.forest).accessibilityAddTraits(.isHeader)
+    }
+
     @ViewBuilder private var status: some View {
-        if sharing.offline {
-            notice("You’re offline", "Reconnect to check invitations and open recaps.", "wifi.slash")
+        if sharing.updatingConnection {
+            ProgressView("Updating connection…")
+        } else if sharing.offline {
+            notice(Text("You’re offline"), "Reconnect to check invitations and open recaps.", "wifi.slash")
         } else {
             switch inbox.status {
             case .checking:
                 ProgressView("Checking invitations…")
             case .signedOut:
-                notice("Sign in to iCloud", "Use the Apple Account that received the invitation.", "person.crop.circle")
+                notice(Text("Sign in to iCloud"), "Use the Apple Account that received the invitation.", "person.crop.circle")
             case .retry:
-                notice("Couldn’t check invitations", "Check your connection and pull down to try again.", "arrow.clockwise")
+                notice(Text("Couldn’t check invitations"), "Check your connection and pull down to try again.", "arrow.clockwise")
             case .withdrawn:
-                notice("Invitation unavailable", "The sender may have removed your access.", "envelope.badge")
+                notice(Text("Invitation unavailable"), "The sender may have removed your access.", "envelope.badge")
             case .ready:
-                if inbox.pending.isEmpty, sharing.received.isEmpty, sharing.playerRequests.isEmpty,
-                   sharing.requestsToReview.isEmpty, notice == nil {
-                    notice("No invitations yet", "You can review invitations addressed to your iCloud account here.", "tray")
+                if isEmpty {
+                    notice(Text("No invitations yet"), "You can review invitations addressed to your iCloud account here.", "tray")
                 }
             }
         }
     }
 
-    private func notice(_ title: LocalizedStringKey, _ subtitle: LocalizedStringKey, _ icon: String) -> some View {
+    private func notice(_ title: Text, _ subtitle: LocalizedStringKey, _ icon: String) -> some View {
         Label {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
+                title.font(.headline)
                 Text(subtitle).font(.subheadline)
             }
         } icon: {
@@ -185,7 +242,7 @@ struct InboxView: View {
     private func section<Item: Identifiable, Content: View>(_ title: LocalizedStringKey, items: [Item],
                                                            @ViewBuilder row: @escaping (Item) -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.title2.bold()).foregroundStyle(Theme.forest).accessibilityAddTraits(.isHeader)
+            heading(title)
             VStack(spacing: 0) {
                 ForEach(items) { item in
                     if item.id != items.first?.id { Divider().padding(.horizontal, 16) }

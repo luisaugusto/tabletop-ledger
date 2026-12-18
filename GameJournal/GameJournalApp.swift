@@ -236,13 +236,12 @@ struct JournalTabs: View {
                 .tag(Tab.players)
             InboxView(sharing: sharing)
                 .tabItem { Label("Inbox", systemImage: "tray") }
-                .badge(sharing.inboxBadge)
+                .badge(sharing.inboxActionCount)
                 .tag(Tab.inbox)
             ProfileView(sync: sync, navigationID: profileNavigationID,
                         showAllSessions: selection == nil ? nil : showAllSessions) { selectedTab = .players }
                 .postHogScreenView("Me")
                 .tabItem { Label("Me", systemImage: "person.crop.circle") }
-                .badge(sharing.incomingConnections.count)
                 .tag(Tab.profile)
         }
         .environment(\.openSavedSession) { showSession(.session($0)) }

@@ -186,6 +186,89 @@ extension CloudKitSessionSharing {
     }
 }
 
+// A pending share isn't in the guest's shared database, so it can't be
+// left like an accepted share. Only the invited account can retire a
+// particular offer. This envelope has no fields or routing bucket: the two
+// participants derive its exact address from the verified private recap.
+struct ConnectionDecline: Equatable {
+    let id: CKRecord.ID
+    let recipient: CKRecord.ID
+
+    init(container: String, owner: String, recipient: CKRecord.ID, recapShare: String,
+         proposal: UUID, offer: UUID) {
+        self.recipient = recipient
+        id = CKRecord.ID(recordName: CloudKitSessionSharing.opaqueKey([
+            "LedgerConnectionDecline-v1", container, owner, recipient.recordName,
+            recapShare, proposal.uuidString, offer.uuidString
+        ]))
+    }
+
+    init?(session: ReceivedSession, container: String, account: CKRecord.ID) {
+        guard let share = session.shareID, share.zoneID == session.zone,
+              let proposal = session.recap.proposal, let offer = session.recap.connectionOffer else { return nil }
+        self.init(container: container, owner: session.zone.ownerName, recipient: account,
+                  recapShare: share.recordName, proposal: proposal.id, offer: offer.id)
+    }
+
+    func matches(recordID: CKRecord.ID, creator: CKRecord.ID?, writer: CKRecord.ID?) -> Bool {
+        recordID == id && creator == recipient && writer == recipient
+    }
+}
+
+extension CloudKitSessionSharing {
+    func hasDecline(_ decline: ConnectionDecline) async throws -> Bool {
+        guard let record = try await recordIfPresent(decline.id, in: container.publicCloudDatabase),
+              record.recordType == Self.messageType, record.allKeys().isEmpty else { return false }
+        return decline.matches(recordID: record.recordID, creator: record.creatorUserRecordID,
+                               writer: record.lastModifiedUserRecordID)
+    }
+
+    private func receiptKey(_ account: CKRecord.ID) -> String {
+        "connectionReceipts." + Self.opaqueKey([containerID, account.recordName])
+    }
+
+    // Only a new explicit decline queues delivery. Older versions promised
+    // private dismissal, so never turn those historical choices into replies.
+    func sendDecline(for session: ReceivedSession, account: CKRecord.ID, retry: Bool) async throws {
+        guard let decline = ConnectionDecline(session: session, container: containerID, account: account) else { return }
+        let key = receiptKey(account)
+        var queued = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        if retry {
+            guard queued.contains(decline.id.recordName) else { return }
+        } else if queued.insert(decline.id.recordName).inserted {
+            UserDefaults.standard.set(Array(queued), forKey: key)
+        }
+        try await requireAccount(account)
+        if try await hasDecline(decline) { return }
+        try await requireAccount(account)
+        let record = CKRecord(recordType: Self.messageType, recordID: decline.id)
+        _ = try await container.publicCloudDatabase.save(record)
+    }
+
+    // Only the guest who created the receipt removes it, once the offer
+    // disappears. Keep failed deletions for the next foreground/reconnect.
+    func removeRetiredDeclines(_ sessions: [ReceivedSession], account: CKRecord.ID) async throws {
+        let key = receiptKey(account)
+        guard let names = UserDefaults.standard.stringArray(forKey: key), !names.isEmpty else { return }
+        let active = Set(sessions.compactMap {
+            ConnectionDecline(session: $0, container: containerID, account: account)?.id.recordName
+        })
+        for name in names where !active.contains(name) {
+            try await requireAccount(account)
+            let id = CKRecord.ID(recordName: name)
+            let database = container.publicCloudDatabase
+            if let record = try await recordIfPresent(id, in: database) {
+                guard record.recordType == Self.messageType, record.allKeys().isEmpty,
+                      record.creatorUserRecordID == account, record.lastModifiedUserRecordID == account else { continue }
+                try await requireAccount(account)
+                _ = try await database.deleteRecord(withID: id)
+            }
+            let remaining = (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { $0 != name }
+            UserDefaults.standard.set(remaining, forKey: key)
+        }
+    }
+}
+
 extension CloudKitSessionSharing: InboxTransport {
     func inboxKey(account: CKRecord.ID) async throws -> Curve25519.KeyAgreement.PrivateKey {
         let id = CKRecord.ID(recordName: "inbox-" + Self.opaqueKey([containerID, account.recordName]))

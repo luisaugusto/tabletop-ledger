@@ -26,6 +26,10 @@ struct OwnerConnection: Identifiable, Equatable {
     var playerID: UUID { nomination.playerID }
     var requestID: UUID { nomination.connection?.offer.id ?? guestRequest ?? nomination.id }
 
+    func suggestionKey(container: String, sender: CKRecord.ID) -> String {
+        "suggestion-" + CloudKitSessionSharing.opaqueKey([container, sender.recordName, playerID.uuidString, recipient.recordName])
+    }
+
     static func candidates(_ links: [OwnerConnection]) -> [OwnerConnection] {
         let active = links.filter { $0.state != .available }
         let players = Set(active.map(\.playerID))
@@ -138,7 +142,7 @@ extension CloudKitSessionSharing {
     func resolveConnection(_ nomination: inout SessionShareDraft.Nomination, share: CKShare,
                            recap: SharedSessionRecap, session: GameSession, journal: JournalStore,
                            records: [String: CKRecord], shares: [CKRecord.ID: Result<CKRecord, Error>],
-                           account: CKRecord.ID, guestID: UUID? = nil) throws -> OwnerConnection? {
+                           account: CKRecord.ID, guestID: UUID? = nil) async throws -> OwnerConnection? {
         let marker = Self.connectionMarker(nomination, zone: share.recordID.zoneID, records: records)
         var link: CKShare?
         if let id = marker?.share?.recordID {
@@ -156,8 +160,35 @@ extension CloudKitSessionSharing {
         } else {
             nomination.connection = nil
         }
-        return try ownerConnection(session: session, journal: journal, share: share, recap: recap,
-                                   nomination: nomination, account: account, marker: marker, link: link, guestID: guestID)
+        guard let verified = try ownerConnection(session: session, journal: journal, share: share, recap: recap,
+                                                nomination: nomination, account: account, marker: marker, link: link,
+                                                guestID: guestID) else {
+            return nil
+        }
+        return try await reconcileDecline(&nomination, verified: verified, recapShare: share.recordID, account: account,
+                                          lookup: hasDecline)
+    }
+
+    // Only a verified receipt for this pending offer may retire it. Both
+    // single and grouped recaps already save the two pointers and delete
+    // just that guest's consent marker in one conflict-checked transaction.
+    func reconcileDecline(_ nomination: inout SessionShareDraft.Nomination, verified: OwnerConnection,
+                          recapShare: CKRecord.ID, account: CKRecord.ID,
+                          lookup: (ConnectionDecline) async throws -> Bool) async throws -> OwnerConnection? {
+        guard verified.nomination == nomination else { throw JournalCloudError.conflict }
+        guard verified.state == .pending, let binding = nomination.connection else { return verified }
+        let decline = ConnectionDecline(container: containerID, owner: account.recordName, recipient: verified.recipient,
+                                        recapShare: recapShare.recordName, proposal: nomination.id, offer: binding.offer.id)
+        do {
+            guard try await lookup(decline) else { return verified }
+        } catch {
+            if SessionInbox.accountLost(error) || Task.isCancelled { throw error }
+            // A failed lookup isn't a decline. Keep the verified pending
+            // state reserved until the next refresh.
+            return verified
+        }
+        nomination.connection = nil
+        return nil
     }
 
     private func ownerConnection(session: GameSession, journal: JournalStore, share: CKShare, recap: SharedSessionRecap,
@@ -205,6 +236,7 @@ extension CloudKitSessionSharing {
     @discardableResult
     func updateConnection(_ expected: OwnerConnection, groupSource: CKRecord.ID?,
                           in journal: JournalStore, account: CKRecord.ID,
+                          action: SessionSharing.OwnerAction = .manage, recordSuggestion: Bool = false,
                           approve: Bool? = nil, settling: Bool = false, revision: CKRecord? = nil) async throws
         -> SessionShareDraft.Nomination {
         try await requireAccount(account)
@@ -264,6 +296,23 @@ extension CloudKitSessionSharing {
             throw JournalCloudError.conflict
         }
 
+        var saving = [root, sourceRecord]
+        if let revision { saving.append(revision) }
+        if recordSuggestion {
+            let key = expected.suggestionKey(container: containerID, sender: account)
+            let id = CKRecord.ID(recordName: key, zoneID: ownerZone(account))
+            let handled = CKRecord(recordType: Self.markerType, recordID: id)
+            if action == .dismissSuggestion {
+                try await requireAccount(account)
+                _ = try await modify([handled], in: database)
+                return nomination
+            }
+            // The same private marker also prevents concurrent first asks
+            // from publishing two offers for different recaps of this pair.
+            saving.append(handled)
+        }
+        guard action != .dismissSuggestion else { throw JournalCloudError.conflict }
+
         var deletes: [CKRecord.ID] = []
         if let request = expected.guestRequest {
             // An explicit answer acknowledges exactly the reviewed nonce.
@@ -310,7 +359,7 @@ extension CloudKitSessionSharing {
               journal.syncAccount == nil || journal.syncAccount == Self.opaqueKey([account.recordName]) else {
             throw JournalCloudError.conflict
         }
-        _ = try await modify([root, sourceRecord] + [revision].compactMap { $0 }, deleting: deletes, in: database)
+        _ = try await modify(saving, deleting: deletes, in: database)
         try await requireAccount(account)
         return nomination
     }
@@ -324,7 +373,8 @@ extension CloudKitSessionSharing {
         // The URL is remote input. Never open it in a browser or follow it
         // outside CloudKit. Require the exact owner, zone and proposed row.
         guard offer.url.scheme == "https", let host = offer.url.host,
-              host == "icloud.com" || host.hasSuffix(".icloud.com") else { throw JournalCloudError.invalidRecord }
+              host == "icloud.com" || host.hasSuffix(".icloud.com"),
+              offer.url.user == nil, offer.url.password == nil, offer.url.port == nil else { throw JournalCloudError.invalidRecord }
         let metadata = try await container.shareMetadata(for: offer.url)
         guard metadata.containerIdentifier == containerID, metadata.share.publicPermission == .none,
               metadata.ownerIdentity.userRecordID.map({ $0.recordName == zone.ownerName }) ?? true,
@@ -342,15 +392,20 @@ extension CloudKitSessionSharing {
         guard let recapShare, let root = session.rootID, let offer = session.recap.connectionOffer,
               let proposal = session.recap.proposal, session.recap.players.indices.contains(proposal.row) else { return nil }
         let metadata = try await connectionMetadata(offer, proposal: proposal.id, zone: session.zone)
-        guard root.zoneID == session.zone, session.zone.ownerName != account.recordName,
+        guard session.shareID == recapShare.recordID, root.zoneID == session.zone,
+              session.zone.ownerName != account.recordName, session.zone.ownerName != CKCurrentUserDefaultName,
+              session.zone.zoneName == Self.zonePrefix + Self.opaqueKey([containerID, session.zone.ownerName]),
               metadata.share.recordID != recapShare.recordID,
               metadata.share.currentUserParticipant?.userIdentity.userRecordID.map({
                   $0 == account || $0.recordName == CKCurrentUserDefaultName
               }) ?? true else { throw JournalCloudError.invalidRecord }
         if metadata.participantStatus == .pending {
             let id = Self.declineID(session: session.id, offer: offer.id)
-            guard try await recordIfPresent(id, in: container.privateCloudDatabase) == nil,
-                  let scope = ConnectionScope(container: containerID, owner: session.zone.ownerName,
+            if try await recordIfPresent(id, in: container.privateCloudDatabase) != nil {
+                try? await sendDecline(for: session, account: account, retry: true)
+                return nil
+            }
+            guard let scope = ConnectionScope(container: containerID, owner: session.zone.ownerName,
                                               guest: account.recordName, proposal: proposal.id, recipient: proposal.recipient),
                   try await guestIntent(scope).declinedOffer != offer.id else { return nil }
         }
@@ -386,18 +441,28 @@ extension CloudKitSessionSharing {
             _ = try await container.accept(metadata)
         } else {
             try await requireAccount(account)
+            var queueReceipt = false
             if !expected.accepted {
                 guard let scope = ConnectionScope(container: containerID, owner: current.zone.ownerName,
                                                   guest: account.recordName, proposal: expected.proposal.id,
                                                   recipient: expected.proposal.recipient) else {
                     throw JournalCloudError.invalidRecord
                 }
-                try await writeIntent(in: scope, account: account, replacing: nil) {
-                    $0.declinedOffer = expected.offer.id
+                // Use the same signal as guest requests. Only queue a separate
+                // receipt if delivery is interrupted, never for a stale or invalid reply.
+                do {
+                    try await writeIntent(in: scope, account: account, replacing: nil) {
+                        $0.declinedOffer = expected.offer.id
+                    }
+                } catch let error as CKError where [.networkUnavailable, .networkFailure, .serviceUnavailable,
+                                                    .requestRateLimited].contains(error.code) {
+                    try await requireAccount(account)
+                    queueReceipt = true
                 }
             }
             try await Self.declineOrDisconnect(expected, savePrivate: container.privateCloudDatabase.save,
                                                deleteShared: database.deleteRecord(withID:))
+            if queueReceipt { try? await sendDecline(for: current, account: account, retry: false) }
         }
         try await requireAccount(account)
     }
@@ -409,7 +474,8 @@ extension CloudKitSessionSharing {
             _ = try await deleteShared(connection.share)
         } else {
             // A pending consent share is absent from the guest's shared database.
-            // Dismiss just this offer privately so a new request can still appear.
+            // Every guest device can suppress the offer using this decision.
+            // Only the replying device queues the receipt for delivery.
             let id = declineID(session: connection.id, offer: connection.offer.id)
             _ = try await savePrivate(CKRecord(recordType: markerType, recordID: id))
         }

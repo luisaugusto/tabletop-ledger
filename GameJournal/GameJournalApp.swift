@@ -242,7 +242,6 @@ struct JournalTabs: View {
                         showAllSessions: selection == nil ? nil : showAllSessions) { selectedTab = .players }
                 .postHogScreenView("Me")
                 .tabItem { Label("Me", systemImage: "person.crop.circle") }
-                .badge(sharing.incomingConnections.count)
                 .tag(Tab.profile)
         }
         .environment(\.openSavedSession) { showSession(.session($0)) }
@@ -301,7 +300,7 @@ struct JournalTabs: View {
 enum SessionRoute: Hashable {
     case session(UUID, keepsNavigationAfterEdit: Bool = false)
     case sharedSession(String)
-    case allSessions
+    case allSessions, allSharedSessions
     case gamesPlayed(window: Range<Date>? = nil)
     case gameHistory(String, window: Range<Date>? = nil)
     case players(window: Range<Date>)
@@ -313,8 +312,8 @@ enum SessionRoute: Hashable {
             SessionDetail(sessionID: id, keepsNavigationAfterEdit: keepsNavigationAfterEdit).postHogScreenView("Session Detail")
         case .sharedSession(let id):
             ReceivedSessionView(id: id)
-        case .allSessions:
-            AllSessionsView().postHogScreenView("All Sessions")
+        case .allSessions, .allSharedSessions:
+            AllSessionsView(sharedOnly: self == .allSharedSessions).postHogScreenView("All Sessions")
         case .gamesPlayed(let window):
             GamesPlayedView(window: window)
         case .gameHistory(let key, let window):

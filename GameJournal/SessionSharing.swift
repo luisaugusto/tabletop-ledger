@@ -243,7 +243,32 @@ enum SessionInvitation: Identifiable {
             .sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
-    var inboxBadge: Int { unreadCount + requestsToReview.count }
+    var inboxBadge: Int { unreadCount + requestsToReview.count + incomingConnections.count }
+
+    // Use the same verified pairs as Sharing connections. The local Inbox
+    // key deliberately spans nominations, shares and repeated invitations.
+    private func suggestionID(_ link: OwnerConnection, account: CKRecord.ID) -> String {
+        let key = CloudKitSessionSharing.opaqueKey([cloud?.containerID ?? "", account.recordName,
+                                                   link.playerID.uuidString, link.recipient.recordName])
+        return "suggestion-" + key
+    }
+
+    var inboxSuggestions: [OwnerConnection] {
+        guard let accountID else { return [] }
+        return playersToAsk.filter {
+            $0.context != nil && !inbox.hasOpened(suggestionID($0, account: accountID))
+        }
+    }
+
+    func dismissSuggestion(_ link: OwnerConnection) {
+        guard let accountID, inboxSuggestions.contains(link) else { return }
+        inbox.markRead(suggestionID(link, account: accountID))
+    }
+
+    func askFromInbox(_ link: OwnerConnection) async throws {
+        guard inboxSuggestions.contains(link) else { throw JournalCloudError.conflict }
+        try await updateConnection(link)
+    }
 
     var guestRequests: [GuestRequest] {
         guard connectionsAvailable, !updatingConnection else { return [] }
@@ -306,6 +331,7 @@ enum SessionInvitation: Identifiable {
                 updated.guestRequest = nil
             }
             invitations[snapshot]?.connections[index] = updated
+            inbox.markRead(suggestionID(snapshot, account: accountID))
             return
         }
         #endif
@@ -322,6 +348,7 @@ enum SessionInvitation: Identifiable {
             try await cloud.updateConnection(snapshot, groupSource: latest.groupSource(for: snapshot),
                                              in: journal, account: accountID, approve: approve, revision: revision)
         }
+        inbox.markRead(suggestionID(snapshot, account: accountID))
     }
 
     func answerConnection(_ snapshot: GuestConnection, connect: Bool) async throws {
@@ -332,6 +359,7 @@ enum SessionInvitation: Identifiable {
             var link = snapshot
             link.accepted = connect
             verifiedGuests[snapshot.id] = connect ? link : nil
+            (inboxTransport as? UITestJournal.SyntheticInbox)?.sessions[snapshot.id]?.connection = verifiedGuests[snapshot.id]
             if let index = received.firstIndex(where: { $0.id == snapshot.id }) {
                 received[index].connection = verifiedGuests[snapshot.id]
             }
@@ -434,7 +462,7 @@ enum SessionInvitation: Identifiable {
         var checkedReceived = false
         do {
             // First reconcile shares accepted on another device. They should
-            // move to Accepted recaps without a withdrawal notice.
+            // leave Pending without a withdrawal notice.
             if let cloud {
                 checkedReceived = try await refreshReceived(cloud, account: account, generation: generation)
             }
@@ -630,7 +658,7 @@ enum SessionInvitation: Identifiable {
         #if DEBUG && targetEnvironment(simulator)
         case .fixture(let fixture):
             precondition(cloud == nil)
-            setAccount(CKRecord.ID(recordName: "synthetic-viewer"))
+            setAccount(expectedAccount ?? CKRecord.ID(recordName: "synthetic-viewer"))
             session = fixture
         #endif
         }

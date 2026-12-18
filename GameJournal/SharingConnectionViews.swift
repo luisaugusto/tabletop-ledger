@@ -99,18 +99,48 @@ private struct OwnerConnectionCard: View {
 struct GuestConnectionPrompt: View {
     let sharing: SessionSharing
     let link: GuestConnection
-    var includesRecap = false
+    enum Placement {
+        case recap, connections
+        case inbox(open: () -> Void)
+    }
+    var placement: Placement = .recap
+
+    private var inInbox: Bool {
+        if case .inbox = placement { return true }
+        return false
+    }
 
     var body: some View {
         let name = Text(link.player.displayName).bold()
         let owner = link.ownerName.map { Text($0).bold() } ?? Text("The session owner").bold()
         let row = rowSummary(index: link.proposal.row, score: link.player.score, winner: link.player.isWinner)
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Connect for sharing?", systemImage: "link")
-                .font(.title3.bold()).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: inInbox ? 10 : 12) {
+            Label(inInbox ? "Connect for sharing" : "Connect for sharing?", systemImage: "link")
+                .font(inInbox ? .headline : .title3.bold())
+                .accessibilityAddTraits(.isHeader)
             Text("\(owner) wants to remember you as \(name) for future invites.")
+                .font(inInbox ? .subheadline : .body)
                 .foregroundStyle(Theme.ink)
-            if includesRecap {
+            switch placement {
+            case .inbox(let open):
+                Button(action: open) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "dice").accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(link.game).font(.subheadline.weight(.semibold))
+                            Text("\(link.day, format: guestDate) · \(connectionScoreLabel(link.player.score))")
+                                .font(.footnote).foregroundStyle(connectionSecondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .frame(minHeight: 44)
+                    .background(.white.opacity(0.7), in: .rect(cornerRadius: 13))
+                }
+                .accessibilityLabel("View recap for \(link.game)")
+                .accessibilityValue(Text("\(link.day, format: guestDate) · \(row)"))
+            case .connections:
                 NavigationLink {
                     ReceivedSessionView(id: link.id)
                 } label: {
@@ -130,11 +160,13 @@ struct GuestConnectionPrompt: View {
                 }
                 .accessibilityLabel("View recap for \(link.game)")
                 .accessibilityValue(Text("\(link.day, format: guestDate) · \(row)"))
-            } else {
+            case .recap:
                 row.font(.subheadline.weight(.semibold))
             }
-            Text("Connecting won’t share other sessions or change your stats.")
-                .font(.subheadline).foregroundStyle(connectionSecondary)
+            Text(inInbox ? "No other sessions are shared. Your stats stay the same."
+                         : "Connecting won’t share other sessions or change your stats.")
+                .font(inInbox ? .footnote : .subheadline)
+                .foregroundStyle(connectionSecondary)
             ConnectionActions(secondary: "Decline", primary: "Connect",
                               cancel: { answer(false) }, confirm: { answer(true) })
         }
@@ -158,8 +190,12 @@ var guestDate: Date.FormatStyle {
     return style
 }
 
+func connectionScoreLabel(_ score: String?) -> String {
+    score.map { String(localized: "Score \($0)") } ?? String(localized: "No score")
+}
+
 private func rowSummary(index: Int, score: String?, winner: Bool) -> Text {
-    let value = score.map { String(localized: "Score \($0)") } ?? String(localized: "No score")
+    let value = connectionScoreLabel(score)
     let row = index + 1
     return winner ? Text("Player \(row) · \(value) · Winner") : Text("Player \(row) · \(value)")
 }
@@ -318,7 +354,7 @@ struct SharingConnectionsView: View {
                     OwnerRequestCard(sharing: sharing, link: request)
                 }
                 ForEach(incoming) { link in
-                    GuestConnectionPrompt(sharing: sharing, link: link, includesRecap: true)
+                    GuestConnectionPrompt(sharing: sharing, link: link, placement: .connections)
                 }
             }
         }

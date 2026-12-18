@@ -203,6 +203,7 @@ private struct ProfileConnectionsLink: View {
 
     var body: some View {
         let requests = count == 1 ? Text("1 request") : Text("\(count) requests")
+        let status = requests.font(.subheadline).foregroundStyle(connectionSecondary)
         NavigationLink {
             SharingConnectionsView()
         } label: {
@@ -212,11 +213,11 @@ private struct ProfileConnectionsLink: View {
                     HStack {
                         Text("Sharing connections")
                         Spacer(minLength: 8)
-                        if count > 0 { badge(requests) }
+                        if count > 0 { status }
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Sharing connections")
-                        if count > 0 { badge(requests) }
+                        if count > 0 { status }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -234,13 +235,6 @@ private struct ProfileConnectionsLink: View {
         .accessibilityLabel("Sharing connections")
         .accessibilityValue(count > 0 ? Text("\(requests) awaiting your reply") : Text(""))
         .accessibilityIdentifier("profile-sharing-connections")
-    }
-
-    private func badge(_ requests: Text) -> some View {
-        requests.font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 11).padding(.vertical, 4)
-            .background(Color(red: 0.64, green: 0.26, blue: 0.14), in: Capsule())
     }
 }
 

@@ -47,9 +47,16 @@ struct InboxSnapshot {
     func isUnread(_ item: PlayerRequest) -> Bool { !opened.contains(item.id) }
     func isUnread(_ item: InboxInvitation) -> Bool { !opened.contains(item.id) }
 
+    // Preserve the existing sent-date order within both groups.
+    var invitationsForReview: [InboxInvitation] {
+        pending.filter(isUnread) + pending.filter { !isUnread($0) }
+    }
+
+    // Keep the same on-device set of opaque keys. Invitation keys include
+    // the share, while a handled suggestion spans shares for the same pair.
+    func hasOpened(_ id: String) -> Bool { opened.contains(id) }
+
     func markRead(_ id: String) {
-        // The key includes the container, both accounts and the specific
-        // share. A fresh invitation to the same game starts unread.
         guard opened.insert(id).inserted, let readURL else { return }
         try? JSONEncoder().encode(opened).write(to: readURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }

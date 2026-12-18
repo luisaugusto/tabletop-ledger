@@ -250,10 +250,7 @@ final class SessionEditorUITests: XCTestCase {
     }
 
     private func captureExpansions(_ app: XCUIApplication, _ state: String) {
-        let capture = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        capture.name = "expansions-\(state)"
-        capture.lifetime = .keepAlways
-        add(capture)
+        captureEvidence("expansions-\(state)", screenshot: app.screenshot())
     }
 
     func testCatalogSelectionAndLinkedRecent() {
@@ -816,9 +813,6 @@ final class SessionEditorUITests: XCTestCase {
     }
 
     private func attachScreenshot(of app: XCUIApplication, named name: String) {
-        let capture = XCTAttachment(screenshot: app.screenshot())
-        capture.name = name
-        capture.lifetime = .keepAlways
-        add(capture)
+        captureEvidence(name, screenshot: app.screenshot())
     }
 }

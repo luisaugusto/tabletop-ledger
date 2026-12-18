@@ -289,10 +289,7 @@ extension XCTestCase {
     }
 
     func attachEditor(_ name: String, in app: XCUIApplication) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        captureEvidence(name, screenshot: app.screenshot())
     }
 
     func assertBlank(_ field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {

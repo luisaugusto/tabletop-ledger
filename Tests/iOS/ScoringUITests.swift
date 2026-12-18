@@ -237,16 +237,26 @@ final class ScoringUITests: XCTestCase {
     }
 }
 
-// XCTest's first polling interval adds up across the editor and relaunch.
-// Check the current snapshot first, keeping the full wait for transitions.
+// An already visible control should not have to wait for XCTest's first
+// poll. Keep the full XCTest wait for transitions that are still in progress.
+// Use the immediate check only when the test expects the control's new state
+// and an already-true value cannot be leftover state from the previous screen.
 @MainActor
-private extension XCUIElement {
+extension XCUIElement {
     func appears(within timeout: TimeInterval) -> Bool {
         exists || waitForExistence(timeout: timeout)
     }
 
     func becomesHittable(within timeout: TimeInterval) -> Bool {
         (exists && isHittable) || wait(for: \.isHittable, toEqual: true, timeout: timeout)
+    }
+
+    func becomesSelected(within timeout: TimeInterval) -> Bool {
+        (exists && isSelected) || wait(for: \.isSelected, toEqual: true, timeout: timeout)
+    }
+
+    func hasLabel(_ expected: String, within timeout: TimeInterval) -> Bool {
+        (exists && label == expected) || wait(for: \.label, toEqual: expected, timeout: timeout)
     }
 }
 
@@ -260,7 +270,7 @@ extension XCTestCase {
         } else {
             field.coordinate(withNormalizedOffset: CGVector(dx: 0.73, dy: 0.5)).tap()
         }
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), file: file, line: line)
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 10), file: file, line: line)
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + text)
     }
 

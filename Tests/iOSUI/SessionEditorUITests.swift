@@ -155,19 +155,19 @@ final class SessionEditorUITests: XCTestCase {
             """
         ])
         let log = app.buttons["Log game"]
-        XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(log.becomesHittable(within: 10))
         log.tap()
         let title = app.textFields["Game name"]
-        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(title.becomesHittable(within: 8))
         title.tap()
         app.buttons["Maple Hollow (2025)"].tap()
         let row = app.buttons["Expansions played"]
-        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(row.becomesHittable(within: 8))
         XCTAssertEqual(row.value as? String, "Optional")
         captureExpansions(app, "row")
         row.tap()
         let lantern = app.buttons["Lantern Walk"]
-        XCTAssertTrue(lantern.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(lantern.becomesHittable(within: 8))
         XCTAssertFalse(app.buttons["Garden Market"].isSelected)
         XCTAssertTrue(app.links["Data from theboardgamedb.com"].exists)
         lantern.tap()
@@ -176,38 +176,39 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Riverboats"].isSelected)
         captureExpansions(app, "picker")
         app.buttons["Done"].tap()
-        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(row.becomesHittable(within: 8))
         XCTAssertEqual(row.value as? String, "2 selected, Lantern Walk, Riverboats")
         captureExpansions(app, "selected")
         app.tapSaveSession()
         let detail = app.scrollViews["session-detail-scroll"]
-        XCTAssertTrue(detail.staticTexts["Lantern Walk, Riverboats"].waitForExistence(timeout: 8))
+        XCTAssertTrue(detail.staticTexts["Lantern Walk, Riverboats"].appears(within: 8))
 
         app.terminate()
+        app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_JOURNAL_JSON")
         app.launchEnvironment["TABLETOP_LEDGER_TEST_EXPANSIONS"] = "offline"
         app.launch()
         openSession(prior, in: app) // The first row with this title is the newly logged play.
         editSession(in: app)
-        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(row.becomesHittable(within: 8))
         row.tap()
-        XCTAssertTrue(lantern.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(lantern.becomesSelected(within: 8))
         XCTAssertTrue(app.staticTexts["You’re offline. Your saved expansions are still here."].exists)
         app.buttons["Riverboats"].tap()
         enter("Solstice Pack\n", into: app.textFields["Expansion name"], in: app)
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["2 selected"].exists)
         app.buttons["Done"].tap()
-        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(row.becomesHittable(within: 8))
         XCTAssertEqual(row.value as? String, "2 selected, Lantern Walk, Solstice Pack")
         row.tap()
-        XCTAssertTrue(lantern.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(lantern.becomesSelected(within: 8))
         captureExpansions(app, "offline")
         lantern.tap()
         app.navigationBars["Expansions played"].buttons["Cancel"].tap()
-        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(row.becomesHittable(within: 8))
         XCTAssertEqual(row.value as? String, "2 selected, Lantern Walk, Solstice Pack")
         app.tapSaveSession()
-        XCTAssertTrue(detail.staticTexts["Lantern Walk, Solstice Pack"].waitForExistence(timeout: 8))
+        XCTAssertTrue(detail.staticTexts["Lantern Walk, Solstice Pack"].appears(within: 8))
         captureExpansions(app, "detail")
     }
 
@@ -217,44 +218,44 @@ final class SessionEditorUITests: XCTestCase {
             "TABLETOP_LEDGER_TEST_EXPANSIONS": #"{"data":{"id":"bay","relations":{"expansions":[]}}}"#
         ])
         let log = app.buttons["Log game"]
-        XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(log.becomesHittable(within: 10))
         log.tap()
         let title = app.textFields["Game name"]
-        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(title.becomesHittable(within: 8))
         enter("Wi", into: title, in: app)
         let game = app.buttons["Willow Bay"]
-        XCTAssertTrue(game.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(game.becomesHittable(within: 8))
         game.tap()
         let row = app.buttons["Expansions played"]
-        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(row.becomesHittable(within: 8))
         row.tap()
         let empty = app.staticTexts["No expansions listed for this game."]
-        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        XCTAssertTrue(empty.appears(within: 8))
         XCTAssertFalse(app.buttons["Add"].isEnabled)
         captureExpansions(app, "empty")
         let name = app.textFields["Expansion name"]
         enter("Lighthouse", into: name, in: app)
         app.buttons["Add"].tap()
         app.buttons["Done"].tap()
-        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(row.becomesHittable(within: 8))
         XCTAssertEqual(row.value as? String, "1 selected, Lighthouse")
         enter("Orchard\n", into: title, in: app, replacing: "Willow Bay")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
         XCTAssertEqual(row.value as? String, "Optional")
         row.tap()
-        XCTAssertTrue(name.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(name.becomesHittable(within: 8))
         XCTAssertFalse(empty.exists)
         enter("The Mill\n", into: name, in: app)
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
         app.buttons["Done"].tap()
         app.tapSaveSession()
         declineFirstSaveSync(in: app)
-        XCTAssertTrue(app.scrollViews["session-detail-scroll"].staticTexts["The Mill"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.scrollViews["session-detail-scroll"].staticTexts["The Mill"].appears(within: 8))
     }
 
     private func declineFirstSaveSync(in app: XCUIApplication) {
         let decline = app.buttons["Not now"]
-        XCTAssertTrue(decline.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(decline.becomesHittable(within: 8))
         decline.tap()
         XCTAssertTrue(decline.waitForNonExistence(timeout: 5))
     }
@@ -287,13 +288,13 @@ final class SessionEditorUITests: XCTestCase {
         let choice = app.buttons["Dune (1979)"]
         func startEntry() {
             let log = app.buttons["Log game"]
-            XCTAssertTrue(log.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            XCTAssertTrue(log.becomesHittable(within: 10))
             log.tap()
-            XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(title.becomesHittable(within: 8))
             title.tap()
         }
         func chooseEdition() {
-            XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertTrue(choice.becomesHittable(within: 5))
             choice.tap()
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
             XCTAssertEqual(title.value as? String, "Dune")
@@ -301,9 +302,9 @@ final class SessionEditorUITests: XCTestCase {
         }
 
         startEntry()
-        XCTAssertTrue(app.staticTexts["Searches go to The Board Game Database."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Searches go to The Board Game Database."].appears(within: 5))
         title.typeText("Du")
-        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        XCTAssertTrue(choice.appears(within: 5))
         XCTAssertTrue(app.buttons["Dune (2019)"].exists)
         XCTAssertTrue(app.buttons["Dune (1984)"].exists)
         XCTAssertFalse(app.buttons["Dune Extra"].exists)
@@ -312,23 +313,23 @@ final class SessionEditorUITests: XCTestCase {
         chooseEdition()
         app.tapSaveSession()
         declineFirstSaveSync(in: app)
-        XCTAssertTrue(app.navigationBars["Dune"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Dune"].appears(within: 8))
 
         app.returnToHistoryFromSession()
         startEntry()
         // Reuse the same edition through Recents, without typing a query.
         chooseEdition()
         app.tapSaveSession()
-        XCTAssertTrue(app.navigationBars["Dune"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Dune"].appears(within: 8))
 
         app.returnToHistoryFromSession()
         startEntry()
         title.typeText("Dusk")
-        XCTAssertTrue(choice.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(choice.becomesHittable(within: 5))
         app.keyboards.firstMatch.buttons["Done"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
         app.tapSaveSession()
-        XCTAssertTrue(app.navigationBars["Dusk"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Dusk"].appears(within: 8))
 
         app.terminate()
         app.launchEnvironment.removeValue(forKey: "TABLETOP_LEDGER_TEST_CATALOG")
@@ -338,7 +339,7 @@ final class SessionEditorUITests: XCTestCase {
         ].joined(separator: ",")
         app.launch()
         startEntry()
-        XCTAssertTrue(app.staticTexts["Recent games"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Recent games"].appears(within: 5))
         XCTAssertFalse(app.buttons["Dune (2019)"].exists)
         chooseEdition()
     }
@@ -349,21 +350,21 @@ final class SessionEditorUITests: XCTestCase {
         let glasswind = GameSession(game: "Glasswind Orchard and the Moonlit Market", entries: [Entry(playerID: me.id)])
         let app = try launch(JournalData(players: [me], sessions: [riverglass, glasswind]))
         let logGame = app.buttons["Log game"]
-        XCTAssertTrue(logGame.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(logGame.becomesHittable(within: 10))
         logGame.tap()
         let title = app.textFields["Game name"]
         let recentGames = app.staticTexts["Recent games"]
         let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(title.becomesHittable(within: 8))
         XCTAssertFalse(recentGames.exists)
         title.tap()
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-        XCTAssertTrue(recentGames.waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.appears(within: 5))
+        XCTAssertTrue(recentGames.appears(within: 5))
         title.typeText("gLaSs")
         let suggestion = app.buttons[riverglass.game]
-        XCTAssertTrue(suggestion.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(suggestion.becomesHittable(within: 5))
         let other = app.buttons[glasswind.game]
-        XCTAssertTrue(other.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(other.becomesHittable(within: 5))
         XCTAssertFalse(suggestion.frame.intersects(other.frame))
         suggestion.tap()
         XCTAssertEqual(title.value as? String, riverglass.game)
@@ -374,15 +375,15 @@ final class SessionEditorUITests: XCTestCase {
         enter(manualTitle, into: title, in: app, replacing: riverglass.game)
         XCTAssertTrue(recentGames.waitForNonExistence(timeout: 5), "An unmatched title should hide suggestions")
         let done = keyboard.buttons["Done"]
-        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(done.becomesHittable(within: 5))
         done.tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 15), "Done should dismiss the keyboard")
         XCTAssertEqual(title.value as? String, manualTitle)
         app.tapSaveSession()
         let detail = app.navigationBars[manualTitle]
-        XCTAssertTrue(detail.staticTexts[manualTitle].waitForExistence(timeout: 8))
+        XCTAssertTrue(detail.staticTexts[manualTitle].appears(within: 8))
         app.returnToHistoryFromSession()
-        XCTAssertTrue(app.buttons["See all 3 sessions"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["See all 3 sessions"].appears(within: 8))
         for name in [manualTitle, riverglass.game, glasswind.game] {
             XCTAssertTrue(recentSession(name, in: app).exists)
         }
@@ -805,10 +806,10 @@ final class SessionEditorUITests: XCTestCase {
 
     private func openSession(_ session: GameSession, in app: XCUIApplication) {
         let row = recentSession(session.game, in: app)
-        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertTrue(row.appears(within: 15))
         reveal(row, in: app)
         row.tap()
-        XCTAssertTrue(app.navigationBars[session.game].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars[session.game].appears(within: 8))
     }
 
     private func recentSession(_ title: String, in app: XCUIApplication) -> XCUIElement {
@@ -826,9 +827,9 @@ final class SessionEditorUITests: XCTestCase {
     private func editSession(in app: XCUIApplication) {
         app.openSessionActionsMenu()
         let edit = app.buttons["Edit"]
-        XCTAssertTrue(edit.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(edit.becomesHittable(within: 8))
         edit.tap()
-        XCTAssertTrue(app.navigationBars["Edit session"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Edit session"].appears(within: 8))
     }
 
     private func attachScreenshot(of app: XCUIApplication, named name: String) {

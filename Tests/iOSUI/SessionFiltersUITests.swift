@@ -29,7 +29,7 @@ final class SessionFiltersUITests: XCTestCase {
         defer { app.terminate() }
 
         let allSessions = app.buttons["open-all-sessions"]
-        XCTAssertTrue(allSessions.waitForExistence(timeout: 12))
+        XCTAssertTrue(allSessions.appears(within: 12))
         if !allSessions.isHittable { app.swipeUp() }
         allSessions.tap()
         let resultCount = app.staticTexts["session-result-count"]
@@ -75,7 +75,7 @@ final class SessionFiltersUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Last Year"].exists)
 
         lastWeek.tap()
-        XCTAssertTrue(lastWeek.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertTrue(lastWeek.becomesSelected(within: 5))
         XCTAssertFalse(from.exists)
         XCTAssertFalse(through.exists)
         assertLabel("Apply", on: dateApply)
@@ -85,8 +85,8 @@ final class SessionFiltersUITests: XCTestCase {
         editDate.tap()
         XCTAssertTrue(lastWeek.isSelected)
         dateRange.tap()
-        XCTAssertTrue(dateRange.wait(for: \.isSelected, toEqual: true, timeout: 5))
-        XCTAssertTrue(from.waitForExistence(timeout: 5))
+        XCTAssertTrue(dateRange.becomesSelected(within: 5))
+        XCTAssertTrue(from.appears(within: 5))
         XCTAssertTrue(through.exists)
         dateApply.tap()
         assertLabel("Show 1 session", on: apply)
@@ -95,7 +95,7 @@ final class SessionFiltersUITests: XCTestCase {
         let appliedFilterValue = filters.value as? String
 
         app.buttons["all-sessions-session-\(shared.id.uuidString)"].tap()
-        XCTAssertTrue(app.staticTexts["A shared victory"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["A shared victory"].appears(within: 8))
         app.navigationBars[shared.game].buttons.firstMatch.tap()
         assertLabel("1 of 6 sessions", on: resultCount)
 
@@ -149,7 +149,7 @@ final class SessionFiltersUITests: XCTestCase {
     }
 
     private func assertLabel(_ expected: String, on element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(element.wait(for: \.label, toEqual: expected, timeout: 10),
+        XCTAssertTrue(element.hasLabel(expected, within: 10),
                       "Expected \(expected), got \(element.label)", file: file, line: line)
     }
 }

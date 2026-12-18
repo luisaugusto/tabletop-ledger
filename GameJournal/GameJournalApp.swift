@@ -392,6 +392,12 @@ struct HistoryView: View {
         }
         .onChange(of: isHistoryRoot && launchFinished && scenePhase == .active && store.error == nil,
                   initial: true) { _, ready in
+            #if DEBUG && targetEnvironment(simulator)
+            if ready, let saved = UITestJournal.saveFirstSessionIfRequested(in: store) {
+                savedSession = saved
+                openNewSession()
+            }
+            #endif
             if ready, store.analytics.consent?.choice == .unprompted {
                 analyticsPromptVisible = true
             }

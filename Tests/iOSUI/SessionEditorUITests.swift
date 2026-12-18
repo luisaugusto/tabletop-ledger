@@ -48,7 +48,6 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(firstPhoto.isSelected)
         XCTAssertFalse(secondPhoto.isSelected)
 
-        let firstActions = editor.buttons["Actions for photo 1"]
         let secondActions = editor.buttons["Actions for photo 2"]
         let setMain = app.buttons["Set as Main Image"]
         let delete = app.buttons["Delete Image"]
@@ -106,26 +105,11 @@ final class SessionEditorUITests: XCTestCase {
         attachScreenshot(of: app, named: "GH123-All-Sessions")
         row.tap()
 
+        // Check the reopened cover, its menu and removal fallback in the same draft.
+        // Store regressions exercise non-cover deletion and exact discard-byte preservation.
         editSession(in: app)
         XCTAssertTrue(secondPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssertEqual(secondPhoto.identifier, second)
-        firstActions.tap()
-        XCTAssertTrue(setMain.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        setMain.tap()
-        XCTAssertTrue(firstPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5))
-        secondActions.tap()
-        XCTAssertTrue(delete.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        delete.tap()
-        XCTAssertTrue(editorCount.wait(for: \.label, toEqual: "2 attached", timeout: 8))
-        XCTAssertEqual(secondPhoto.identifier, third)
-        discardChanges(in: app)
-        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
-        XCTAssertTrue(app.navigationBars[empty.game].buttons["session-actions"].firstMatch.waitForExistence(timeout: 8))
-        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
-        XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
-
-        editSession(in: app)
-        XCTAssertTrue(secondPhoto.wait(for: \.isSelected, toEqual: true, timeout: 5), "Discard keeps the saved cover")
         secondActions.tap()
         let current = app.buttons["Currently the Main Image"]
         XCTAssertTrue(current.waitForExistence(timeout: 5))
@@ -138,6 +122,11 @@ final class SessionEditorUITests: XCTestCase {
         XCTAssertTrue(firstPhoto.isSelected)
         XCTAssertEqual(firstPhoto.identifier, first)
         XCTAssertEqual(secondPhoto.identifier, third)
+        discardChanges(in: app)
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars[empty.game].buttons["session-actions"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(savedCount.wait(for: \.label, toEqual: "3 attached", timeout: 8))
+        XCTAssertEqual(detail.buttons["Photo 2"].identifier, second)
     }
 
     func testExpansionsForLinkedRecentAndOfflineEdit() throws {

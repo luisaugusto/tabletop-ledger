@@ -28,6 +28,15 @@ struct SessionEditor: View {
     @State private var showCamera = false
     @State private var error: String?
     @State private var discard = false
+    @State private var usage = EditorUsage()
+
+    private func finishUsage(discarded: Bool) {
+        guard let summary = usage.finish(selected: titleSearch.selectedCatalog, outcome: titleSearch.searchOutcome) else { return }
+        store.analytics.capture(summary)
+        if discarded {
+            store.recordDiscard(of: session, creationSource: creationSource, stage: usage.stage)
+        }
+    }
     private var isNewSession: Bool {
         !store.data.sessions.contains { $0.id == session.id }
     }
@@ -113,6 +122,23 @@ struct SessionEditor: View {
         .background(Theme.cream).foregroundStyle(Theme.ink).navigationTitle(isNewSession ? "Log a game" : "Edit session").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .postHogScreenView("Session Editor")
+        .onAppear {
+            if let event = usage.start(new: isNewSession, source: creationSource) {
+                store.analytics.capture(event)
+            }
+        }
+        .onChange(of: session.entries) { old, new in
+            usage.stage = old.map { $0.playerID } == new.map { $0.playerID } ? .scoring : .players
+        }
+        .onChange(of: session.scoreCategories) { usage.stage = .scoring }
+        .onChange(of: session.notes) { usage.stage = .review }
+        .onChange(of: session.photos) { usage.stage = .review }
+        .onChange(of: session.expansions) { old, new in
+            usage.stage = .gameLookup
+            for item in new where !old.contains(item) {
+                store.analytics.capture(.expansionSelected(catalog: item.bgdbID != nil))
+            }
+        }
         .toolbar(.visible, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { discard = true } } }
         .interactiveDismissDisabled()
@@ -121,7 +147,7 @@ struct SessionEditor: View {
                 photoWork?.cancel()
                 titleSearch.cancel()
                 expansionLookup.cancel()
-                store.recordDiscard(of: session, creationSource: creationSource)
+                finishUsage(discarded: true)
                 dismiss()
             }
             Button("Keep editing", role: .cancel) {}
@@ -290,6 +316,7 @@ struct SessionEditor: View {
                 // Trimming a linked title preserves its selection and attribution.
                 guard session.bgdb == nil else { return }
                 expansionLookup.cancel()
+                usage.stage = .gameLookup
                 titleSearch.update(value, catalog: gameNameFocused ? gameCatalog : nil)
             }))
                 .accessibilityLabel("Game name")
@@ -339,6 +366,7 @@ struct SessionEditor: View {
     }
 
     private func selectTitle(_ suggestion: GameTitleSuggestion, from list: GameTitleSearch.Selection) {
+        usage.stage = .gameLookup
         titleSearch.select(suggestion, from: list, in: &session)
         gameNameFocused = false
         expansionLookup.select(session.bgdb, catalog: gameCatalog)
@@ -377,6 +405,7 @@ struct SessionEditor: View {
         }
         .onChange(of: selectedScoreFormat) { _, format in
             guard format != session.scoreFormat else { return }
+            usage.stage = .scoring
             guard validateSubtotals() else {
                 selectedScoreFormat = session.scoreFormat
                 return
@@ -645,6 +674,7 @@ struct SessionEditor: View {
     }
 
     private func save() {
+        usage.stage = .review
         guard !preparingPhotos else { return }
         session.game = session.game.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.game.isEmpty, !session.entries.isEmpty else { return }
@@ -670,6 +700,7 @@ struct SessionEditor: View {
             ])
             titleSearch.cancel()
             expansionLookup.cancel()
+            finishUsage(discarded: false)
             onSave(saved)
             dismiss()
         } catch {

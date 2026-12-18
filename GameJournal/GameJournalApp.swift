@@ -273,7 +273,7 @@ struct JournalTabs: View {
             guard let accepting else { return }
             defer { self.accepting = nil }
             do {
-                let id = try await sharing.accept(accepting)
+                let id = try await sharing.acceptLink(accepting)
                 showSession(.sharedSession(id))
             } catch where !Task.isCancelled {
                 invitationFailed = true

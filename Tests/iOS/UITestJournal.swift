@@ -802,6 +802,10 @@ enum UITestJournal {
             let source: String?
             let gameNameSource: String?
             let searchOutcome: String?
+            let outcome: String?
+            let stage: String?
+            let kind: String?
+            let action: String?
         }
         let event: String
         let properties: Properties
@@ -822,7 +826,8 @@ enum UITestJournal {
             if let expected = environment["TABLETOP_LEDGER_VERIFY_ANALYTICS"] {
                 let captured = try JSONDecoder().decode([CapturedEvent].self, from: Data(contentsOf: url))
                 let events = captured.map { event in
-                    [event.event, event.properties.source, event.properties.gameNameSource, event.properties.searchOutcome]
+                    [event.event, event.properties.source, event.properties.gameNameSource, event.properties.searchOutcome,
+                     event.properties.outcome, event.properties.stage, event.properties.kind, event.properties.action]
                         .compactMap { $0 }.joined(separator: "/")
                 }
                 precondition(events == expected.split(separator: ",").map(String.init), "Unexpected synthetic analytics events")
@@ -837,7 +842,11 @@ enum UITestJournal {
                 captured.append(CapturedEvent(event: value.name, properties: .init(
                     source: value.properties["source"] as? String,
                     gameNameSource: value.properties["game_name_source"] as? String,
-                    searchOutcome: value.properties["catalog_search_outcome"] as? String
+                    searchOutcome: value.properties["catalog_search_outcome"] as? String,
+                    outcome: value.properties["outcome"] as? String,
+                    stage: value.properties["stage"] as? String,
+                    kind: value.properties["kind"] as? String,
+                    action: value.properties["action"] as? String
                 )))
                 do {
                     try JSONEncoder().encode(captured).write(to: url, options: .atomic)

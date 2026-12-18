@@ -195,3 +195,65 @@ identifiers and diagnostics. Review GitHub-hosted and self-hosted CI and
 dSYM upload needs. Publish the updated disclosure with the release that
 enables collection. No live dashboard or App Store changes are required to
 run the synthetic tests.
+
+## Activation and feature use
+
+Use anonymous installation IDs observed while opted in. Consent can start late
+or end early. Reinstalls, switching devices and missing events limit these
+estimates. Use App Store Connect for downloads and acquisition sources.
+
+* Count each installation's earliest observed `session_created` across all
+  available history as first save. For activation, divide installations with
+  a save after their first observed `session_draft_started` by installations
+  starting a draft in the cohort, using the same follow-up window. A manual
+  start means Log Game and play_again means Play Again. Edits create neither
+  event. Multiple drafts can precede a save.
+* For repeat logging, cohort by first save time and allow a full 30 days of
+  observation. Divide installations with another creation on a later UTC
+  calendar day within 30 days of that first save by all mature first savers.
+  Ignore extra saves that first day.
+* Compare explicit `session_editor_discarded` counts by source and last stage
+  to draft starts. Stages track title/expansion (game_lookup), roster (players),
+  score/winner/format/category (scoring), and notes/photos/save attempt (review).
+  These are actions in a single editor. Cancel followed by Keep editing,
+  backgrounding, child sheets, failed writes and termination do not close a draft.
+  The editor blocks interactive dismissal. Unobserved exits remain unknown.
+* Each saved or explicitly discarded editor, including edits, contributes one
+  `catalog_search_summary`. A catalog selection wins, otherwise use the last
+  eligible lookup (results_shown, no_results, unavailable, rate_limited,
+  pending), or not_searched. Divide each outcome by all summaries. This
+  measures editor use independently of final saved-title attribution and
+  server request/cache rates. `expansion_selected` counts additions committed
+  from the picker by catalog or manual source. Divide by all additions.
+* `session_filters_applied` includes filter_count and filter_types (game,
+  outcome, player, date, shared). Count applications containing each type
+  over all applications including clears. Types overlap.
+* For `feature_prompt`, divide explicit actions by shown events per kind.
+  Sync accept and skip mean Enable and Not now. Display name continue means
+  Save and preview, skip means continue unchanged, cancel means close.
+  Swiping away gives no explicit answer. Use feature_adoption for state.
+
+### Private sharing
+
+* Sender totals separately count `private_invite_created` per new recipient
+  after group save and `private_invite_share_completed` per completed system
+  activity including copy. Re-sharing is possible. Neither measures delivery.
+* Recipient `private_invite_acceptance` records accepted or failed per explicit
+  attempt from inbox or invite_link. Divide accepted by completed attempts per
+  surface. Failures group into account, offline, unavailable, conflict, invalid
+  or unknown. Cancellation, preview and automatic Inbox reconciliation are excluded.
+* Count `received_recap_opened` once per populated presentation including repeat
+  visits. Report installations changing stats over installations opening recaps
+  and the enabled/disabled split of `received_stats_changed` transitions.
+  Neither event implies a new acceptance.
+* `sharing_request` counts successful connection and player_match actions by
+  surface where performed (inbox, recap, sharing_connections). Report requests,
+  withdrawals and disconnects separately. Among decisions report accepted or
+  approved over all decisions including declined, per kind. Automatic sharing
+  has no request flow yet. Never join accounts or interpret sender and
+  recipient totals as a matched conversion rate.
+
+The opt-in describes actions and excludes journal contents. Settings describes
+optional usage and diagnostics. Review the updated policy and confirm published
+disclosures before shipping. In an isolated project check that no free text,
+links, record IDs or recipient identifiers accompany the categories above.

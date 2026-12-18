@@ -100,7 +100,7 @@ struct AllSessionsView: View {
         .sheet(isPresented: $showingFilters) {
             SessionFilterSheet(initial: filters, journal: store.data, calendar: playCalendar) {
                 filters = $0
-                PostHogSDK.shared.capture("session_filters_applied", properties: ["filter_count": $0.count])
+                store.analytics.capture(.filtersApplied($0.activeTypes))
             }
         }
     }

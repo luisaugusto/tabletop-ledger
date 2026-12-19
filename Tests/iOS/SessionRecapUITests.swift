@@ -627,7 +627,7 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertTrue(accept.waitForNonExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["You’re all caught up"].exists)
         app.tabBars.buttons["Me"].tap()
-        app.buttons["profile-sharing-connections"].tap()
+        app.openSharingSettings()
         let stop = app.buttons["Stop receiving recaps"]
         XCTAssertTrue(app.revealBySwipingUp(stop, maxSwipes: 4))
         stop.tap()
@@ -1737,6 +1737,11 @@ final class SessionRecapUITests: XCTestCase {
                              environment: ["TABLETOP_LEDGER_TEST_GROUP": "1",
                                            "TABLETOP_LEDGER_TEST_CONTACTS_ACCESS": "limited",
                                            "TABLETOP_LEDGER_TEST_CONNECTIONS": mode])
+        if guestRequest {
+            let inbox = app.tabBars.buttons["Inbox"]
+            XCTAssertTrue(inbox.waitForExistence(timeout: 8))
+            XCTAssertEqual((inbox.value as? String)?.split(separator: " ").first, "1")
+        }
         openSavedSession(game, in: app)
         let invite = app.buttons["invite-to-session"]
         XCTAssertTrue(invite.wait(for: \.isHittable, toEqual: true, timeout: 8))
@@ -1895,8 +1900,11 @@ final class SessionRecapUITests: XCTestCase {
         XCTAssertFalse(app.buttons["ask-guest-0"].exists)
         XCTAssertEqual(guests.map(\.label), original)
         app.navigationBars["Invite to session"].buttons.firstMatch.tap()
-        app.tabBars.buttons["Inbox"].tap()
-        XCTAssertTrue(app.staticTexts["0 unread"].waitForExistence(timeout: 5))
+        let inbox = app.tabBars.buttons["Inbox"]
+        inbox.tap()
+        XCTAssertTrue(inbox.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertEqual(inbox.value as? String ?? "", "")
+        XCTAssertFalse(app.staticTexts["From Iris Reed"].exists)
         XCTAssertFalse(app.buttons["Approve"].exists)
         XCTAssertFalse(app.buttons["Decline"].exists)
     }
